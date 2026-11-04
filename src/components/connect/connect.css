@@ -44,6 +44,11 @@
   padding-top: 7vh;
 }
 
+/* A drawing that shrinks keeps its proportions. */
+.camera-illustration {
+  height: auto;
+}
+
 .camera-illustration {
   align-self: center;
   margin-bottom: var(--space-5);
@@ -310,4 +315,21 @@
   display: flex;
   justify-content: center;
   margin-top: var(--space-5);
+}
+
+/* Short windows (down to the 600 px minimum): a smaller drawing and less air above it, so the
+   camera and what to do about an error stay in view. */
+@media (max-height: 720px) {
+  .connect-main {
+    padding-top: var(--space-5);
+  }
+
+  .connect-column {
+    padding-top: 0;
+  }
+
+  .camera-illustration {
+    width: 120px;
+    margin-bottom: var(--space-3);
+  }
 }

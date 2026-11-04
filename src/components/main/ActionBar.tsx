@@ -137,11 +137,13 @@ export function ActionBar() {
       </>
     );
   } else {
-    info = (
-      <span className="actionbar-hint" data-testid="actionbar-hint">
-        Select photos, or press <kbd>Space</kbd> to preview
-      </span>
-    );
+    // Nothing to select (an empty camera, or everything filtered out): no hint.
+    info =
+      view.visible.length > 0 ? (
+        <span className="actionbar-hint" data-testid="actionbar-hint">
+          Select photos, or press <kbd>Space</kbd> to preview
+        </span>
+      ) : null;
     buttons = null;
   }
 
@@ -151,7 +153,7 @@ export function ActionBar() {
       <button
         type="button"
         className="destination-chip"
-        title={`${destinationDir || "No folder chosen"}. Click to choose another folder.`}
+        title={`${destinationDir ? `${destinationDir}, ${FOLDER_LAYOUT_LABELS[layout].toLowerCase()}` : "No folder chosen"}. Click to choose another folder.`}
         onClick={() => void actions.pickDestination()}
         data-testid="destination-chip"
       >

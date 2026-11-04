@@ -62,4 +62,10 @@ describe("ActionBar", () => {
     setup({ marks: {} });
     expect(screen.getByTestId("actionbar-hint").textContent).toBe("Select photos, or press Space to preview");
   });
+
+  it("drops the hint when there is nothing to select", () => {
+    setup({ catalog: { ...initial.catalog, status: "ready", items: [], fileCount: 0, loadedOnce: true } });
+    expect(screen.queryByTestId("actionbar-hint")).toBeNull();
+    expect(screen.getByTestId("destination-chip")).toBeTruthy();
+  });
 });

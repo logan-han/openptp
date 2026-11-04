@@ -1,12 +1,14 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
+// Tokens and the shared primitives load before any component, so component rules win ties
+// with them (a .toast-action is still a .btn, but keeps its own colour).
+import "./styles/tokens.css";
+import "./styles/base.css";
 import App from "./App";
 import { applyTheme } from "./hooks/useTheme";
 import { platform } from "./lib/platform";
 import { startSelftestIfEnabled } from "./selftest";
-import "./styles/tokens.css";
-import "./styles/base.css";
 
 // Before the first paint: platform tweaks (traffic-light inset) and the OS theme until the
 // saved setting arrives, so nothing flashes.

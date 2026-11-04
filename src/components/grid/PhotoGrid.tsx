@@ -13,6 +13,8 @@ import "./grid.css";
 /** Height of a day header row (the CSS uses the same value via --group-header-height). */
 export const HEADER_HEIGHT = 40;
 const CAPTION_HEIGHT = 20;
+/** Narrower tiles can't fit a file name and a RAW+JPG badge, so they show just the name. */
+export const COMPACT_TILE_WIDTH = 140;
 
 export function spacingFromTokens(): GridSpacing {
   return {
@@ -209,6 +211,7 @@ export function PhotoGrid() {
                   mark={view.marksById[item.id]}
                   wellSize={metrics.wellSize}
                   height={metrics.tileHeight}
+                  compact={metrics.tileWidth < COMPACT_TILE_WIDTH}
                   priority={inView ? PRIORITY_VISIBLE : PRIORITY_NEARBY}
                 />
               ))}

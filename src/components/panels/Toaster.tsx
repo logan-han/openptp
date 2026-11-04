@@ -7,8 +7,14 @@ import type { Toast } from "../../store/types";
 /** Transient messages, bottom-centre. Hovering or focusing one pauses its timer. */
 export function Toaster() {
   const toasts = useApp((s) => s.toasts);
+  const overViewer = useApp((s) => s.viewer !== null);
   return (
-    <div className="toaster" aria-live="polite" aria-relevant="additions" data-testid="toaster">
+    <div
+      className={`toaster${overViewer ? " over-viewer" : ""}`}
+      aria-live="polite"
+      aria-relevant="additions"
+      data-testid="toaster"
+    >
       {toasts.map((t) => (
         <ToastView key={t.id} toast={t} />
       ))}

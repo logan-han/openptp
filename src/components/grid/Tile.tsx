@@ -28,10 +28,12 @@ interface TileProps {
   mark: Mark | undefined;
   wellSize: number;
   height: number;
+  /** Small tiles: the caption shows the name only (the badge is still in the label). */
+  compact?: boolean;
   priority: number;
 }
 
-export const Tile = memo(function Tile({ item, session, selected, tabbable, mark, wellSize, height, priority }: TileProps) {
+export const Tile = memo(function Tile({ item, session, selected, tabbable, mark, wellSize, height, compact, priority }: TileProps) {
   const primary = primaryFile(item);
   const url = api.thumbnailUrl(session, item.primary, `${primary.size}-${primary.filename}`);
   const badge = itemBadge(item);
@@ -88,7 +90,7 @@ export const Tile = memo(function Tile({ item, session, selected, tabbable, mark
       </div>
       <div className="tile-caption">
         <span className="tile-name">{item.baseName}</span>
-        <span className={`badge${item.hasRaw && item.hasJpeg ? " is-pair" : ""}`}>{badge}</span>
+        {compact ? null : <span className={`badge${item.hasRaw && item.hasJpeg ? " is-pair" : ""}`}>{badge}</span>}
       </div>
     </div>
   );

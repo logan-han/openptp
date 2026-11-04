@@ -177,6 +177,62 @@ describe("PreviewModal", () => {
     expect(props.onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("closes with Space, but not on a held-down repeat or from a focused button", () => {
+    const { props } = renderViewer();
+    // Holding Space down to open the viewer sends repeats it must not act on.
+    press(" ", { repeat: true });
+    expect(props.onClose).not.toHaveBeenCalled();
+    screen.getByRole("button", { name: "Info" }).focus();
+    press(" ");
+    expect(props.onClose).not.toHaveBeenCalled();
+    screen.getByRole("dialog").focus();
+    press(" ");
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("takes the keys back when the focus is outside it, on a toast or the transfer card", () => {
+    const outside = document.createElement("button");
+    outside.textContent = "Show in Finder";
+    document.body.appendChild(outside);
+    try {
+      const { props } = renderViewer();
+      outside.focus();
+      fireEvent.keyDown(outside, { key: "ArrowRight" });
+      expect(props.onNavigate).toHaveBeenCalledWith(2);
+      expect(document.activeElement).toBe(screen.getByRole("dialog"));
+
+      // Enter still presses the focused button out there.
+      outside.focus();
+      fireEvent.keyDown(outside, { key: "Enter" });
+      expect(document.activeElement).toBe(outside);
+
+      // In the crop editor, Escape cancels the crop rather than closing the viewer.
+      press("c");
+      expect(screen.getByRole("button", { name: "Save crop" })).toBeTruthy();
+      outside.focus();
+      fireEvent.keyDown(outside, { key: "Escape" });
+      expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+      expect(props.onClose).not.toHaveBeenCalled();
+
+      // A dialog above the viewer (the delete confirmation) keeps its keys, focused or not.
+      const confirm = document.createElement("dialog");
+      confirm.setAttribute("open", "");
+      document.body.appendChild(confirm);
+      outside.blur();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(props.onClose).not.toHaveBeenCalled();
+      confirm.remove();
+
+      // With nothing focused at all, Escape closes the viewer.
+      outside.focus();
+      outside.blur();
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(props.onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it("copies, moves and deletes the shown photo", () => {
     const { props } = renderViewer();
     const id = props.items[1].id;

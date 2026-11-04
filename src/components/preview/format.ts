@@ -73,7 +73,8 @@ export function formatCaptureDate(value: CameraDate | null | undefined, style: "
   if (Number.isNaN(date.getTime())) return null;
   const p: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
   for (const part of dateParts.formatToParts(date)) p[part.type] = part.value;
-  const period = p.dayPeriod ? ` ${p.dayPeriod.toLowerCase()}` : "";
+  // A no-break space keeps "11:01 am" together when the info panel wraps the line.
+  const period = p.dayPeriod ? ` ${p.dayPeriod.toLowerCase()}` : "";
   const day = `${p.day} ${p.month} ${p.year}`;
   if (style === "short") return `${day}, ${p.hour}:${p.minute}${period}`;
   const text = `${p.weekday} ${day}, ${p.hour}:${p.minute}:${p.second}${period}`;

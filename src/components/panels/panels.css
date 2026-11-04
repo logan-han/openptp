@@ -75,16 +75,23 @@
   transition: transform var(--dur) linear;
 }
 
+/* Bytes and speed on the left, time left on the right; the time drops to its own line rather
+   than breaking words when the card is narrow. */
 .transfer-meta {
   display: flex;
-  gap: var(--space-3);
+  flex-wrap: wrap;
+  justify-content: space-between;
+  column-gap: var(--space-3);
   color: var(--text-dim);
   font-size: var(--text-sm);
 }
 
-.transfer-meta span + span::before {
-  content: "· ";
-  color: var(--text-faint);
+.transfer-meta span {
+  white-space: nowrap;
+}
+
+.transfer-eta {
+  margin-left: auto;
 }
 
 .transfer-details {
@@ -133,7 +140,7 @@
   color: var(--text-faint);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
-  word-break: break-all;
+  overflow-wrap: anywhere;
 }
 
 .transfer-actions {
@@ -150,6 +157,11 @@
 .transfer-error-detail {
   max-height: 140px;
   overflow: auto;
+}
+
+/* Over the viewer there's no action bar: sit above its filmstrip instead. */
+.transfer-panel.over-viewer {
+  bottom: calc(var(--filmstrip-height) + var(--space-3));
 }
 
 @keyframes panel-in {
@@ -175,6 +187,10 @@
   width: min(520px, calc(100vw - 2 * var(--space-4)));
   transform: translateX(-50%);
   pointer-events: none;
+}
+
+.toaster.over-viewer {
+  bottom: calc(var(--filmstrip-height) + var(--space-4));
 }
 
 .toast {

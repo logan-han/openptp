@@ -45,7 +45,8 @@ const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = 
       { keys: <Keys keys={["Z"]} />, label: "Zoom in and out (double-click works too)" },
       { keys: <Keys keys={["C"]} />, label: "Crop" },
       { keys: <Keys keys={["P", "X", "U"]} />, label: "Pick, reject, clear the mark" },
-      { keys: <Keys keys={["Esc"]} />, label: "Close the viewer" },
+      { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete the photo from the camera (asks first)" },
+      { keys: <Keys keys={["Esc"]} />, label: "Close the viewer (Space works too)" },
     ],
   },
   {
