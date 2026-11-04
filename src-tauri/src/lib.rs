@@ -1,14 +1,39 @@
-mod commands;
-mod events;
-mod protocol;
-mod state;
+//! The GRab desktop app: a thin Tauri shell over `grab-core`.
+//!
+//! [`run`] wires up logging, the shared [`state::AppState`], the USB hotplug watcher, the
+//! `grab://` media protocol and the commands, and closes the camera cleanly when the app quits.
 
-/// Builds and runs the app. The tauri-shell agent owns this file: logging, state setup,
-/// hotplug watcher, the `grab://` protocol and the command list below.
+mod commands;
+pub mod events;
+mod logging;
+mod panic_guard;
+pub mod protocol;
+pub mod state;
+mod system;
+mod throttle;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use grab_core::camera::discovery;
+use grab_core::settings::Settings;
+use grab_core::CoreResult;
+use tauri::{App, AppHandle, Manager, RunEvent, Runtime};
+use tracing::{debug, error, info, warn};
+
+use crate::events::EventSink;
+use crate::state::{AppPaths, AppState};
+
+/// Upper bound on stopping transfers and closing the camera when the app quits.
+const SHUTDOWN_LIMIT: Duration = Duration::from_secs(8);
+
+/// Builds and runs the app.
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::handle)
+        .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::list_cameras,
             commands::connect_camera,
@@ -27,6 +52,120 @@ pub fn run() {
             commands::save_settings,
             commands::diagnostics,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running GRab");
+        .build(tauri::generate_context!())
+        .expect("error while starting GRab");
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            shut_down(app);
+        }
+    });
+}
+
+fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
+    let paths = app_paths(app.handle())?;
+    logging::init(&paths.log_dir);
+    info!(
+        version = %app.package_info().version,
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        "GRab is starting"
+    );
+    debug!(
+        config = %paths.config_dir.display(),
+        cache = %paths.cache_dir.display(),
+        data = %paths.data_dir.display(),
+        logs = %paths.log_dir.display(),
+        "app folders"
+    );
+    for dir in [&paths.config_dir, &paths.data_dir] {
+        if let Err(err) = std::fs::create_dir_all(dir) {
+            warn!(dir = %dir.display(), error = %err, "couldn't create an app folder");
+        }
+    }
+    let settings = Settings::load(&paths.settings_file());
+    let state = open_state(paths, settings, events::tauri_sink(app.handle().clone()))?;
+    let limit_mb = state.settings().cache_limit_mb;
+    tauri::async_runtime::spawn(state::prune_cache(Arc::clone(state.cache()), limit_mb));
+    app.manage(state);
+    watch_cameras(app.state::<AppState>().inner());
+    Ok(())
+}
+
+fn app_paths<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<AppPaths> {
+    let path = app.path();
+    Ok(AppPaths {
+        config_dir: path.app_config_dir()?,
+        cache_dir: path.app_cache_dir()?,
+        data_dir: path.app_data_dir()?,
+        log_dir: path.app_log_dir()?,
+    })
+}
+
+/// The state over the usual folders, or with the cache in a temporary folder when the cache
+/// folder can't be used, so a broken cache never stops the app from starting.
+fn open_state(paths: AppPaths, settings: Settings, events: EventSink) -> CoreResult<AppState> {
+    match AppState::new(paths.clone(), settings.clone(), Arc::clone(&events)) {
+        Ok(state) => Ok(state),
+        Err(err) => {
+            error!(
+                error = %err,
+                detail = ?err.detail,
+                "couldn't use the cache folder; using a temporary one"
+            );
+            let fallback = AppPaths {
+                cache_dir: std::env::temp_dir().join(format!("grab-cache-{}", std::process::id())),
+                ..paths
+            };
+            AppState::new(fallback, settings, events)
+        }
+    }
+}
+
+/// On every USB arrival or departure: a fresh camera list for the UI, and the connection
+/// dropped if its camera has gone.
+fn watch_cameras(state: &AppState) {
+    let link = state.link().clone();
+    let on_change: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        let link = link.clone();
+        tauri::async_runtime::spawn(async move {
+            link.refresh_cameras(state::list_usb_cameras).await;
+        });
+    });
+    // The watcher spawns its task on the current runtime; setup runs on the main thread.
+    let runtime = tauri::async_runtime::handle();
+    let _runtime_context = runtime.inner().enter();
+    match discovery::watch_cameras(on_change) {
+        Ok(handle) => {
+            state.set_hotplug(handle);
+            debug!("watching for cameras");
+        }
+        Err(err) => warn!(
+            error = %err,
+            detail = ?err.detail,
+            "couldn't watch for cameras; the list only refreshes on request"
+        ),
+    }
+}
+
+/// Close the camera session cleanly, then flush the log.
+fn shut_down(app: &AppHandle) {
+    let app = app.clone();
+    // A thread of its own, so blocking on the runtime is fine whatever thread delivers Exit.
+    let closer = std::thread::spawn(move || {
+        let Some(state) = app.try_state::<AppState>() else {
+            return true;
+        };
+        tauri::async_runtime::block_on(async {
+            tokio::time::timeout(SHUTDOWN_LIMIT, state.shutdown())
+                .await
+                .is_ok()
+        })
+    });
+    match closer.join() {
+        Ok(true) => {}
+        Ok(false) => warn!("closing the camera took too long; quitting anyway"),
+        Err(_) => error!("closing the camera failed with a panic"),
+    }
+    info!("GRab stopped");
+    logging::flush();
 }
