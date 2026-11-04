@@ -44,7 +44,8 @@ export type CropAction =
   | { type: "setRect"; rect: NormRect }
   | { type: "rotate"; direction: RotateDirection }
   | { type: "flip" }
-  | { type: "preset"; id: AspectPresetId; frame: Size; baseFocalMm: number | null }
+  /** `nativeFocalMm` is the photo's 35 mm-equivalent focal length, which focal presets scale from. */
+  | { type: "preset"; id: AspectPresetId; frame: Size; nativeFocalMm: number | null }
   | { type: "swapOrientation"; frame: Size }
   | { type: "refit"; frame: Size }
   | { type: "reset" };
@@ -78,7 +79,9 @@ export function cropReducer(state: CropState, action: CropAction): CropState {
 
     case "preset": {
       const preset = presetById(action.id);
-      const result = applyPreset(preset, toPixels(state.rect, action.frame), action.frame, action.baseFocalMm);
+      const result = applyPreset(preset, toPixels(state.rect, action.frame), action.frame, action.nativeFocalMm);
+      // A focal crop this photo can't make (its focal length is unknown, or the target too long).
+      if (!result) return state;
       return {
         ...state,
         preset: preset.id,

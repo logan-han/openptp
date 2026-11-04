@@ -39,8 +39,6 @@ const UI_TIMEOUT_MS = 20_000;
 /** Long edges of grid thumbnails and viewer previews (`THUMB_MAX_EDGE`, `PREVIEW_MAX_EDGE` in openptp-core). */
 const THUMB_MAX_EDGE = 320;
 const PREVIEW_MAX_EDGE = 3200;
-/** The demo camera's portrait shot (EXIF orientation 6). */
-const PORTRAIT_SHOT = "R0001006";
 const PART_SUFFIX = ".openptp-part";
 /** Tauri delivers channel messages this big (JSON) with a fetch rather than a script. */
 const LARGE_CHANNEL_MESSAGE = 8192;
@@ -245,8 +243,9 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     d.exif = first.exif;
     d.cropSource = `${first.cropSourceWidth}x${first.cropSourceHeight}`;
     check(first.exif, "the JPEG has no EXIF summary");
-    check(first.exif.make === "RICOH IMAGING COMPANY, LTD.", `EXIF make ${String(first.exif.make)}`);
-    check(first.exif.model === "RICOH GR IV", `EXIF model ${String(first.exif.model)}`);
+    // Whatever the demo photos are tagged with, the tags must come through.
+    check(first.exif.make?.trim(), `EXIF make ${String(first.exif.make)}`);
+    check(first.exif.model?.trim(), `EXIF model ${String(first.exif.model)}`);
     check(first.exif.iso && first.exif.fNumber && first.exif.exposureTime, "EXIF exposure values are missing");
     check(first.exif.capturedAt, "EXIF capture time is missing");
     check(first.cropSourceWidth && first.cropSourceHeight, "the crop source size is unknown");
@@ -288,8 +287,19 @@ export async function runSelftest(destination: string, problems: Problems): Prom
   await run.step("preview-portrait-upright", async (d) => {
     const camera = need(ctx.camera, "connect-demo");
     const catalog = need(ctx.catalog, "load-catalog");
-    const portrait = catalog.items.find((i) => i.baseName === PORTRAIT_SHOT);
-    check(portrait, `the demo camera's portrait shot ${PORTRAIT_SHOT} isn't in the catalogue`);
+    // A photo stored on its side (EXIF orientation 5 to 8) that is upright as a portrait.
+    let portrait: PhotoItem | undefined;
+    for (const item of catalog.items.filter((i) => i.kind === "photo" && i.hasJpeg)) {
+      const meta = await api.itemMetadata(item.primary);
+      const orientation = meta.exif?.orientation ?? 1;
+      if (orientation >= 5 && orientation <= 8 && (meta.cropSourceHeight ?? 0) > (meta.cropSourceWidth ?? 0)) {
+        portrait = item;
+        d.orientation = orientation;
+        break;
+      }
+    }
+    check(portrait, "the demo camera has no portrait photo stored on its side (EXIF orientation 5 to 8)");
+    d.photo = portrait.baseName;
     const thumb = await loadImage(thumbnailSrc(camera.session, portrait));
     const preview = await loadImage(previewSrc(camera.session, portrait));
     d.thumb = `${thumb.width}x${thumb.height}`;
@@ -553,6 +563,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
 
   // The same backend through the React UI: the buttons, grid and viewer a person uses.
   await run.step("ui-connect-demo", async (d) => {
+    const demo = need(ctx.camera, "connect-demo");
     const button = [...document.querySelectorAll<HTMLButtonElement>("[data-testid='connect-screen'] button")].find(
       (b) => b.textContent?.includes("Try the demo camera"),
     );
@@ -562,7 +573,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     d.camera = document.querySelector("[data-testid='camera-name']")?.textContent ?? null;
     d.count = document.querySelector("[data-testid='item-count']")?.textContent ?? null;
     d.tiles = tiles().length;
-    check(d.camera === "OpenPTP Demo Camera", `the title bar shows ${String(d.camera)}`);
+    check(d.camera === demo.summary.model, `the title bar shows ${String(d.camera)}, not ${demo.summary.model}`);
   });
 
   await run.step("ui-grid-thumbnails", async (d) => {

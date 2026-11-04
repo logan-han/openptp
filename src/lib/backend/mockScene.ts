@@ -3,7 +3,7 @@
 // image content, so they use literal colours rather than the UI tokens.
 
 export interface SceneOptions {
-  /** Base name drawn on the image, e.g. "R0000123". */
+  /** Base name drawn on the image, e.g. "IMG_0123". */
   label: string;
   seed: number;
   /** Capture hour 0..23, picks the light. */

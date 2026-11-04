@@ -8,8 +8,8 @@ import { cameraDetails, shot } from "../../test/fixtures";
 import { ActionBar, NO_DELETE_REASON } from "./ActionBar";
 
 const initial = appStore.getState();
-const pair = shot("R0000001", "pair", "2026-11-04T10:00:00");
-const jpeg = shot("R0000002", "jpeg", "2026-11-04T09:00:00");
+const pair = shot("IMG_0001", "pair", "2026-11-04T10:00:00");
+const jpeg = shot("IMG_0002", "jpeg", "2026-11-04T09:00:00");
 
 function setup(overrides: Partial<ReturnType<typeof appStore.getState>> = {}) {
   appStore.setState({

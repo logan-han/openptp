@@ -225,12 +225,13 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       }
     };
 
+    /** Connect on its own only when there is no choice to make: exactly one camera is plugged in. */
     const maybeAutoConnect = (arrived: readonly string[] | "startup") => {
       const s = get();
       if (s.camera || s.connectingId || isTransferRunning(s.transfer)) return;
-      const known = s.cameras.filter((c) => c.knownModel && !c.isDemo);
-      if (known.length !== 1) return;
-      const cam = known[0];
+      const present = s.cameras.filter((c) => !c.isDemo);
+      if (present.length !== 1) return;
+      const cam = present[0];
       if (s.suppressAutoConnect.has(cam.id)) return;
       if (arrived !== "startup" && !arrived.includes(cam.id)) return;
       void s.actions.connect(cam.id, { auto: true });

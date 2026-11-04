@@ -29,9 +29,9 @@ async function connected(switches: MockSwitch[] = [], storage = memoryStorage())
 const view = (s: AppState) => selectView(s);
 
 describe("connecting", () => {
-  it("auto-connects to the one known camera at startup and loads the catalogue", async () => {
+  it("auto-connects to the only camera at startup and loads the catalogue", async () => {
     const { state } = await connected();
-    expect(state().camera?.summary.model).toBe("RICOH GR IV");
+    expect(state().camera?.summary.model).toBe("Example Camera X1");
     expect(state().catalog.items).toHaveLength(150);
     expect(state().storageScope).toBe("all");
     expect(view(state()).visible).toHaveLength(150);
@@ -68,21 +68,35 @@ describe("connecting", () => {
     const { state, a, backend } = await connected();
     await a().disconnect();
     expect(state().camera).toBeNull();
+    // A second camera makes two to choose from; once it's gone, the first was still left on purpose.
     backend.controls.plug("other");
     await new Promise((r) => setTimeout(r, 10));
+    expect(state().connectingId).toBeNull();
+    backend.controls.unplug("other");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(state().connectingId).toBeNull();
     expect(state().camera).toBeNull();
-    backend.controls.unplug("gr");
-    backend.controls.plug("gr");
+    backend.controls.unplug("main");
+    backend.controls.plug("main");
     await vi.waitFor(() => expect(state().camera).not.toBeNull());
   });
 
-  it("does not auto-connect to a camera it doesn't know", async () => {
+  it("auto-connects to whichever camera is the only one", async () => {
     const { state, a, backend } = setup(["nocamera"]);
     a().attachBackendEvents();
     await a().init();
     backend.controls.plug("other");
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().camera?.summary.model).toBe("Camera (1d6b:0104)");
+  });
+
+  it("leaves the choice to the person when more than one camera is plugged in", async () => {
+    const { state, a, backend } = setup();
+    backend.controls.plug("other");
+    a().attachBackendEvents();
+    await a().init();
     await new Promise((r) => setTimeout(r, 10));
-    expect(state().cameras).toHaveLength(1);
+    expect(state().cameras).toHaveLength(2);
     expect(state().connectingId).toBeNull();
     expect(state().camera).toBeNull();
   });
@@ -141,7 +155,7 @@ describe("filters and sorting", () => {
     expect(v.visible[0].capturedAt! < v.visible[v.visible.length - 1].capturedAt!).toBe(true);
     await vi.waitFor(async () => expect((await backend.getSettings()).sortOrder).toBe("oldestFirst"));
     a().setSortOrder("name");
-    expect(view(state()).groups[0].title).toBe("Internal memory · DCIM/100RICOH");
+    expect(view(state()).groups[0].title).toBe("Internal memory · DCIM/100MEDIA");
   });
 
   it("reloads the catalogue when pairing changes", async () => {
@@ -330,17 +344,17 @@ describe("viewer", () => {
     const { state, a, backend } = await connected();
     const target = view(state()).visible.find((i) => !i.protected)!;
     a().cropSaved(target.id, {
-      path: "/Users/sam/Pictures/OpenPTP/R0000101_crop.jpg",
+      path: "/Users/sam/Pictures/OpenPTP/IMG_0101_crop.jpg",
       width: 100,
       height: 100,
       deleted: target.files.map((f) => f.handle),
       deleteFailures: [],
     });
     const toast = state().toasts.at(-1)!;
-    expect(toast.message).toBe("Saved R0000101_crop.jpg to ~/Pictures/OpenPTP");
+    expect(toast.message).toBe("Saved IMG_0101_crop.jpg to ~/Pictures/OpenPTP");
     expect(toast.action?.label).toBe(revealLabel);
     toast.action!.run();
-    await vi.waitFor(() => expect(backend.controls.revealedPaths()).toEqual(["/Users/sam/Pictures/OpenPTP/R0000101_crop.jpg"]));
+    await vi.waitFor(() => expect(backend.controls.revealedPaths()).toEqual(["/Users/sam/Pictures/OpenPTP/IMG_0101_crop.jpg"]));
     expect(state().catalog.items.some((i) => i.id === target.id)).toBe(false);
   });
 });

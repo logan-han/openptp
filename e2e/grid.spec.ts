@@ -14,7 +14,7 @@ test("filters by kind and mark, with counts", async ({ page }) => {
   await expect(video).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByTestId("item-count")).toHaveText("3 of 150");
   await expect(page.getByTestId("tile")).toHaveCount(3);
-  for (const name of await tileNames(page)) expect(["R0000203", "R0000142", "R0000090"]).toContain(name);
+  for (const name of await tileNames(page)) expect(["IMG_0203", "IMG_0142", "IMG_0090"]).toContain(name);
 
   const raw = page.getByTestId("kind-raw");
   const rawCount = Number((await raw.locator(".count").textContent()) ?? "0");
@@ -23,7 +23,7 @@ test("filters by kind and mark, with counts", async ({ page }) => {
   await expect(page.locator('[data-testid="tile"] .badge').first()).toHaveText("DNG");
 
   await page.getByTestId("kind-all").click();
-  await tile(page, "R0000220").click();
+  await tile(page, "IMG_0220").click();
   await page.keyboard.press("p");
   await page.getByTestId("mark-pick").click();
   await expect(page.getByTestId("item-count")).toHaveText("1 of 150");
@@ -122,28 +122,28 @@ test("cancelling the confirmation keeps the photos", async ({ page }) => {
 test("deleting a protected photo explains why it stayed", async ({ page }) => {
   await page.getByTestId("storage-65537").click();
   await expect(page.getByTestId("item-count")).toHaveText("30 items");
-  await tile(page, "R0000083").click();
-  await expect(tile(page, "R0000083").locator(".tile-lock")).toBeVisible();
+  await tile(page, "IMG_0083").click();
+  await expect(tile(page, "IMG_0083").locator(".tile-lock")).toBeVisible();
   await page.getByTestId("delete-button").click();
   const dialog = page.getByTestId("confirm-delete");
   await expect(dialog).toContainText("protected on the camera");
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
-  await expect(page.getByTestId("toast").filter({ hasText: "Couldn't delete 1 file." })).toContainText("R0000083.JPG is protected on the camera.");
-  await expect(tile(page, "R0000083")).toBeVisible();
+  await expect(page.getByTestId("toast").filter({ hasText: "Couldn't delete 1 file." })).toContainText("IMG_0083.JPG is protected on the camera.");
+  await expect(tile(page, "IMG_0083")).toBeVisible();
 });
 
 test("sorting and thumbnail size", async ({ page }) => {
   await page.getByRole("combobox", { name: "Sort order" }).selectOption("oldestFirst");
   await expect(page.getByTestId("group-header").first()).toContainText("Saturday 24 October 2026");
   await page.getByRole("combobox", { name: "Sort order" }).selectOption("name");
-  await expect(page.getByTestId("group-header").first()).toContainText("Internal memory · DCIM/100RICOH");
+  await expect(page.getByTestId("group-header").first()).toContainText("Internal memory · DCIM/100MEDIA");
 
-  const before = await tile(page, "R0000101").boundingBox();
+  const before = await tile(page, "IMG_0101").boundingBox();
   const slider = page.getByRole("slider", { name: "Thumbnail size" });
   await slider.focus();
   await page.keyboard.press("End");
   await expect(slider).toHaveValue("400");
-  await expect.poll(async () => (await tile(page, "R0000101").boundingBox())?.width ?? 0).toBeGreaterThan((before?.width ?? 0) * 1.4);
+  await expect.poll(async () => (await tile(page, "IMG_0101").boundingBox())?.width ?? 0).toBeGreaterThan((before?.width ?? 0) * 1.4);
 });
 
 test("stays fast and virtualised with 3,000 photos", async ({ page }) => {
@@ -153,5 +153,5 @@ test("stays fast and virtualised with 3,000 photos", async ({ page }) => {
   expect(await page.getByTestId("tile").count()).toBeLessThan(250);
   await page.getByTestId("photo-grid").evaluate((el) => el.scrollTo({ top: el.scrollHeight }));
   await expect(page.getByTestId("group-header").filter({ hasText: "Friday 25 September 2026" })).toBeVisible();
-  await expect(tile(page, "R0000101")).toBeVisible();
+  await expect(tile(page, "IMG_0101")).toBeVisible();
 });

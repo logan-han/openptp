@@ -18,7 +18,7 @@ test("move shows progress, then a summary, and drops the moved photos", async ({
 
   const panel = page.getByTestId("transfer-panel");
   await expect(panel).toBeVisible();
-  await expect(page.getByTestId("transfer-title")).toContainText(/Moving \d+ of \d+ · R\d{7}\.(JPG|DNG)/);
+  await expect(page.getByTestId("transfer-title")).toContainText(/Moving \d+ of \d+ · IMG_\d{4}\.(JPG|DNG)/);
   await expect(panel.getByRole("progressbar")).toBeVisible();
   await expect(page.getByTestId("move-button")).toHaveAttribute("aria-disabled", "true");
   await snap(page, testInfo, "transfer-progress");
@@ -39,7 +39,7 @@ test("move shows progress, then a summary, and drops the moved photos", async ({
 
 test("moving a protected photo copies it, keeps it on the camera and says why", async ({ page }) => {
   await page.getByTestId("storage-65537").click();
-  await tile(page, "R0000083").click();
+  await tile(page, "IMG_0083").click();
   await page.getByTestId("move-button").click();
   const panel = page.getByTestId("transfer-panel");
   await expect(page.getByTestId("transfer-summary")).toHaveText("Copied 1 file to ~/Pictures/OpenPTP");
@@ -47,10 +47,10 @@ test("moving a protected photo copies it, keeps it on the camera and says why", 
   await panel.getByRole("button", { name: "Show the problem" }).click();
   const problem = page.getByTestId("failure-list").locator("li");
   await expect(problem).toHaveAttribute("data-kind", "writeProtected");
-  await expect(problem).toContainText("R0000083.JPG");
+  await expect(problem).toContainText("IMG_0083.JPG");
   await expect(problem).toContainText("Copied, but the camera didn't delete it: This file is protected on the camera.");
   await expect(problem.locator(".failure-detail")).toContainText("ObjectWriteProtected (0x200D)");
-  await expect(tile(page, "R0000083")).toBeVisible();
+  await expect(tile(page, "IMG_0083")).toBeVisible();
 });
 
 test("copy keeps the photos, and a second copy skips them", async ({ page }) => {

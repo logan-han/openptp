@@ -130,7 +130,7 @@ export function sortItems(
 
 export interface ItemGroup {
   key: string;
-  /** "Wednesday 4 November 2026", "No date", or "Internal memory · DCIM/100RICOH" */
+  /** "Wednesday 4 November 2026", "No date", or "Internal memory · DCIM/100MEDIA" */
   title: string;
   /** "34 photos", "33 photos, 1 video" */
   summary: string;

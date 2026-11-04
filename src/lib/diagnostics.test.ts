@@ -16,8 +16,8 @@ describe("diagnostics text", () => {
     });
     expect(text).toContain("OpenPTP 0.1.0");
     expect(text).toContain("OS: macOS 26.1 (aarch64)");
-    expect(text).toContain("Camera: RICOH GR IV (RICOH IMAGING COMPANY, LTD.)");
-    expect(text).toContain("USB id: 25fb:2123, usb-1");
+    expect(text).toContain("Camera: Example Camera X1 (Example Imaging)");
+    expect(text).toContain("USB id: 1209:0001, usb-1");
     expect(text).toContain("Firmware: 1.11");
     expect(text).toContain("Capabilities: delete yes, partial reads yes, thumbnails yes, upload no");
     expect(text).toContain("Operations: 0x100B");

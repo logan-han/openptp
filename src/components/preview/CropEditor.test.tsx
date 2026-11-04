@@ -16,7 +16,7 @@ vi.mock("../../lib/api", async () => {
 const mockApi = vi.mocked(api);
 
 const RESULT: CropResult = {
-  path: "/Users/me/Pictures/OpenPTP/R0001234_crop.jpg",
+  path: "/Users/me/Pictures/OpenPTP/IMG_1234_crop.jpg",
   width: 4000,
   height: 4000,
   deleted: [],
@@ -40,6 +40,11 @@ function renderEditor(overrides: Partial<CropEditorProps> = {}) {
 
 function cropBox() {
   return screen.getByRole("group", { name: /^Crop area/ });
+}
+
+/** Labels of the focal-length presets on offer. */
+function focalButtons(): string[] {
+  return screen.queryAllByRole("button", { name: /^\d+ mm$/ }).map((b) => b.textContent ?? "");
 }
 
 function lastRequest(): CropRequest {
@@ -90,7 +95,7 @@ describe("CropEditor", () => {
       flipHorizontal: false,
       quality: 92,
       destinationDir: "/Users/me/Pictures/OpenPTP",
-      fileName: "R0001234_crop.jpg",
+      fileName: "IMG_1234_crop.jpg",
       deleteHandles: [],
     });
     await waitFor(() => expect(props.onSaved).toHaveBeenCalledWith(RESULT));
@@ -128,10 +133,17 @@ describe("CropEditor", () => {
     expect(lastRequest().flipHorizontal).toBe(true);
   });
 
-  it("makes GR-style 35 mm and 50 mm crops", async () => {
-    renderEditor();
-    fireEvent.click(screen.getByRole("button", { name: "35 mm" }));
-    expect(screen.getByRole("button", { name: "35 mm" }).getAttribute("aria-pressed")).toBe("true");
+  it("frames the photo as a longer lens would, scaled from its own focal length", async () => {
+    const item = makePairItem(1);
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(item, { focalLengthMm: 18.7, focalLength35mm: 28 }));
+    renderEditor({ item });
+    const p35 = await screen.findByRole("button", { name: "35 mm" });
+    expect(focalButtons()).toEqual(["35 mm", "50 mm", "85 mm"]);
+    expect(screen.getByRole("button", { name: "50 mm" }).getAttribute("data-tip")).toBe("Frame as a 50 mm lens would (from 28 mm)");
+    expect(screen.getByRole("button", { name: "85 mm" }).getAttribute("data-tip")).toBe("Frame as an 85 mm lens would (from 28 mm)");
+
+    fireEvent.click(p35);
+    expect(p35.getAttribute("aria-pressed")).toBe("true");
     expect(screen.getByText("4,800 x 3,200 px")).toBeTruthy();
     await saveWithEnter();
     expectRect(lastRequest().rect, { x: 0.1, y: 0.1, width: 0.8, height: 0.8 });
@@ -140,6 +152,26 @@ describe("CropEditor", () => {
     fireEvent.keyDown(cropBox(), { key: "Enter" });
     await waitFor(() => expect(mockApi.cropAndSave).toHaveBeenCalledTimes(2));
     expectRect(lastRequest().rect, { x: 0.22, y: 0.22, width: 0.56, height: 0.56 });
+  });
+
+  it("offers only focal lengths longer than the photo's, up to four times it", async () => {
+    const item = makeItem(1);
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(item, { focalLengthMm: 33.3, focalLength35mm: 50 }));
+    renderEditor({ item });
+    expect(await screen.findByRole("button", { name: "135 mm" })).toBeTruthy();
+    expect(focalButtons()).toEqual(["85 mm", "135 mm"]);
+    expect(screen.getByRole("button", { name: "135 mm" }).getAttribute("data-tip")).toBe("Frame as a 135 mm lens would (from 50 mm)");
+  });
+
+  it("has no focal-length crops until it knows the photo's focal length", async () => {
+    const item = makeItem(1);
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(item, { width: 6192, height: 4128, focalLengthMm: 18.7, focalLength35mm: null }));
+    renderEditor({ item });
+    expect(focalButtons()).toEqual([]);
+    // The metadata has arrived (the readout uses its size), and it has no 35 mm equivalent.
+    expect(await screen.findByText("6,192 x 4,128 px")).toBeTruthy();
+    expect(focalButtons()).toEqual([]);
+    expect(screen.getByRole("button", { name: "Original" })).toBeTruthy();
   });
 
   it("swaps a ratio between landscape and portrait", async () => {
@@ -154,8 +186,10 @@ describe("CropEditor", () => {
   });
 
   it("nudges with the arrow keys, 1% or 10% with Shift, and resizes from a focused handle", async () => {
-    renderEditor();
-    fireEvent.click(screen.getByRole("button", { name: "35 mm" }));
+    const item = makePairItem(1);
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(item, { focalLength35mm: 28 }));
+    renderEditor({ item });
+    fireEvent.click(await screen.findByRole("button", { name: "35 mm" }));
     fireEvent.keyDown(cropBox(), { key: "ArrowLeft" });
     fireEvent.keyDown(cropBox(), { key: "ArrowUp", shiftKey: true });
     await saveWithEnter();
@@ -184,7 +218,7 @@ describe("CropEditor", () => {
     fireEvent.click(checkbox);
     expect(checkbox.checked).toBe(true);
     expect(screen.getByRole("note").textContent).toBe(
-      "Once the crop is saved, R0001234.JPG and R0001234.DNG are deleted from the camera. This can't be undone.",
+      "Once the crop is saved, IMG_1234.JPG and IMG_1234.DNG are deleted from the camera. This can't be undone.",
     );
     fireEvent.click(screen.getByRole("button", { name: "Save crop and delete original" }));
     await waitFor(() => expect(mockApi.cropAndSave).toHaveBeenCalled());

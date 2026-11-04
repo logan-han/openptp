@@ -20,7 +20,7 @@ export function createApiMock(): Backend {
     itemMetadata: vi.fn(() => new Promise<ItemMetadata>(() => {})),
     cropAndSave: vi.fn(),
     pickFolder: vi.fn(async () => null),
-    openOriginal: vi.fn(async () => "/Users/me/Library/Caches/OpenPTP/originals/R0001234.MOV"),
+    openOriginal: vi.fn(async () => "/Users/me/Library/Caches/OpenPTP/originals/IMG_1234.MOV"),
   };
   return api as Backend;
 }
@@ -30,8 +30,8 @@ export function makeFile(overrides: Partial<CameraFile> = {}): CameraFile {
     handle: 101,
     storageId: STORAGE,
     parent: 7,
-    folder: "DCIM/102RICOH",
-    filename: "R0001234.JPG",
+    folder: "DCIM/102MEDIA",
+    filename: "IMG_1234.JPG",
     format: "jpeg",
     size: 12_345_678,
     capturedAt: "2026-11-04T15:42:10",
@@ -64,10 +64,10 @@ function itemFrom(baseName: string, files: CameraFile[], overrides: Partial<Phot
 }
 
 function baseName(n: number): string {
-  return `R${String(1233 + n).padStart(7, "0")}`;
+  return `IMG_${String(1233 + n).padStart(4, "0")}`;
 }
 
-/** A JPEG photo: n = 1 gives R0001234.JPG. */
+/** A JPEG photo: n = 1 gives IMG_1234.JPG. */
 export function makeItem(n = 1, overrides: Partial<CameraFile> = {}): PhotoItem {
   const name = baseName(n);
   return itemFrom(name, [makeFile({ handle: 100 + n * 2, filename: `${name}.JPG`, ...overrides })]);
@@ -98,10 +98,10 @@ export function makeVideoItem(n = 1): PhotoItem {
 
 export function makeExif(overrides: Partial<ExifSummary> = {}): ExifSummary {
   return {
-    make: "RICOH IMAGING COMPANY, LTD.",
-    model: "RICOH GR IV",
-    lens: "GR LENS 18.3mm F2.8",
-    focalLengthMm: 18.3,
+    make: "Example Imaging",
+    model: "Example Camera X1",
+    lens: "Example Zoom 16-60mm F2.8",
+    focalLengthMm: 18.7,
     focalLength35mm: 28,
     fNumber: 2.8,
     exposureTime: "1/250",

@@ -24,16 +24,27 @@ import {
   type TransferOutcome,
   type TransferRequest,
 } from "../types";
-import { buildDataset, buildItems, shotKey, type DatasetVariant, type MockDataset, type MockShot } from "./mockData";
+import {
+  SENSOR_LONG_SIDE,
+  SENSOR_SHORT_SIDE,
+  buildDataset,
+  buildItems,
+  shotKey,
+  type DatasetVariant,
+  type MockDataset,
+  type MockShot,
+} from "./mockData";
 import { prng, sceneSvg, svgDataUrl } from "./mockScene";
 import type { Backend, Unlisten } from "./types";
 
 /**
  * In-browser fake backend for `pnpm dev` in a normal browser, unit tests and Playwright.
- * Simulates a GR IV with internal memory and an SD card, 150 items (JPEG-only, RAW+JPEG
- * pairs, RAW-only, portraits, 2 protected files, 3 videos) plus the hidden licence store,
- * realistic latency (catalogue about 1 s, transfers about 40 MB/s, deletes about 100 ms per
- * file), transfer progress and the camera's refusals. Media URLs are generated SVG scenes.
+ * Simulates a fictional camera (the Example Camera X1 by Example Imaging) with internal memory
+ * and an SD card, 150 items (JPEG-only, RAW+JPEG pairs, RAW-only, portraits, 2 protected files,
+ * 3 videos) shot at focal lengths from 24 to 85 mm equivalent, plus a hidden store that holds
+ * no photos, realistic latency (catalogue about 1 s, transfers about 40 MB/s, deletes about
+ * 100 ms per file), transfer progress and the camera's refusals. Media URLs are generated SVG
+ * scenes.
  *
  * Behaviour switches via URL query parameters, combinable with commas (`?mock=nodelete,slow`):
  * `exclusive` (the system holds the camera: connecting without releaseSystemHold fails with
@@ -76,12 +87,15 @@ export interface MockOptions {
   platform?: Platform;
 }
 
+/** The mock's own camera (`"main"`, plugged in unless `nocamera`) or a second one (`"other"`). */
+export type MockCameraName = "main" | "other";
+
 /** Test hooks, exposed as `window.__openptpMock` in dev builds. */
 export interface MockControls {
-  /** Plug the GR IV in (or a second, unknown camera with `"other"`). */
-  plug(which?: "gr" | "other"): void;
+  /** Plug a camera in: the main camera by default. */
+  plug(which?: MockCameraName): void;
   /** Unplug a camera; when it was connected, the app gets `camera-disconnected`. */
-  unplug(which?: "gr" | "other"): void;
+  unplug(which?: MockCameraName): void;
   /** The connected camera drops off the bus without being unplugged (cable glitch). */
   dropConnection(reason?: string): void;
   /** What the fake camera holds right now, for assertions. */
@@ -94,22 +108,26 @@ export interface MockControls {
 
 export type MockBackend = Backend & { readonly controls: MockControls };
 
-const GR_ID = "usb-14200000";
+const MAIN_ID = "usb-14200000";
 const OTHER_ID = "usb-14300000";
 
-const GR_SUMMARY: CameraSummary = {
-  id: GR_ID,
-  manufacturer: "RICOH IMAGING COMPANY, LTD.",
-  model: "RICOH GR IV",
+/**
+ * A clearly fictional camera. Its USB id is pid.codes' test VID/PID 1209:0001, which is only for
+ * private testing and must never ship on a device, so it can't be mistaken for a real camera.
+ */
+const MAIN_SUMMARY: CameraSummary = {
+  id: MAIN_ID,
+  manufacturer: "Example Imaging",
+  model: "Example Camera X1",
   serial: "0128763",
-  vendorId: 0x25fb,
-  productId: 0x2123,
+  vendorId: 0x1209,
+  productId: 0x0001,
   usbSpeed: "USB 2.0 (480 Mbit/s)",
   slowLink: false,
   isDemo: false,
-  knownModel: true,
 };
 
+/** A second camera that reports no product name, so it is listed by its USB id. */
 const OTHER_SUMMARY: CameraSummary = {
   id: OTHER_ID,
   manufacturer: null,
@@ -120,7 +138,6 @@ const OTHER_SUMMARY: CameraSummary = {
   usbSpeed: "USB 2.0 (480 Mbit/s)",
   slowLink: false,
   isDemo: false,
-  knownModel: false,
 };
 
 /** As the Rust demo camera reports itself (MockOptions::demo). */
@@ -134,8 +151,23 @@ const DEMO_SUMMARY: CameraSummary = {
   usbSpeed: null,
   slowLink: false,
   isDemo: true,
-  knownModel: true,
 };
+
+interface ExifTags {
+  make: string;
+  model: string;
+  lens: string | null;
+  /** Focal length times this is the 35 mm equivalent. */
+  cropFactor: number;
+}
+
+/** What the main camera writes into its photos: an APS-C body with a 16-60 mm zoom. */
+const MAIN_EXIF: ExifTags = { make: "Example Imaging", model: "Example Camera X1", lens: "Example Zoom 16-60mm F2.8", cropFactor: 1.5 };
+/** The tags of the Rust demo camera's photos, which name no lens. */
+const DEMO_EXIF: ExifTags = { make: "OpenPTP", model: "Demo Camera", lens: null, cropFactor: 1.5 };
+
+/** "1209", as USB ids are written. */
+const hex4 = (n: number) => n.toString(16).padStart(4, "0");
 
 const BASE_OPERATIONS = [
   "0x1001",
@@ -211,7 +243,7 @@ function createEmitter<T>() {
 }
 
 const MB = 1_000_000;
-/** ~40 MB/s, the GR IV's real-world USB 2.0 rate. */
+/** ~40 MB/s, a typical real-world USB 2.0 rate. */
 const CHUNK_BYTES = 4 * MB;
 const CHUNK_MS = 100;
 
@@ -232,11 +264,11 @@ export function createMockBackend(options: MockOptions): MockBackend {
   const camerasChanged = createEmitter<CameraSummary[]>();
   const disconnected = createEmitter<CameraDisconnectedEvent>();
 
-  const grSummary: CameraSummary = switches.has("slowlink")
-    ? { ...GR_SUMMARY, usbSpeed: "USB 1.1 (12 Mbit/s)", slowLink: true }
-    : GR_SUMMARY;
+  const mainSummary: CameraSummary = switches.has("slowlink")
+    ? { ...MAIN_SUMMARY, usbSpeed: "USB 1.1 (12 Mbit/s)", slowLink: true }
+    : MAIN_SUMMARY;
 
-  const plugged = new Set<string>(switches.has("nocamera") ? [] : [GR_ID]);
+  const plugged = new Set<string>(switches.has("nocamera") ? [] : [MAIN_ID]);
   let exclusiveArmed = switches.has("exclusive");
   let session = 0;
   let connected: { id: string; summary: CameraSummary; dataset: MockDataset } | null = null;
@@ -265,7 +297,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
   const previewCache = new Map<number, string>();
 
   const summaries = (): CameraSummary[] =>
-    [...plugged].map((id) => (id === GR_ID ? grSummary : OTHER_SUMMARY)).sort((a, b) => a.id.localeCompare(b.id));
+    [...plugged].map((id) => (id === MAIN_ID ? mainSummary : OTHER_SUMMARY)).sort((a, b) => a.id.localeCompare(b.id));
 
   const requireConnected = () => {
     if (!connected) throw apiError("notConnected", "No camera is connected.");
@@ -513,12 +545,14 @@ export function createMockBackend(options: MockOptions): MockBackend {
     const shutters = ["1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60", "1/30", "1/15"];
     const isos = [200, 400, 800, 1600, 3200, 6400];
     const night = shot ? shot.hour < 6 || shot.hour >= 20 : false;
+    const tags = connected?.summary.isDemo ? DEMO_EXIF : MAIN_EXIF;
+    const focal35 = shot?.focalLength35mm ?? null;
     return {
-      make: "RICOH IMAGING COMPANY, LTD.",
-      model: "RICOH GR IV",
-      lens: "GR LENS 18.3mm F2.8",
-      focalLengthMm: 18.3,
-      focalLength35mm: 28,
+      make: tags.make,
+      model: tags.model,
+      lens: tags.lens,
+      focalLengthMm: focal35 === null ? null : Math.round((focal35 / tags.cropFactor) * 10) / 10,
+      focalLength35mm: focal35,
       fNumber: apertures[Math.floor(r() * apertures.length)],
       exposureTime: shutters[Math.floor(r() * (night ? 3 : shutters.length)) + (night ? 6 : 0)] ?? "1/125",
       iso: isos[Math.floor(r() * (night ? 2 : 3)) + (night ? 4 : 0)] ?? 400,
@@ -557,14 +591,14 @@ export function createMockBackend(options: MockOptions): MockBackend {
   };
 
   const controls: MockControls = {
-    plug(which = "gr") {
-      const id = which === "gr" ? GR_ID : OTHER_ID;
+    plug(which = "main") {
+      const id = which === "main" ? MAIN_ID : OTHER_ID;
       if (plugged.has(id)) return;
       plugged.add(id);
       camerasChanged.emit(summaries());
     },
-    unplug(which = "gr") {
-      const id = which === "gr" ? GR_ID : OTHER_ID;
+    unplug(which = "main") {
+      const id = which === "main" ? MAIN_ID : OTHER_ID;
       if (!plugged.delete(id)) return;
       camerasChanged.emit(summaries());
       if (connected?.id === id) {
@@ -611,13 +645,14 @@ export function createMockBackend(options: MockOptions): MockBackend {
       if (!plugged.has(id)) {
         throw apiError("notFound", "That camera isn't plugged in any more.", `No USB device with id ${id}`);
       }
-      const summary = id === GR_ID ? grSummary : OTHER_SUMMARY;
+      const summary = id === MAIN_ID ? mainSummary : OTHER_SUMMARY;
       if (switches.has("permission")) {
+        const vid = hex4(summary.vendorId);
         throw apiError(
           "permissionDenied",
           "OpenPTP doesn't have permission to use the camera.",
           [
-            "echo 'SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"25fb\", TAG+=\"uaccess\"' | sudo tee /etc/udev/rules.d/60-openptp-camera.rules",
+            `echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="${vid}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-openptp-camera-${vid}.rules`,
             "sudo udevadm control --reload-rules && sudo udevadm trigger",
           ].join("\n"),
         );
@@ -785,8 +820,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
       }
       await sleep(700);
       const quarter = ((request.rotateQuarterTurns % 4) + 4) % 4;
-      const srcW = hit.file.width ?? 6192;
-      const srcH = hit.file.height ?? 4128;
+      const srcW = hit.file.width ?? SENSOR_LONG_SIDE;
+      const srcH = hit.file.height ?? SENSOR_SHORT_SIDE;
       const [dispW, dispH] = quarter % 2 === 1 ? [srcH, srcW] : [srcW, srcH];
       const width = Math.max(1, Math.round(dispW * request.rect.width));
       const height = Math.max(1, Math.round(dispH * request.rect.height));
@@ -853,7 +888,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         camera: cam,
         recentLog: [
           `${stamp(95)} INFO  openptp: OpenPTP 0.1.0 starting (mock backend)`,
-          `${stamp(94)} INFO  openptp_core::camera::discovery: found 25fb:2123 "RICOH GR IV" at ${GR_ID}`,
+          `${stamp(94)} INFO  openptp_core::camera::discovery: found ${hex4(MAIN_SUMMARY.vendorId)}:${hex4(MAIN_SUMMARY.productId)} "${MAIN_SUMMARY.model}" at ${MAIN_ID}`,
           `${stamp(93)} DEBUG openptp_core::camera::ptp: OpenSession ok, DeviceInfo: 19 operations, vendor extension "microsoft.com: 1.0"`,
           `${stamp(92)} DEBUG openptp_core::camera::ptp: storage 0x00080001 Internal memory, 0x00010001 SD card, 0x00020001 Software License (not media)`,
           `${stamp(90)} INFO  openptp_core::catalog: catalogue ready in 1.04 s`,
@@ -864,7 +899,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
     async pickFolder() {
       await sleep(250);
-      return `${homeFor(platform)}/Pictures/GR Imports`;
+      return `${homeFor(platform)}/Pictures/Camera Imports`;
     },
 
     thumbnailUrl: (_session, handle) => mediaUrl(handle, "thumb"),

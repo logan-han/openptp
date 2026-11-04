@@ -23,14 +23,14 @@ export function joinPath(...parts: string[]): string {
   return joined.length > 1 ? joined.replace(/\/$/, "") : joined;
 }
 
-/** Last path segment: "/a/b/R0001234.JPG" -> "R0001234.JPG". */
+/** Last path segment: "/a/b/IMG_1234.JPG" -> "IMG_1234.JPG". */
 export function baseName(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   const i = trimmed.lastIndexOf("/");
   return i >= 0 ? trimmed.slice(i + 1) : trimmed;
 }
 
-/** Folder of a path: "/a/b/R0001234.JPG" -> "/a/b". */
+/** Folder of a path: "/a/b/IMG_1234.JPG" -> "/a/b". */
 export function dirName(path: string): string {
   const trimmed = path.replace(/\/+$/, "");
   const i = trimmed.lastIndexOf("/");
@@ -61,13 +61,13 @@ export function layoutSubfolder(layout: FolderLayout, dayKey: string, cameraFold
   }
 }
 
-/** Example destination for the settings screen: "~/Pictures/OpenPTP/2026-11-04/R0001234.JPG". */
+/** Example destination for the settings screen: "~/Pictures/OpenPTP/2026-11-04/IMG_1234.JPG". */
 export function exampleDestination(
   destinationDir: string,
   layout: FolderLayout,
   dayKey: string,
-  cameraFolder = "DCIM/100RICOH",
-  filename = "R0001234.JPG",
+  cameraFolder = "DCIM/100MEDIA",
+  filename = "IMG_1234.JPG",
 ): string {
   return shortenPath(joinPath(destinationDir, layoutSubfolder(layout, dayKey, cameraFolder), filename));
 }

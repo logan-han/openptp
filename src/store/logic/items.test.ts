@@ -42,26 +42,26 @@ describe("classification and badges", () => {
 });
 
 describe("sorting", () => {
-  const a = shot("R0000101", "jpeg", "2026-11-03T09:00:00");
-  const b = shot("R0000102", "jpeg", "2026-11-04T08:00:00");
-  const c = shot("R0000103", "jpeg", "2026-11-04T08:00:00");
-  const undated = shot("R0000050", "jpeg", null);
+  const a = shot("IMG_0101", "jpeg", "2026-11-03T09:00:00");
+  const b = shot("IMG_0102", "jpeg", "2026-11-04T08:00:00");
+  const c = shot("IMG_0103", "jpeg", "2026-11-04T08:00:00");
+  const undated = shot("IMG_0050", "jpeg", null);
 
   it("puts the newest first, ties by name descending, undated last", () => {
     expect(sortItems([a, undated, b, c], "newestFirst").map((i) => i.baseName)).toEqual([
-      "R0000103",
-      "R0000102",
-      "R0000101",
-      "R0000050",
+      "IMG_0103",
+      "IMG_0102",
+      "IMG_0101",
+      "IMG_0050",
     ]);
   });
 
   it("puts the oldest first with undated still last", () => {
     expect(sortItems([undated, c, b, a], "oldestFirst").map((i) => i.baseName)).toEqual([
-      "R0000101",
-      "R0000102",
-      "R0000103",
-      "R0000050",
+      "IMG_0101",
+      "IMG_0102",
+      "IMG_0103",
+      "IMG_0050",
     ]);
   });
 
@@ -75,21 +75,21 @@ describe("sorting", () => {
     const sd = shot("IMG_10", "jpeg", undefined, { storageId: 2 });
     const internal9 = shot("IMG_9", "jpeg", undefined, { storageId: 1 });
     const internal10 = shot("IMG_10", "jpeg", undefined, { storageId: 1 });
-    const other = shot("IMG_1", "jpeg", undefined, { storageId: 1, folder: "DCIM/101RICOH" });
+    const other = shot("IMG_1", "jpeg", undefined, { storageId: 1, folder: "DCIM/101MEDIA" });
     const ranks = new Map([
       [1, 0],
       [2, 1],
     ]);
     expect(sortItems([sd, internal10, other, internal9], "name", ranks).map((i) => `${i.storageId}/${i.folder}/${i.baseName}`)).toEqual([
-      "1/DCIM/100RICOH/IMG_9",
-      "1/DCIM/100RICOH/IMG_10",
-      "1/DCIM/101RICOH/IMG_1",
-      "2/DCIM/100RICOH/IMG_10",
+      "1/DCIM/100MEDIA/IMG_9",
+      "1/DCIM/100MEDIA/IMG_10",
+      "1/DCIM/101MEDIA/IMG_1",
+      "2/DCIM/100MEDIA/IMG_10",
     ]);
   });
 
   it("falls back to the modified date when the capture date is missing", () => {
-    const m = item([file("R9.JPG", { capturedAt: null, modifiedAt: "2026-11-05T10:00:00" })], { capturedAt: null });
+    const m = item([file("IMG_0009.JPG", { capturedAt: null, modifiedAt: "2026-11-05T10:00:00" })], { capturedAt: null });
     expect(sortItems([a, m], "newestFirst")[0]).toBe(m);
   });
 });
@@ -124,8 +124,8 @@ describe("grouping", () => {
       ]),
     );
     const groups = groupItems(items, "name", (id) => (id === 1 ? "Internal memory" : "SD card"));
-    expect(groups.map((g) => g.title)).toEqual(["Internal memory · DCIM/100RICOH", "SD card · DCIM/100RICOH"]);
-    expect(groupItems(items, "name").map((g) => g.title)).toEqual(["DCIM/100RICOH", "DCIM/100RICOH"]);
+    expect(groups.map((g) => g.title)).toEqual(["Internal memory · DCIM/100MEDIA", "SD card · DCIM/100MEDIA"]);
+    expect(groupItems(items, "name").map((g) => g.title)).toEqual(["DCIM/100MEDIA", "DCIM/100MEDIA"]);
   });
 
   it("describes mixed content", () => {

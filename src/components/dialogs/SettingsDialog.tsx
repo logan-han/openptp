@@ -22,7 +22,7 @@ const CONFLICTS: { value: ConflictPolicy; label: string; explain: string }[] = [
   {
     value: "rename",
     label: "Keep both",
-    explain: "Always save a new copy with a number added, such as R0001234-1.JPG.",
+    explain: "Always save a new copy with a number added, such as IMG_1234-1.JPG.",
   },
   {
     value: "overwrite",
@@ -201,7 +201,7 @@ export function SettingsDialog() {
             <input type="checkbox" checked={draft.showHiddenStorages} onChange={(e) => set("showHiddenStorages", e.target.checked)} />
             <span>
               <span className="settings-option">Show storages that don't hold photos</span>
-              <span className="settings-hint">Such as the read-only licence store some GR cameras have.</span>
+              <span className="settings-hint">Such as the read-only store of licence texts some cameras have.</span>
             </span>
           </label>
           <Row label="Theme">
@@ -247,7 +247,7 @@ export function SettingsDialog() {
             error={problems.cropSuffix}
             hint={
               <>
-                Crops are saved as <span className="mono">R0001234{draft.cropSuffix.trim() || "_crop"}.jpg</span>
+                Crops are saved as <span className="mono">IMG_1234{draft.cropSuffix.trim() || "_crop"}.jpg</span>
               </>
             }
           >

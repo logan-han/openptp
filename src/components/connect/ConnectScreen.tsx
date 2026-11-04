@@ -1,4 +1,4 @@
-import { AlertTriangle, Camera, Circle, Info, Loader2, Settings as SettingsIcon, Stethoscope } from "lucide-react";
+import { AlertTriangle, Camera, Circle, Loader2, Settings as SettingsIcon, Stethoscope } from "lucide-react";
 
 import { isMac, shortcutLabel } from "../../lib/platform";
 import { DEMO_CAMERA_ID, type ApiError, type CameraSummary } from "../../lib/types";
@@ -7,7 +7,7 @@ import { CameraIllustration } from "./CameraIllustration";
 import { ConnectError } from "./ConnectError";
 import "./connect.css";
 
-export const SLOW_LINK_WARNING = "Slow USB connection. Use a USB-C data cable plugged straight into the computer.";
+export const SLOW_LINK_WARNING = "Slow USB connection. Use a data cable plugged straight into the computer.";
 
 export function ConnectScreen() {
   const { cameras, camerasLoaded, connectingId, connectError } = useAppShallow((s) => ({
@@ -16,7 +16,7 @@ export function ConnectScreen() {
     connectingId: s.connectingId,
     connectError: s.connectError,
   }));
-  const sorted = [...cameras].sort((a, b) => Number(b.knownModel) - Number(a.knownModel) || a.model.localeCompare(b.model));
+  const sorted = [...cameras].sort((a, b) => a.model.localeCompare(b.model) || a.id.localeCompare(b.id));
   const connectingName =
     connectingId === DEMO_CAMERA_ID ? "the demo camera" : (cameras.find((c) => c.id === connectingId)?.model ?? null);
 
@@ -151,12 +151,6 @@ function CameraCard({
           {SLOW_LINK_WARNING}
         </p>
       ) : null}
-      {!camera.knownModel ? (
-        <p className="camera-card-note">
-          <Info size={14} aria-hidden />
-          OpenPTP is made for Ricoh GR cameras. This one may work, but it hasn't been tested.
-        </p>
-      ) : null}
       {error ? <ConnectError cameraId={camera.id} cameraName={camera.model} error={error} /> : null}
     </li>
   );
@@ -165,8 +159,8 @@ function CameraCard({
 function NoCameraHelp() {
   const items = [
     "The camera is switched on.",
-    "It's plugged in with a USB-C cable that carries data. Charge-only cables don't work.",
-    "The GR IV's USB connection setting is MTP or PTP.",
+    "It's plugged in with a USB cable that carries data. Charge-only cables don't work.",
+    "If your camera has a USB mode setting, choose MTP or PTP (some cameras call it PC connection or image transfer), not mass storage or charging.",
   ];
   if (!isMac) items.push("On Linux, OpenPTP has permission to use USB cameras (the .deb and .rpm packages add a udev rule for this).");
   return (

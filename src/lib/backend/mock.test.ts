@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { DEMO_CAMERA_ID, type ApiError, type TransferEvent, type TransferOutcome } from "../types";
 import { createMockBackend, parseMockSwitches, type MockSwitch } from "./mock";
-import { INTERNAL_STORAGE_ID, LICENSE_STORAGE_ID, SD_STORAGE_ID, buildDataset, buildItems } from "./mockData";
+import { FOCAL_LENGTHS_35MM, INTERNAL_STORAGE_ID, LICENSE_STORAGE_ID, SD_STORAGE_ID, buildDataset, buildItems } from "./mockData";
 
 const make = (...switches: MockSwitch[]) => createMockBackend({ switches, latencyScale: 0, platform: "macos" });
 
@@ -39,14 +39,14 @@ describe("dataset", () => {
   const sd = ds.storages.find((s) => s.summary.id === SD_STORAGE_ID)!;
   const items = buildItems([...internal.files, ...sd.files], true);
 
-  it("looks like a GR IV with two media storages and a hidden licence store", () => {
+  it("has two media storages and a hidden store that holds no photos", () => {
     expect(ds.storages.map((s) => [s.summary.label, s.summary.isMedia])).toEqual([
       ["Internal memory", true],
       ["SD card", true],
       ["Software License", false],
     ]);
     expect(internal.summary.capacityBytes).toBe(53_000_000_000);
-    expect(new Set(internal.files.map((f) => f.folder))).toEqual(new Set(["DCIM/100RICOH", "DCIM/101RICOH"]));
+    expect(new Set(internal.files.map((f) => f.folder))).toEqual(new Set(["DCIM/100MEDIA", "DCIM/101MEDIA"]));
   });
 
   it("has about 150 items with the documented mix", () => {
@@ -57,7 +57,13 @@ describe("dataset", () => {
     expect([...internal.files, ...sd.files].filter((f) => f.protected)).toHaveLength(2);
     expect(items.some((i) => (i.files[0].height ?? 0) > (i.files[0].width ?? 0))).toBe(true);
     expect(new Set(internal.files.map((f) => f.capturedAt!.slice(0, 10))).size).toBe(4);
-    expect(items.every((i) => /^R\d{7}$/.test(i.baseName))).toBe(true);
+    expect(items.every((i) => /^IMG_\d{4}$/.test(i.baseName))).toBe(true);
+  });
+
+  it("spreads the shots over the zoom's focal lengths", () => {
+    const used = [...ds.shots.values()].map((shot) => shot.focalLength35mm);
+    expect(new Set(used)).toEqual(new Set(FOCAL_LENGTHS_35MM));
+    expect([...FOCAL_LENGTHS_35MM].sort((a, b) => a - b)).toEqual([24, 28, 35, 50, 85]);
   });
 
   it("is deterministic", () => {
@@ -88,10 +94,10 @@ describe("dataset", () => {
 });
 
 describe("mock backend", () => {
-  it("lists the GR IV and connects", async () => {
+  it("lists its fictional camera and connects", async () => {
     const backend = make();
     const cameras = await backend.listCameras();
-    expect(cameras.map((c) => c.model)).toEqual(["RICOH GR IV"]);
+    expect(cameras.map((c) => [c.manufacturer, c.model])).toEqual([["Example Imaging", "Example Camera X1"]]);
     const details = await backend.connectCamera(cameras[0].id, false);
     expect(details).toMatchObject({ firmware: "1.11", batteryPercent: 76, session: 1 });
     expect(details.summary.usbSpeed).toBe("USB 2.0 (480 Mbit/s)");
@@ -108,12 +114,31 @@ describe("mock backend", () => {
     await expect(backend.connectCamera(cam.id, true)).resolves.toMatchObject({ session: 1 });
   });
 
-  it("reports permission problems with copy-paste help", async () => {
+  it("reports permission problems with copy-paste help for the camera's maker", async () => {
     const backend = make("permission");
     const [cam] = await backend.listCameras();
     const err = await rejection(backend.connectCamera(cam.id, false));
     expect(err.kind).toBe("permissionDenied");
+    expect(err.detail).toContain('ATTR{idVendor}=="1209"');
     expect(err.detail).toContain("udevadm");
+  });
+
+  it("tags photos with the camera's make and model and the focal length they were taken at", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const photos = items.filter((i) => i.kind === "photo");
+    const metas = await Promise.all(photos.map((i) => backend.itemMetadata(i.primary)));
+    for (const meta of metas) {
+      expect(meta.exif).toMatchObject({ make: "Example Imaging", model: "Example Camera X1", lens: "Example Zoom 16-60mm F2.8" });
+      expect(FOCAL_LENGTHS_35MM).toContain(meta.exif?.focalLength35mm);
+      // A 1.5x crop body: 28 mm equivalent is 18.7 mm.
+      expect(meta.exif?.focalLengthMm).toBeCloseTo((meta.exif?.focalLength35mm ?? 0) / 1.5, 1);
+    }
+    expect(new Set(metas.map((m) => m.exif?.focalLength35mm))).toEqual(new Set(FOCAL_LENGTHS_35MM));
+    const video = items.find((i) => i.kind === "video")!;
+    expect((await backend.itemMetadata(video.primary)).exif).toBeNull();
   });
 
   it("can have no camera, and still offers the demo", async () => {
@@ -123,6 +148,9 @@ describe("mock backend", () => {
     expect(demo.summary.isDemo).toBe(true);
     const catalog = await backend.loadCatalog([], () => undefined);
     expect(catalog.items.length).toBeGreaterThan(10);
+    // Tagged like the Rust demo camera's photos.
+    const photo = catalog.items.find((i) => i.kind === "photo")!;
+    expect((await backend.itemMetadata(photo.primary)).exif).toMatchObject({ make: "OpenPTP", model: "Demo Camera", lens: null });
   });
 
   it("streams catalogue progress and honours the pairing setting", async () => {

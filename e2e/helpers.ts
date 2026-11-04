@@ -38,7 +38,7 @@ export async function mock(page: Page, call: "plug" | "unplug" | "dropConnection
       const m = window.__openptpMock;
       if (!m) throw new Error("window.__openptpMock is missing: is this a dev build?");
       if (c === "dropConnection") m.dropConnection(a);
-      else m[c]((a as "gr" | "other" | undefined) ?? "gr");
+      else m[c]((a as "main" | "other" | undefined) ?? "main");
     },
     [call, arg] as const,
   );
