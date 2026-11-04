@@ -40,6 +40,7 @@ import {
   toggleOne,
   type SelectionState,
 } from "./logic/selection";
+import { noteFrom } from "./logic/transfer";
 import type {
   AppActions,
   AppState,
@@ -292,9 +293,17 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           });
           break;
         }
-        case "fileDone":
-          set({ transfer: { ...t, done: { ...t.done, [e.status]: t.done[e.status] + 1 } } });
+        case "fileDone": {
+          const note = noteFrom(e);
+          set({
+            transfer: {
+              ...t,
+              done: { ...t.done, [e.status]: t.done[e.status] + 1 },
+              notes: note ? [...t.notes, note] : t.notes,
+            },
+          });
           break;
+        }
         case "finished": {
           set({
             transfer: {
@@ -724,6 +733,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           startedAt: now(),
           samples: [],
           done: { copied: 0, moved: 0, skipped: 0, copiedNotDeleted: 0, failed: 0 },
+          conflict: s.settings.conflictPolicy,
+          notes: [],
           cancelRequested: false,
           outcome: null,
           error: null,

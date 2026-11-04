@@ -8,6 +8,7 @@ import { DEMO_CAMERA_ID, type FileFailure } from "../lib/types";
 import { memoryStorage } from "../test/fixtures";
 import { createAppStore, disconnectReason, failureSummary } from "./appStore";
 import { MARKS_STORAGE_KEY } from "./logic/marks";
+import { summariseTransfer } from "./logic/transfer";
 import type { AppState } from "./types";
 import { selectView } from "./view";
 
@@ -360,6 +361,28 @@ describe("transfers", () => {
     await a().cancelTransfer();
     await vi.waitFor(() => expect(state().transfer?.status).toBe("finished"));
     expect(state().transfer?.outcome?.cancelled).toBe(true);
+  });
+
+  it("keeps the numbered names files were saved under, for the summary", async () => {
+    const { state, a } = await connected();
+    await a().updateSettings({ conflictPolicy: "rename", folderLayout: "flat" });
+    const item = view(state()).visible.find((i) => i.files.length === 1 && !i.protected)!;
+    const [file] = item.files;
+    const copy = async () => {
+      await a().startTransfer("copy", [item.id]);
+      await vi.waitFor(() => expect(state().transfer?.status).toBe("finished"));
+      return state().transfer!;
+    };
+    const first = await copy();
+    expect(first.conflict).toBe("rename");
+    expect(first.notes).toEqual([]);
+    a().dismissTransfer();
+
+    const second = await copy();
+    const saved = file.filename.replace(/(\.[^.]+)$/, "-1$1");
+    expect(second.notes).toEqual([{ filename: file.filename, renamedTo: saved, message: null }]);
+    const summary = summariseTransfer(second.outcome!, "~/Pictures/OpenPTP", second);
+    expect(summary.details).toEqual([`1 file had the same name as another already in the folder, so it was saved as ${saved}`]);
   });
 });
 

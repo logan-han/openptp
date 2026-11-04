@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::fs::{self, File};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
@@ -136,36 +136,81 @@ pub(super) fn finish_part(out: &File, part: &Path, mtime: Option<SystemTime>) ->
     Ok(out.metadata()?.len())
 }
 
-/// The file OpenPTP saved from this camera file in an earlier import, if `dir` has one: the
-/// first of "name.ext", "name-1.ext", ... that is a regular file of `size` bytes whose
-/// modification time is `capture`, the time OpenPTP gives every file it saves. Another
-/// file that only shares the name and size (another camera's, or one made after the card
-/// was formatted) doesn't count, and neither does any file when the camera gave no time.
-pub(super) fn find_imported(
+/// The files in `dir` that OpenPTP may have saved from this camera file in an earlier import,
+/// in name order: those of "name.ext", "name-1.ext", ... that are regular files of `size`
+/// bytes whose modification time is `capture`, the time OpenPTP gives every file it saves.
+/// Another file that only shares the name and size (taken at another moment, or saved by
+/// another app) doesn't count, and neither does any file when the camera gave no time. Two
+/// bodies that shoot in the same second can still leave two different photos that pass, so a
+/// match also has to start and end with the camera file's bytes ([`matching_import`]).
+pub(super) fn earlier_imports(
     dir: &Path,
     name: &str,
     size: u64,
     capture: Option<SystemTime>,
-) -> io::Result<Option<PathBuf>> {
+) -> io::Result<Vec<PathBuf>> {
+    let mut found = Vec::new();
     if capture.is_none() || !naming::is_plain_name(name) {
-        return Ok(None);
+        return Ok(found);
     }
     for n in 0..naming::max_candidates() {
         let candidate = dir.join(naming::numbered_filename(name, n));
         match fs::symlink_metadata(&candidate) {
-            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => break,
             Err(err) => return Err(err),
             Ok(meta)
                 if meta.is_file()
                     && meta.len() == size
                     && fsutil::has_capture_time(&meta, capture) =>
             {
-                return Ok(Some(candidate));
+                found.push(candidate);
             }
             Ok(_) => {}
         }
     }
+    Ok(found)
+}
+
+/// The first and last bytes of a camera file, read from the camera, to tell an earlier import
+/// of it from another photo with the same name, size and capture time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Ends {
+    /// The camera file's size.
+    pub(super) size: u64,
+    /// Its first bytes.
+    pub(super) head: Vec<u8>,
+    /// Its last bytes, which start `tail.len()` bytes before the end. Empty when `head` is
+    /// all of the file.
+    pub(super) tail: Vec<u8>,
+}
+
+/// The first of `candidates` ([`earlier_imports`]) that is `ends.size` bytes long and starts
+/// and ends with `ends`'s bytes. A candidate that is gone by now doesn't count.
+pub(super) fn matching_import(candidates: &[PathBuf], ends: &Ends) -> io::Result<Option<PathBuf>> {
+    for candidate in candidates {
+        match has_ends(candidate, ends) {
+            Ok(true) => return Ok(Some(candidate.clone())),
+            Ok(false) => {}
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => return Err(err),
+        }
+    }
     Ok(None)
+}
+
+fn has_ends(path: &Path, ends: &Ends) -> io::Result<bool> {
+    let tail_len = ends.tail.len() as u64;
+    let mut file = File::open(path)?;
+    if file.metadata()?.len() != ends.size || tail_len > ends.size {
+        return Ok(false);
+    }
+    let mut head = vec![0u8; ends.head.len()];
+    if fsutil::read_full(&mut file, &mut head)? != head.len() || head != ends.head {
+        return Ok(false);
+    }
+    file.seek(SeekFrom::Start(ends.size - tail_len))?;
+    let mut tail = vec![0u8; ends.tail.len()];
+    Ok(fsutil::read_full(&mut file, &mut tail)? == tail.len() && tail == ends.tail)
 }
 
 /// Where a finished part file ended up.
@@ -387,27 +432,87 @@ mod tests {
             filetime::set_file_mtime(dir.join(name), filetime::FileTime::from_system_time(time))
                 .unwrap();
         };
+        let none: Vec<PathBuf> = Vec::new();
         // Same name and size, but another time: someone else's file.
         set(
             "A.JPG",
             b"abcd",
             capture + std::time::Duration::from_secs(60),
         );
-        assert_eq!(find_imported(dir, "A.JPG", 4, Some(capture)).unwrap(), None);
-        // A numbered copy with the capture time is the earlier import. FAT rounds to 2 s.
+        assert_eq!(
+            earlier_imports(dir, "A.JPG", 4, Some(capture)).unwrap(),
+            none
+        );
+        // A numbered copy with the capture time may be the earlier import. FAT rounds to 2 s.
         set(
             "A-1.JPG",
             b"wxyz",
             capture + std::time::Duration::from_secs(1),
         );
         assert_eq!(
-            find_imported(dir, "A.JPG", 4, Some(capture)).unwrap(),
+            earlier_imports(dir, "A.JPG", 4, Some(capture)).unwrap(),
+            [dir.join("A-1.JPG")]
+        );
+        // So may every other one: another body's photo from the same second, say.
+        set("A-2.JPG", b"efgh", capture);
+        assert_eq!(
+            earlier_imports(dir, "A.JPG", 4, Some(capture)).unwrap(),
+            [dir.join("A-1.JPG"), dir.join("A-2.JPG")]
+        );
+        assert_eq!(
+            earlier_imports(dir, "A.JPG", 5, Some(capture)).unwrap(),
+            none
+        );
+        // Without a capture time nothing can be told apart.
+        assert_eq!(earlier_imports(dir, "A.JPG", 4, None).unwrap(), none);
+        assert_eq!(
+            earlier_imports(dir, "B.JPG", 4, Some(capture)).unwrap(),
+            none
+        );
+    }
+
+    #[test]
+    fn an_import_matches_only_with_the_same_start_and_end() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let photo: Vec<u8> = (0..1000u32).map(|i| (i % 251) as u8).collect();
+        let ends = Ends {
+            size: 1000,
+            head: photo[..100].to_vec(),
+            tail: photo[900..].to_vec(),
+        };
+        // Another photo that differs only at the end, then the photo itself.
+        let mut other = photo.clone();
+        other[999] ^= 0xFF;
+        fs::write(dir.join("A.JPG"), &other).unwrap();
+        fs::write(dir.join("A-1.JPG"), &photo).unwrap();
+        let candidates = [dir.join("gone.JPG"), dir.join("A.JPG"), dir.join("A-1.JPG")];
+        assert_eq!(
+            matching_import(&candidates, &ends).unwrap(),
             Some(dir.join("A-1.JPG"))
         );
-        assert_eq!(find_imported(dir, "A.JPG", 5, Some(capture)).unwrap(), None);
-        // Without a capture time nothing can be told apart.
-        assert_eq!(find_imported(dir, "A.JPG", 4, None).unwrap(), None);
-        assert_eq!(find_imported(dir, "B.JPG", 4, Some(capture)).unwrap(), None);
+        // Different at the start.
+        other.copy_from_slice(&photo);
+        other[0] ^= 0xFF;
+        fs::write(dir.join("A-1.JPG"), &other).unwrap();
+        assert_eq!(matching_import(&candidates, &ends).unwrap(), None);
+        // A file that changed size since it was found doesn't match either.
+        fs::write(dir.join("A-1.JPG"), &photo[..999]).unwrap();
+        assert_eq!(matching_import(&candidates, &ends).unwrap(), None);
+
+        // A small file is compared whole: its head is all of it.
+        fs::write(dir.join("S.JPG"), b"small").unwrap();
+        let small = |head: &[u8]| Ends {
+            size: 5,
+            head: head.to_vec(),
+            tail: Vec::new(),
+        };
+        assert!(matching_import(&[dir.join("S.JPG")], &small(b"small"))
+            .unwrap()
+            .is_some());
+        assert!(matching_import(&[dir.join("S.JPG")], &small(b"smell"))
+            .unwrap()
+            .is_none());
     }
 
     #[test]

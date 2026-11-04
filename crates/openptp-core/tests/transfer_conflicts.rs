@@ -9,7 +9,7 @@ use std::sync::Arc;
 use openptp_core::camera::mock::MockOptions;
 use openptp_core::media::MediaService;
 use openptp_core::model::{CameraFile, ConflictPolicy, FileStatus, FolderLayout, TransferMode};
-use openptp_core::CancelToken;
+use openptp_core::{CancelToken, CoreError, ErrorKind};
 
 use media_support::{
     about_the_same, assert_no_temp_files, bytes, dated_camera, files_under, local, media, mtime_of,
@@ -96,6 +96,11 @@ async fn skip_identical_skips_an_earlier_import_without_downloading() {
     assert_eq!(path, existing);
     assert_eq!(message, None);
     assert_eq!(s.cam.calls.downloads(), 0);
+    assert_eq!(
+        s.cam.calls.reads(),
+        1,
+        "a file this small is compared whole, in one ranged read"
+    );
     assert_eq!(run.outcome.skipped, 1);
     assert_eq!(run.outcome.bytes_transferred, 0);
     assert_eq!(run.outcome.saved_paths, [existing.to_string_lossy()]);
@@ -178,6 +183,256 @@ async fn a_second_body_with_the_same_file_name_and_size_is_kept() {
     let run = copy(cam_a.clone()).await;
     assert_eq!(run.statuses(), [FileStatus::Skipped]);
     assert_eq!(cam_a.calls.downloads(), 1);
+}
+
+const RAF: &str = "Internal memory/DCIM/100_FUJI/DSCF1234.RAF";
+
+/// One of two bodies of one model shooting in the same second with the same file number: its
+/// DSCF1234.RAF has the name, size and capture time of the other body's.
+fn body(root: &Path, data: Vec<u8>, serial: &str, opts: MockOptions) -> Arc<Probe> {
+    dated_camera(
+        root,
+        vec![(RAF.into(), data, local(2026, 11, 4, 14, 0, 0))],
+        MockOptions {
+            serial: serial.into(),
+            ..opts
+        },
+    )
+}
+
+/// Import a body's photo by date, skipping what is already there.
+async fn import(
+    cam: &Arc<Probe>,
+    media: &Arc<MediaService>,
+    dest: &Path,
+    mode: TransferMode,
+) -> Run {
+    let files = vec![cam.file(RAF)];
+    let req = request(
+        &files,
+        mode,
+        dest,
+        FolderLayout::ByDate,
+        ConflictPolicy::SkipIdentical,
+    );
+    transfer(cam.clone(), media.clone(), files, req).await
+}
+
+/// (status, path, message) of a run's only file.
+fn only_file(run: &Run) -> (FileStatus, PathBuf, Option<String>) {
+    let done = run.done();
+    assert_eq!(done.len(), 1, "{done:?}");
+    let (_, status, path, message) = done.into_iter().next().unwrap();
+    (status, path_buf(&path), message)
+}
+
+/// `size` bytes that start with `start` (when it is shorter) and go on with filler.
+fn photo(start: &[u8], size: usize, seed: u8) -> Vec<u8> {
+    let mut data = start.to_vec();
+    data.truncate(size);
+    data.extend(bytes(size - data.len(), seed));
+    data
+}
+
+#[tokio::test]
+async fn two_bodies_in_the_same_second_keep_both_photos() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("Pictures");
+    let day = dest.join("2026-11-04");
+    let media = media(&tmp.path().join("cache"));
+    let (a, b) = (bytes(300_000, 1), bytes(300_000, 2));
+    let cam_a = body(
+        &tmp.path().join("a"),
+        a.clone(),
+        "BODYA",
+        MockOptions::default(),
+    );
+    let cam_b = body(
+        &tmp.path().join("b"),
+        b.clone(),
+        "BODYB",
+        MockOptions::default(),
+    );
+    assert_eq!(cam_a.file(RAF).captured_at, cam_b.file(RAF).captured_at);
+    assert_eq!(
+        import(&cam_a, &media, &dest, TransferMode::Copy)
+            .await
+            .statuses(),
+        [FileStatus::Copied]
+    );
+
+    let run = import(&cam_b, &media, &dest, TransferMode::Copy).await;
+    let (status, path, message) = only_file(&run);
+    assert_eq!(status, FileStatus::Copied);
+    assert_eq!(path, day.join("DSCF1234-1.RAF"));
+    let message = message.expect("a note saying why it has a number");
+    assert!(message.contains("DSCF1234-1.RAF"), "{message}");
+    assert_eq!(
+        cam_b.calls.reads(),
+        2,
+        "the start and the end, read to compare"
+    );
+    assert_eq!(
+        cam_b.calls.downloads(),
+        1,
+        "they differ, so it was downloaded"
+    );
+    assert_eq!(fs::read(day.join("DSCF1234.RAF")).unwrap(), a);
+    assert_eq!(fs::read(day.join("DSCF1234-1.RAF")).unwrap(), b);
+
+    // Each body's photo is found again under its own name, without downloading.
+    for (cam, name) in [(&cam_a, "DSCF1234.RAF"), (&cam_b, "DSCF1234-1.RAF")] {
+        let run = import(cam, &media, &dest, TransferMode::Copy).await;
+        assert_eq!(only_file(&run), (FileStatus::Skipped, day.join(name), None));
+        assert_eq!(cam.calls.downloads(), 1, "{name}");
+    }
+    assert_eq!(files_under(&dest).len(), 2);
+    assert_no_temp_files(&dest);
+}
+
+#[tokio::test]
+async fn photos_that_start_alike_are_told_apart_by_their_ends() {
+    // The same first 70 KB (a header two bodies can share), then other pictures.
+    let start = bytes(70_000, 7);
+    for size in [300_000, 100_000] {
+        let tmp = tempfile::tempdir().unwrap();
+        let dest = tmp.path().join("Pictures");
+        let media = media(&tmp.path().join("cache"));
+        let cam_a = body(
+            &tmp.path().join("a"),
+            photo(&start, size, 1),
+            "BODYA",
+            MockOptions::default(),
+        );
+        let b = photo(&start, size, 2);
+        let cam_b = body(
+            &tmp.path().join("b"),
+            b.clone(),
+            "BODYB",
+            MockOptions::default(),
+        );
+        import(&cam_a, &media, &dest, TransferMode::Copy).await;
+        let run = import(&cam_b, &media, &dest, TransferMode::Copy).await;
+        let (status, path, _) = only_file(&run);
+        assert_eq!(status, FileStatus::Copied, "{size}");
+        assert_eq!(fs::read(path).unwrap(), b);
+        assert_eq!(cam_b.calls.downloads(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_move_that_cant_delete_keeps_another_bodys_photo_from_the_same_second() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("Pictures");
+    let day = dest.join("2026-11-04");
+    let media = media(&tmp.path().join("cache"));
+    let cam_a = body(
+        &tmp.path().join("a"),
+        bytes(200_000, 1),
+        "BODYA",
+        MockOptions::default(),
+    );
+    import(&cam_a, &media, &dest, TransferMode::Copy).await;
+    let b = bytes(200_000, 2);
+    let cam_b = body(
+        &tmp.path().join("b"),
+        b.clone(),
+        "BODYB",
+        MockOptions {
+            can_delete: false,
+            ..MockOptions::default()
+        },
+    );
+    let run = import(&cam_b, &media, &dest, TransferMode::Move).await;
+    let (status, path, message) = only_file(&run);
+    assert_eq!(status, FileStatus::CopiedNotDeleted);
+    assert_eq!(path, day.join("DSCF1234-1.RAF"));
+    assert!(message.unwrap().contains("DSCF1234-1.RAF"));
+    assert_eq!(fs::read(&path).unwrap(), b);
+    assert!(cam_b.has(RAF));
+    assert_eq!(cam_b.calls.deletes(), 0);
+}
+
+#[tokio::test]
+async fn a_camera_that_cant_read_part_of_a_file_has_it_downloaded_to_compare() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("Pictures");
+    let day = dest.join("2026-11-04");
+    let media = media(&tmp.path().join("cache"));
+    let whole_reads_only = MockOptions {
+        can_partial_read: false,
+        ..MockOptions::default()
+    };
+    let a = bytes(200_000, 1);
+    let cam_a = body(
+        &tmp.path().join("a"),
+        a.clone(),
+        "BODYA",
+        whole_reads_only.clone(),
+    );
+    let cam_b = body(
+        &tmp.path().join("b"),
+        bytes(200_000, 2),
+        "BODYB",
+        whole_reads_only,
+    );
+    import(&cam_a, &media, &dest, TransferMode::Copy).await;
+
+    let run = import(&cam_b, &media, &dest, TransferMode::Copy).await;
+    assert_eq!(only_file(&run).1, day.join("DSCF1234-1.RAF"));
+    assert_eq!(cam_b.calls.downloads(), 1);
+
+    // The same photo again: downloaded, found identical and skipped.
+    let run = import(&cam_a, &media, &dest, TransferMode::Copy).await;
+    assert_eq!(
+        only_file(&run),
+        (FileStatus::Skipped, day.join("DSCF1234.RAF"), None)
+    );
+    assert_eq!(cam_a.calls.downloads(), 2);
+    assert_eq!(fs::read(day.join("DSCF1234.RAF")).unwrap(), a);
+    assert_eq!(files_under(&dest).len(), 2);
+    assert_no_temp_files(&dest);
+}
+
+#[tokio::test]
+async fn reads_that_fail_or_answer_short_never_skip_unseen() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("Pictures");
+    let media = media(&tmp.path().join("cache"));
+    let cam = body(
+        &tmp.path().join("a"),
+        bytes(200_000, 1),
+        "BODYA",
+        MockOptions::default(),
+    );
+    import(&cam, &media, &dest, TransferMode::Copy).await;
+
+    // A camera that answers in small pieces is asked until it has given all of each end.
+    cam.answer_reads_short(10_000);
+    let run = import(&cam, &media, &dest, TransferMode::Copy).await;
+    assert_eq!(only_file(&run).0, FileStatus::Skipped);
+    assert_eq!(cam.calls.downloads(), 1);
+    assert_eq!(cam.calls.reads(), 14, "7 pieces for each 64 KiB end");
+
+    // A read the camera fails has the file downloaded and compared instead.
+    cam.fail_reads(CoreError::new(
+        ErrorKind::Protocol,
+        "The camera couldn't read this file.",
+    ));
+    let run = import(&cam, &media, &dest, TransferMode::Copy).await;
+    assert_eq!(only_file(&run).0, FileStatus::Skipped);
+    assert_eq!(cam.calls.downloads(), 2);
+
+    // A camera that is gone fails the file.
+    cam.fail_reads(CoreError::new(
+        ErrorKind::Disconnected,
+        "The camera was disconnected.",
+    ));
+    let run = import(&cam, &media, &dest, TransferMode::Copy).await;
+    assert_eq!(run.statuses(), [FileStatus::Failed]);
+    assert_eq!(run.outcome.failures[0].kind, ErrorKind::Disconnected);
+    assert_eq!(cam.calls.downloads(), 2);
+    assert_eq!(files_under(&dest).len(), 1);
 }
 
 #[tokio::test]

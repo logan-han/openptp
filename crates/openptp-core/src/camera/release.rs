@@ -30,7 +30,6 @@ use std::time::{Duration, Instant};
 
 use tracing::debug;
 
-use crate::error::CoreResult;
 use crate::model::ReleaseReport;
 
 const QUICK_TOOL_TIMEOUT: Duration = Duration::from_secs(3);
@@ -133,46 +132,6 @@ pub(crate) fn release(target: &ReleaseTarget) -> Release {
 /// `ptpcamerad`), so that claiming has to race it and each attempt releases again.
 pub fn holder_restarts() -> bool {
     cfg!(target_os = "macos")
-}
-
-/// Stop the system services that hold cameras, for every camera: this user's `ptpcamerad` on
-/// macOS, every gphoto2:// and mtp:// mount and this user's gvfs camera backends on Linux.
-/// For a request with no camera in mind; connecting releases only the camera being opened
-/// ([`release_camera`]). Never needs root, and stops nothing when the user is unknown.
-pub fn release_system_hold() -> CoreResult<ReleaseReport> {
-    let uid = current_uid();
-    let report = if cfg!(target_os = "macos") {
-        let mut report = ReleaseReport::default();
-        match uid {
-            Some(uid) => {
-                for (name, mention_absence) in MACOS_HOLDERS {
-                    stop_macos_process(name, uid, mention_absence, &mut report);
-                }
-            }
-            None => report.actions.push(NO_USER.to_string()),
-        }
-        report
-    } else if cfg!(target_os = "linux") {
-        let mut report = ReleaseReport::default();
-        unmount_gio_cameras(|_| true, &mut report);
-        match uid {
-            Some(uid) => stop_gvfs_daemons(uid, &mut report),
-            None => report.actions.push(NO_USER.to_string()),
-        }
-        if report.actions.is_empty() {
-            report
-                .actions
-                .push("No file manager had a camera mounted.".to_string());
-        }
-        report
-    } else {
-        ReleaseReport {
-            actions: vec!["Nothing holds cameras on this system.".to_string()],
-            released: false,
-        }
-    };
-    debug!(released = report.released, actions = ?report.actions, "released the camera hold");
-    Ok(report)
 }
 
 /// The shell commands that let this user open cameras of `vendor_id`'s make, as one line to
@@ -608,7 +567,7 @@ fn linux_release(target: &ReleaseTarget, uid: Option<u32>) -> Release {
                 .to_string(),
         );
     } else {
-        unmount_gio_cameras(|mount| mount_is_camera(&mount.uri, &place), report);
+        unmount_camera_mounts(&place, report);
     }
     // Unmounting usually ends the backend; anything still holding the camera's device node
     // is stopped if it is this user's file manager, and named otherwise.
@@ -686,8 +645,8 @@ fn device_node(bus: u32, dev: u32) -> PathBuf {
     PathBuf::from(format!("/dev/bus/usb/{bus:03}/{dev:03}"))
 }
 
-/// Unmount the gphoto2:// and mtp:// mounts `wanted` picks.
-fn unmount_gio_cameras(wanted: impl Fn(&GioMount) -> bool, report: &mut ReleaseReport) {
+/// Unmount the gphoto2:// and mtp:// mounts of the camera at `place` ([`mount_is_camera`]).
+fn unmount_camera_mounts(place: &LinuxPlace, report: &mut ReleaseReport) {
     let listing = match run_tool("gio", &["mount", "-l"], GIO_LIST_TIMEOUT) {
         Ok(out) if out.status.success() => out.stdout,
         Ok(out) => {
@@ -705,7 +664,10 @@ fn unmount_gio_cameras(wanted: impl Fn(&GioMount) -> bool, report: &mut ReleaseR
             return;
         }
     };
-    for mount in camera_mounts(&listing).into_iter().filter(|m| wanted(m)) {
+    let mounts = camera_mounts(&listing)
+        .into_iter()
+        .filter(|mount| mount_is_camera(&mount.uri, place));
+    for mount in mounts {
         match run_tool("gio", &["mount", "-u", &mount.uri], GIO_UNMOUNT_TIMEOUT) {
             Ok(out) if out.status.success() => {
                 report
@@ -724,23 +686,6 @@ fn unmount_gio_cameras(wanted: impl Fn(&GioMount) -> bool, report: &mut ReleaseR
                 mount.name,
                 spawn_failure("gio", &err)
             )),
-        }
-    }
-}
-
-/// Stop every gvfs camera backend of this user, whatever camera it serves (for
-/// [`release_system_hold`]).
-fn stop_gvfs_daemons(uid: u32, report: &mut ReleaseReport) {
-    for process in list_processes() {
-        if process.uid != Some(uid) || !GVFS_DAEMONS.contains(&process.comm.as_str()) {
-            continue;
-        }
-        // Unmounting usually ends the backend already; a vanished process isn't news.
-        if kill_pid(process.pid, "-TERM").is_ok() {
-            report
-                .actions
-                .push(format!("Stopped {} (pid {}).", process.comm, process.pid));
-            report.released = true;
         }
     }
 }
