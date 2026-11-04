@@ -1,0 +1,65 @@
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+
+import { appStore } from "../../store";
+import { DEFAULT_SETTINGS } from "../../store/appStore";
+import { markKey, markScope } from "../../store/logic/marks";
+import { cameraDetails, shot } from "../../test/fixtures";
+import { ActionBar, NO_DELETE_REASON } from "./ActionBar";
+
+const initial = appStore.getState();
+const pair = shot("R0000001", "pair", "2026-11-04T10:00:00");
+const jpeg = shot("R0000002", "jpeg", "2026-11-04T09:00:00");
+
+function setup(overrides: Partial<ReturnType<typeof appStore.getState>> = {}) {
+  appStore.setState({
+    camera: cameraDetails(),
+    settings: { ...DEFAULT_SETTINGS, destinationDir: "/Users/sam/Pictures/GRab" },
+    catalog: { ...initial.catalog, status: "ready", items: [pair, jpeg], fileCount: 3, loadedOnce: true },
+    ...overrides,
+  });
+  return render(<ActionBar />);
+}
+
+beforeEach(() => appStore.setState(initial, true));
+afterEach(() => {
+  cleanup();
+  appStore.setState(initial, true);
+});
+
+describe("ActionBar", () => {
+  it("summarises the selection, mentioning files when pairs are involved", () => {
+    setup({ selection: { selected: new Set([pair.id, jpeg.id]), anchorId: pair.id, focusId: pair.id } });
+    expect(screen.getByTestId("selection-summary").textContent).toBe("2 photos selected · 3 files · 60 MB");
+    for (const name of ["Copy", "Move", "Delete", "Clear"]) expect(screen.getByRole("button", { name: new RegExp(`^${name}`) })).toBeTruthy();
+    expect(screen.getByTestId("destination-chip").textContent).toBe("~/Pictures/GRabBy date");
+  });
+
+  it("leaves out the file count when every item is a single file", () => {
+    setup({ selection: { selected: new Set([jpeg.id]), anchorId: jpeg.id, focusId: jpeg.id } });
+    expect(screen.getByTestId("selection-summary").textContent).toBe("1 photo selected · 10 MB");
+  });
+
+  it("disables Move and Delete with the reason when the camera can't delete", () => {
+    const cam = cameraDetails();
+    setup({
+      camera: { ...cam, capabilities: { ...cam.capabilities, canDelete: false } },
+      selection: { selected: new Set([jpeg.id]), anchorId: jpeg.id, focusId: jpeg.id },
+    });
+    for (const id of ["move-button", "delete-button"]) {
+      const b = screen.getByTestId(id);
+      expect(b.getAttribute("aria-disabled")).toBe("true");
+      expect(b.getAttribute("title")).toBe(NO_DELETE_REASON);
+    }
+  });
+
+  it("offers quick actions for marks, else a hint", () => {
+    const scope = markScope(cameraDetails().summary);
+    setup({ marks: { [markKey(scope, pair)]: "reject", [markKey(scope, jpeg)]: "pick" } });
+    expect(screen.getByRole("button", { name: "Delete 1 rejected" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Move 1 picked" })).toBeTruthy();
+    cleanup();
+    setup({ marks: {} });
+    expect(screen.getByTestId("actionbar-hint").textContent).toBe("Select photos, or press Space to preview");
+  });
+});

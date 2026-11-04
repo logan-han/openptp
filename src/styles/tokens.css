@@ -10,6 +10,7 @@
   --radius-lg: 12px;
   --radius: 8px;
   --radius-sm: 5px;
+  --space-half: 2px;
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -27,7 +28,20 @@
   --dur-fast: 120ms;
   --dur: 200ms;
 
+  --control-height-sm: 24px;
+  --control-height: 28px;
+  --control-height-lg: 34px;
+
+  /* Stacking: the full-screen viewer sits under the transfer panel and toasts so progress
+     and results stay visible while it is open. Dialogs use the browser's top layer. */
+  --z-sticky: 2;
+  --z-bar: 10;
+  --z-viewer: 500;
+  --z-panel: 900;
+  --z-toast: 950;
+
   --titlebar-height: 52px;
+  --actionbar-height: 52px;
   /* Space for the macOS traffic lights when the title bar is overlaid. */
   --traffic-light-inset: 0px;
 

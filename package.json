@@ -12,6 +12,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "e2e": "playwright test",
+    "e2e:install": "playwright install webkit chromium",
     "tauri": "tauri"
   },
   "dependencies": {

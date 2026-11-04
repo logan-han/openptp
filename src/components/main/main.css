@@ -1,0 +1,385 @@
+.main-screen {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  background: var(--bg);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Title bar (the window's own: macOS draws the traffic lights over its left end)             */
+/* ------------------------------------------------------------------------------------------ */
+
+.titlebar {
+  position: relative;
+  z-index: var(--z-bar);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+  flex: none;
+  height: var(--titlebar-height);
+  padding: 0 var(--space-3) 0 calc(var(--traffic-light-inset) + var(--space-4));
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.titlebar-camera {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.titlebar-name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  font-size: var(--text-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.titlebar-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.meta-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.meta-item.is-low {
+  color: var(--danger);
+}
+
+.meta-item.is-warning {
+  color: var(--warning);
+}
+
+.pill {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-lg);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 18px;
+}
+
+.titlebar-storage {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+}
+
+.storage-switch .segment {
+  gap: var(--space-2);
+}
+
+.storage-switch .free,
+.storage-static .free {
+  color: var(--text-faint);
+  font-weight: 400;
+}
+
+.storage-switch .segment[aria-pressed="true"] .free {
+  color: var(--text-dim);
+}
+
+.storage-static {
+  display: inline-flex;
+  gap: var(--space-2);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.titlebar-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Filter bar                                                                                 */
+/* ------------------------------------------------------------------------------------------ */
+
+.filterbar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
+  min-height: 44px;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.filterbar .segment {
+  padding: 0 var(--space-2);
+  gap: var(--space-1);
+}
+
+.filterbar .mark-icon.pick {
+  color: var(--pick);
+}
+
+.filterbar .mark-icon.reject {
+  color: var(--reject);
+}
+
+.filterbar-spacer {
+  flex: 1;
+}
+
+.filterbar-status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.filterbar .field-select {
+  height: var(--control-height-sm);
+  font-size: var(--text-sm);
+}
+
+.size-slider {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-faint);
+}
+
+.size-slider input {
+  width: 96px;
+}
+
+/* Narrow windows (down to the 920 px minimum): drop the extras first, never the filters. */
+@media (max-width: 1180px) {
+  .filterbar-status[data-testid="item-count"] {
+    display: none;
+  }
+}
+
+@media (max-width: 1100px) {
+  .filterbar {
+    gap: var(--space-2);
+  }
+
+  .size-slider svg {
+    display: none;
+  }
+
+  .size-slider input {
+    width: 72px;
+  }
+
+  .titlebar-meta .meta-firmware {
+    display: none;
+  }
+}
+
+@media (max-width: 1000px) {
+  .filterbar .mark-filter .count {
+    display: none;
+  }
+
+  .titlebar-meta .meta-usb-text {
+    display: none;
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Content area: grid and catalogue states                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+.content {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.catalog-state {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6);
+  color: var(--text-dim);
+  text-align: center;
+}
+
+.catalog-state h2 {
+  color: var(--text);
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.catalog-state p {
+  max-width: 440px;
+}
+
+.catalog-state .actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.catalog-state .tech-details {
+  max-width: 520px;
+  text-align: left;
+}
+
+.catalog-state-icon {
+  color: var(--text-faint);
+  margin-bottom: var(--space-2);
+}
+
+.catalog-loading {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.catalog-loading-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex: none;
+  height: 40px;
+  padding: 0 var(--space-4);
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.catalog-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--danger-soft);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.catalog-banner .spacer {
+  flex: 1;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Action bar                                                                                 */
+/* ------------------------------------------------------------------------------------------ */
+
+.actionbar {
+  position: relative;
+  z-index: var(--z-bar);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  flex: none;
+  height: var(--actionbar-height);
+  padding: 0 var(--space-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.actionbar-info {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+.actionbar-summary {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actionbar-summary strong {
+  font-weight: 600;
+}
+
+.actionbar .dim,
+.actionbar-summary.dim {
+  color: var(--text-dim);
+}
+
+.actionbar-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.actionbar-hint kbd {
+  min-width: 0;
+  height: 18px;
+  padding: 0 var(--space-1);
+  font-size: var(--text-xs);
+}
+
+.actionbar-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.destination-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 360px;
+  height: var(--control-height);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.destination-chip:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-hover);
+}
+
+.destination-chip svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.destination-path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.destination-layout {
+  flex: none;
+  color: var(--text-faint);
+}
+
+.destination-layout::before {
+  content: "· ";
+}

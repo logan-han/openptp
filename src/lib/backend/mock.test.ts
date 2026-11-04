@@ -1,0 +1,312 @@
+import { describe, expect, it } from "vitest";
+
+import { DEMO_CAMERA_ID, type ApiError, type TransferEvent, type TransferOutcome } from "../types";
+import { createMockBackend, parseMockSwitches, type MockSwitch } from "./mock";
+import { INTERNAL_STORAGE_ID, LICENSE_STORAGE_ID, SD_STORAGE_ID, buildDataset, buildItems } from "./mockData";
+
+const make = (...switches: MockSwitch[]) => createMockBackend({ switches, latencyScale: 0, platform: "macos" });
+
+async function rejection(p: Promise<unknown>): Promise<ApiError> {
+  try {
+    await p;
+  } catch (err) {
+    return err as ApiError;
+  }
+  throw new Error("expected the call to reject");
+}
+
+async function runTransfer(backend: ReturnType<typeof make>, req: Parameters<ReturnType<typeof make>["startTransfer"]>[0]) {
+  const events: TransferEvent[] = [];
+  const finished = new Promise<TransferOutcome>((resolve) => {
+    void backend.startTransfer(req, (e) => {
+      events.push(e);
+      if (e.type === "finished") resolve(e.outcome);
+    });
+  });
+  return { outcome: await finished, events };
+}
+
+describe("query switches", () => {
+  it("parses comma lists and repeats, ignoring unknown names", () => {
+    expect([...parseMockSwitches("?mock=nodelete,slow&mock=empty&mock=bogus")].sort()).toEqual(["empty", "nodelete", "slow"]);
+    expect(parseMockSwitches("").size).toBe(0);
+  });
+});
+
+describe("dataset", () => {
+  const ds = buildDataset("standard");
+  const internal = ds.storages.find((s) => s.summary.id === INTERNAL_STORAGE_ID)!;
+  const sd = ds.storages.find((s) => s.summary.id === SD_STORAGE_ID)!;
+  const items = buildItems([...internal.files, ...sd.files], true);
+
+  it("looks like a GR IV with two media storages and a hidden licence store", () => {
+    expect(ds.storages.map((s) => [s.summary.label, s.summary.isMedia])).toEqual([
+      ["Internal memory", true],
+      ["SD card", true],
+      ["Software License", false],
+    ]);
+    expect(internal.summary.capacityBytes).toBe(53_000_000_000);
+    expect(new Set(internal.files.map((f) => f.folder))).toEqual(new Set(["DCIM/100RICOH", "DCIM/101RICOH"]));
+  });
+
+  it("has about 150 items with the documented mix", () => {
+    expect(items.length).toBe(150);
+    expect(items.filter((i) => i.kind === "video")).toHaveLength(3);
+    expect(items.filter((i) => i.hasRaw && i.hasJpeg).length).toBeGreaterThan(30);
+    expect(items.filter((i) => i.hasRaw && !i.hasJpeg).length).toBeGreaterThan(3);
+    expect([...internal.files, ...sd.files].filter((f) => f.protected)).toHaveLength(2);
+    expect(items.some((i) => (i.files[0].height ?? 0) > (i.files[0].width ?? 0))).toBe(true);
+    expect(new Set(internal.files.map((f) => f.capturedAt!.slice(0, 10))).size).toBe(4);
+    expect(items.every((i) => /^R\d{7}$/.test(i.baseName))).toBe(true);
+  });
+
+  it("is deterministic", () => {
+    const again = buildDataset("standard");
+    expect(again.storages[0].files).toEqual(ds.storages[0].files);
+  });
+
+  it("pairs RAW and JPEG only when asked", () => {
+    const unpaired = buildItems([...internal.files, ...sd.files], false);
+    expect(unpaired.length).toBe(internal.files.length + sd.files.length);
+    expect(unpaired.every((i) => i.files.length === 1)).toBe(true);
+    const pair = items.find((i) => i.files.length === 2)!;
+    expect(pair.files[0].format).toBe("jpeg");
+    expect(pair.primary).toBe(pair.files[0].handle);
+    expect(pair.id).toBe(`${pair.storageId}:${pair.primary}`);
+  });
+
+  it("sorts newest first", () => {
+    const dates = items.map((i) => i.capturedAt!);
+    expect([...dates].sort().reverse()).toEqual(dates);
+  });
+
+  it("grows to about 3,000 items for the big switch", () => {
+    const big = buildDataset("big");
+    const files = big.storages.filter((s) => s.summary.isMedia).flatMap((s) => s.files);
+    expect(buildItems(files, true).length).toBe(3000);
+  });
+});
+
+describe("mock backend", () => {
+  it("lists the GR IV and connects", async () => {
+    const backend = make();
+    const cameras = await backend.listCameras();
+    expect(cameras.map((c) => c.model)).toEqual(["RICOH GR IV"]);
+    const details = await backend.connectCamera(cameras[0].id, false);
+    expect(details).toMatchObject({ firmware: "1.11", batteryPercent: 76, session: 1 });
+    expect(details.summary.usbSpeed).toBe("USB 2.0 (480 Mbit/s)");
+    expect(details.capabilities.canDelete).toBe(true);
+    expect((await backend.connectCamera(cameras[0].id, false)).session).toBe(2);
+  });
+
+  it("rejects the first connect without release when the system holds the camera", async () => {
+    const backend = make("exclusive");
+    const [cam] = await backend.listCameras();
+    const err = await rejection(backend.connectCamera(cam.id, false));
+    expect(err.kind).toBe("exclusiveAccess");
+    expect(err.detail).toContain("ptpcamerad");
+    await expect(backend.connectCamera(cam.id, true)).resolves.toMatchObject({ session: 1 });
+  });
+
+  it("reports permission problems with copy-paste help", async () => {
+    const backend = make("permission");
+    const [cam] = await backend.listCameras();
+    const err = await rejection(backend.connectCamera(cam.id, false));
+    expect(err.kind).toBe("permissionDenied");
+    expect(err.detail).toContain("udevadm");
+  });
+
+  it("can have no camera, and still offers the demo", async () => {
+    const backend = make("nocamera");
+    expect(await backend.listCameras()).toEqual([]);
+    const demo = await backend.connectCamera(DEMO_CAMERA_ID, false);
+    expect(demo.summary.isDemo).toBe(true);
+    const catalog = await backend.loadCatalog([], () => undefined);
+    expect(catalog.items.length).toBeGreaterThan(10);
+  });
+
+  it("streams catalogue progress and honours the pairing setting", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const progress: number[] = [];
+    const paired = await backend.loadCatalog([], (p) => progress.push(p.scanned));
+    expect(progress.length).toBeGreaterThan(5);
+    expect(paired.items).toHaveLength(150);
+    expect(paired.fileCount).toBeGreaterThan(150);
+    await backend.saveSettings({ ...(await backend.getSettings()), pairRawJpeg: false });
+    const unpaired = await backend.loadCatalog([], () => undefined);
+    expect(unpaired.items).toHaveLength(unpaired.fileCount);
+    const sdOnly = await backend.loadCatalog([SD_STORAGE_ID], () => undefined);
+    expect(sdOnly.items.every((i) => i.storageId === SD_STORAGE_ID)).toBe(true);
+    const licence = await backend.loadCatalog([LICENSE_STORAGE_ID], () => undefined);
+    expect(licence.items.every((i) => i.kind === "other")).toBe(true);
+  });
+
+  it("is empty with the empty switch", async () => {
+    const backend = make("empty");
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const catalog = await backend.loadCatalog([], () => undefined);
+    expect(catalog.items).toEqual([]);
+    expect(catalog.storages.filter((s) => s.isMedia)).toHaveLength(2);
+  });
+
+  it("moves files with progress, keeping protected ones on the camera", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const prot = items.find((i) => i.protected)!;
+    const normal = items.find((i) => !i.protected && i.files.length === 2)!;
+    const handles = [...normal.files, ...prot.files].map((f) => f.handle);
+    const { outcome, events } = await runTransfer(backend, {
+      handles,
+      mode: "move",
+      destinationDir: "/Users/sam/Pictures/GRab",
+      layout: "byDate",
+      conflict: "skipIdentical",
+    });
+    expect(events[0].type).toBe("started");
+    expect(events.filter((e) => e.type === "progress").length).toBeGreaterThan(3);
+    expect(outcome).toMatchObject({ moved: 2, notDeleted: 1, failed: 0, cancelled: false });
+    expect(outcome.removedHandles.sort()).toEqual(normal.files.map((f) => f.handle).sort());
+    expect(outcome.failures).toHaveLength(1);
+    expect(outcome.failures[0].message).toContain("protected");
+    expect(outcome.savedPaths[0]).toBe(`/Users/sam/Pictures/GRab/${normal.capturedAt!.slice(0, 10)}/${normal.files[0].filename}`);
+    expect(backend.controls.fileNames()).not.toContain(normal.files[0].filename);
+    expect(backend.controls.fileNames()).toContain(prot.files[0].filename);
+  });
+
+  it("skips identical files on a second copy and renames under Rename", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const one = items.find((i) => i.files.length === 1 && i.kind === "photo")!;
+    const req = {
+      handles: [one.primary],
+      mode: "copy" as const,
+      destinationDir: "/Users/sam/Pictures/GRab",
+      layout: "flat" as const,
+      conflict: "skipIdentical" as const,
+    };
+    expect((await runTransfer(backend, req)).outcome.copied).toBe(1);
+    expect((await runTransfer(backend, req)).outcome.skipped).toBe(1);
+    const renamed = (await runTransfer(backend, { ...req, conflict: "rename" })).outcome;
+    expect(renamed.copied).toBe(1);
+    expect(renamed.savedPaths[0]).toMatch(/-1\.JPG$/);
+  });
+
+  it("cancels a running transfer", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const handles = items.slice(0, 10).flatMap((i) => i.files.map((f) => f.handle));
+    let jobId = "";
+    const outcome = await new Promise<TransferOutcome>((resolve) => {
+      void backend
+        .startTransfer(
+          { handles, mode: "copy", destinationDir: "/tmp/x", layout: "flat", conflict: "rename" },
+          (e) => {
+            if (e.type === "progress" && e.fileIndex === 1) void backend.cancelTransfer(jobId);
+            if (e.type === "finished") resolve(e.outcome);
+          },
+        )
+        .then((id) => {
+          jobId = id;
+        });
+    });
+    expect(outcome.cancelled).toBe(true);
+    expect(outcome.copied).toBeLessThan(handles.length);
+  });
+
+  it("refuses to delete protected files with writeProtected, and everything without DeleteObject", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const prot = items.find((i) => i.protected)!;
+    const normal = items.find((i) => !i.protected)!;
+    const outcome = await backend.deleteFiles([...prot.files, ...normal.files].map((f) => f.handle));
+    expect(outcome.deleted).toEqual(normal.files.map((f) => f.handle));
+    expect(outcome.failed).toEqual([{ handle: prot.primary, filename: prot.files[0].filename, message: `${prot.files[0].filename} is protected on the camera.` }]);
+
+    const noDelete = make("nodelete");
+    const [c2] = await noDelete.listCameras();
+    const details = await noDelete.connectCamera(c2.id, false);
+    expect(details.capabilities.canDelete).toBe(false);
+    expect(details.capabilities.supportedOperations).not.toContain("0x100B");
+    expect((await rejection(noDelete.deleteFiles([1]))).kind).toBe("unsupported");
+  });
+
+  it("serves distinct SVG scenes, taller for portraits, cached per handle, broken when there's no thumbnail", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const landscape = items.find((i) => i.kind === "photo" && (i.files[0].width ?? 0) > (i.files[0].height ?? 0))!;
+    const portrait = items.find((i) => i.kind === "photo" && (i.files[0].height ?? 0) > (i.files[0].width ?? 0))!;
+    const url = backend.thumbnailUrl(1, landscape.primary, "v");
+    expect(url.startsWith("data:image/svg+xml")).toBe(true);
+    expect(backend.thumbnailUrl(1, landscape.primary, "v")).toBe(url);
+    expect(decodeURIComponent(url)).toContain(landscape.baseName);
+    expect(decodeURIComponent(backend.thumbnailUrl(1, portrait.primary, "v"))).toContain('width="213" height="320"');
+    expect(decodeURIComponent(backend.previewUrl(1, landscape.primary, "v"))).toContain('width="3000" height="2000"');
+    expect(backend.thumbnailUrl(1, landscape.primary, "v")).not.toBe(backend.thumbnailUrl(1, portrait.primary, "v"));
+    const noThumb = items.find((i) => !i.files[0].hasThumbnail)!;
+    expect(backend.thumbnailUrl(1, noThumb.primary, "v").startsWith("data:image/png")).toBe(true);
+  });
+
+  it("emits hotplug and disconnect events", async () => {
+    const backend = make("nocamera");
+    const changes: number[] = [];
+    const gone: string[] = [];
+    const un1 = await backend.onCamerasChanged((c) => changes.push(c.length));
+    const un2 = await backend.onCameraDisconnected((e) => gone.push(e.reason));
+    backend.controls.plug();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    backend.controls.unplug();
+    expect(changes).toEqual([1, 0]);
+    expect(gone).toEqual(["The camera was unplugged."]);
+    expect((await rejection(backend.loadCatalog([], () => undefined))).kind).toBe("notConnected");
+    un1();
+    un2();
+    backend.controls.plug();
+    expect(changes).toEqual([1, 0]);
+  });
+
+  it("validates settings like the Rust side", async () => {
+    const backend = make();
+    const s = await backend.getSettings();
+    expect(s.destinationDir).toBe("/Users/sam/Pictures/GRab");
+    const saved = await backend.saveSettings({ ...s, cropQuality: 300, thumbnailSize: 20, cacheLimitMb: 5, cropSuffix: " " });
+    expect(saved).toMatchObject({ cropQuality: 100, thumbnailSize: 96, cacheLimitMb: 256, cropSuffix: "_crop" });
+  });
+
+  it("crops into the destination and deletes originals on request", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const target = items.find((i) => i.files.length === 2 && !i.protected)!;
+    const result = await backend.cropAndSave({
+      handle: target.primary,
+      rect: { x: 0.1, y: 0.1, width: 0.5, height: 0.5 },
+      rotateQuarterTurns: 1,
+      flipHorizontal: false,
+      quality: 90,
+      destinationDir: "/Users/sam/Pictures/GRab",
+      fileName: null,
+      deleteHandles: target.files.map((f) => f.handle),
+    });
+    expect(result.path).toBe(`/Users/sam/Pictures/GRab/${target.baseName}_crop.jpg`);
+    expect([result.width, result.height]).toEqual([
+      Math.round((target.files[0].height ?? 0) * 0.5),
+      Math.round((target.files[0].width ?? 0) * 0.5),
+    ]);
+    expect(result.deleted.sort()).toEqual(target.files.map((f) => f.handle).sort());
+  });
+});
