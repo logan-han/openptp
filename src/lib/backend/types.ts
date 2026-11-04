@@ -32,6 +32,41 @@ export interface MediaProblem {
   message: string;
 }
 
+/** Why this copy of OpenPTP doesn't update itself (`UpdatesOff` in src-tauri/src/updates.rs). */
+export type UpdatesOff = "selfTest" | "development" | "flatpak" | "unpackaged";
+
+/** The kind of release package OpenPTP runs from (`Package` in src-tauri/src/updates.rs). */
+export type AppPackage = "app" | "appimage" | "deb" | "rpm";
+
+/** What `app_info` answers (`AppInfo` in src-tauri/src/updates.rs). */
+export interface AppInfo {
+  version: string;
+  /** Null for a build from source. */
+  package: AppPackage | null;
+  /** Null when this copy updates itself. */
+  updatesOff: UpdatesOff | null;
+}
+
+/** A newer version that a check for updates found. */
+export interface AvailableUpdate {
+  version: string;
+  /** The version running now. */
+  currentVersion: string;
+  /** The release notes, as plain text or Markdown, when the release has any. */
+  notes: string | null;
+  /** When it was published (RFC 3339), when the release says. */
+  date: string | null;
+}
+
+/** How downloading an update is getting on. */
+export type UpdateDownloadEvent =
+  | { event: "started"; contentLength: number | null }
+  | { event: "progress"; chunkLength: number }
+  | { event: "finished" };
+
+/** Where an update went wrong, for the log. */
+export type UpdateStage = "check" | "install" | "restart";
+
 /**
  * Everything the UI needs from the outside world. `tauriBackend` talks to the Rust app;
  * `mockBackend` is an in-browser fake used by `pnpm dev` in a normal browser, unit tests and
@@ -84,4 +119,21 @@ export interface Backend {
 
   onCamerasChanged(cb: (cameras: CameraSummary[]) => void): Promise<Unlisten>;
   onCameraDisconnected(cb: (e: CameraDisconnectedEvent) => void): Promise<Unlisten>;
+
+  /** The version, and whether this copy updates itself. */
+  appInfo(): Promise<AppInfo>;
+  /**
+   * Ask GitHub Releases for a newer version: null when this is the newest. Only for a copy that
+   * updates itself (`AppInfo.updatesOff` is null).
+   */
+  checkForUpdate(): Promise<AvailableUpdate | null>;
+  /**
+   * Download the update the last check found, check its signature and install it over this
+   * copy. OpenPTP carries on running the old version until `relaunch`.
+   */
+  installUpdate(onEvent: (e: UpdateDownloadEvent) => void): Promise<void>;
+  /** Quit, closing the camera cleanly, and start the installed version. */
+  relaunch(): Promise<void>;
+  /** Write a problem with updating to OpenPTP's log: the daily check shows none of its own. */
+  logUpdateProblem(stage: UpdateStage, problem: string): Promise<void>;
 }

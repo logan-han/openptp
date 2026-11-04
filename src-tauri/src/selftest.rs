@@ -5,7 +5,7 @@
 //! open, always created for the run, never one found there. On Linux the webview's own storage
 //! goes there too; macOS keeps WebKit's storage in its usual place, and the self-test stores
 //! nothing in it. Only the demo camera is used: no real camera is listed or connected, and
-//! OpenPTP doesn't watch USB for cameras.
+//! OpenPTP doesn't watch USB for cameras. The updater isn't started ([`crate::updates`]).
 //! Once the UI has rendered, the frontend (`src/selftest.ts`) drives the real commands,
 //! channels and `openptp://` media URLs against the demo camera. It hands its report to
 //! [`selftest_finish`], which writes it to the file as pretty JSON and quits: exit status 0

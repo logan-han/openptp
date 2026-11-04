@@ -6,7 +6,7 @@ import { createAppStore } from "./appStore";
 import type { AppState } from "./types";
 import { selectView, type CatalogView } from "./view";
 
-export { createAppStore, isTransferRunning } from "./appStore";
+export { createAppStore, isTransferRunning, isUpdating, updateBlocker } from "./appStore";
 export type * from "./types";
 export { selectView, selectedVisible, type CatalogView } from "./view";
 

@@ -232,3 +232,41 @@
   color: var(--text-faint);
   font-size: var(--text-sm);
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* About (the last section of Settings)                                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+.update-offer,
+.update-problem {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  align-self: stretch;
+  gap: var(--space-2);
+  margin-bottom: var(--space-2);
+}
+
+.update-offer .settings-option {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-weight: 600;
+}
+
+.update-offer .update-notes {
+  align-self: stretch;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+}
+
+.update-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  margin-bottom: var(--space-1);
+  color: var(--success);
+  font-size: var(--text-sm);
+}

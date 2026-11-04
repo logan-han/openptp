@@ -35,6 +35,7 @@ import {
   type MockShot,
 } from "./mockData";
 import { prng, sceneSvg, svgDataUrl } from "./mockScene";
+import { createMockUpdater, type MockUpdates } from "./mockUpdater";
 import type { Backend, OpenedOriginal, Unlisten } from "./types";
 
 /**
@@ -50,11 +51,25 @@ import type { Backend, OpenedOriginal, Unlisten } from "./types";
  * `exclusive` (the system holds the camera: connecting without releaseSystemHold fails with
  * exclusiveAccess until it has been released once, as with macOS's ptpcamerad),
  * `permission`, `nocamera`, `empty`, `nodelete` (no DeleteObject), `slow` (10x latency),
- * `big` (about 3,000 items) and `slowlink` (USB 1.1 link). In dev builds
- * `window.__openptpMock` (see {@link MockControls}) lets tests plug and unplug the camera.
+ * `big` (about 3,000 items) and `slowlink` (USB 1.1 link). In-app updates (src/lib/backend/mockUpdater.ts)
+ * find nothing newer unless `update` (a newer version), `updateerror` (checking fails),
+ * `installerror` (a newer version that fails to install) or `flatpak` (no in-app updates). In dev
+ * builds `window.__openptpMock` (see {@link MockControls}) lets tests plug and unplug the camera.
  */
 
-export type MockSwitch = "exclusive" | "permission" | "nocamera" | "empty" | "nodelete" | "slow" | "big" | "slowlink";
+export type MockSwitch =
+  | "exclusive"
+  | "permission"
+  | "nocamera"
+  | "empty"
+  | "nodelete"
+  | "slow"
+  | "big"
+  | "slowlink"
+  | "update"
+  | "updateerror"
+  | "installerror"
+  | "flatpak";
 
 const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
   "exclusive",
@@ -65,6 +80,10 @@ const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
   "slow",
   "big",
   "slowlink",
+  "update",
+  "updateerror",
+  "installerror",
+  "flatpak",
 ]);
 
 /** Switches from a query string: `?mock=a,b` or `?mock=a&mock=b`. Unknown names are ignored. */
@@ -110,6 +129,11 @@ export interface MockControls {
   /** Paths "written" on the fake computer. */
   savedPaths(): string[];
   revealedPaths(): string[];
+  /** Checks for updates so far, and restarts into an installed update. */
+  updateChecks(): number;
+  relaunchCount(): number;
+  /** Update problems the app wrote to its log. */
+  loggedUpdateProblems(): string[];
 }
 
 export type MockBackend = Backend & { readonly controls: MockControls };
@@ -316,6 +340,15 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
   const camerasChanged = createEmitter<CameraSummary[]>();
   const disconnected = createEmitter<CameraDisconnectedEvent>();
+
+  const updates: MockUpdates = switches.has("installerror")
+    ? "installFails"
+    : switches.has("updateerror")
+      ? "checkFails"
+      : switches.has("update")
+        ? "available"
+        : "none";
+  const updater = createMockUpdater({ updates, flatpak: switches.has("flatpak"), sleep });
 
   const mainSummary: CameraSummary = switches.has("slowlink")
     ? { ...MAIN_SUMMARY, usbSpeed: "USB 1.1 (12 Mbit/s)", slowLink: true }
@@ -688,6 +721,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
     isConnected: () => connected !== null,
     savedPaths: () => [...saved],
     revealedPaths: () => [...revealed],
+    updateChecks: () => updater.checks(),
+    relaunchCount: () => updater.relaunches(),
+    loggedUpdateProblems: () => updater.loggedProblems(),
   };
 
   const backend: MockBackend = {
@@ -973,6 +1009,12 @@ export function createMockBackend(options: MockOptions): MockBackend {
     async onCameraDisconnected(cb) {
       return disconnected.on(cb);
     },
+
+    appInfo: () => updater.appInfo(),
+    checkForUpdate: () => updater.checkForUpdate(),
+    installUpdate: (onEvent) => updater.installUpdate(onEvent),
+    relaunch: () => updater.relaunch(),
+    logUpdateProblem: (stage, problem) => updater.logUpdateProblem(stage, problem),
   };
   return backend;
 }

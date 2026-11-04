@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { primaryFile, previewSrc, thumbnailSrc } from "./components/preview/media";
 import { api, isTauri } from "./lib/api";
 import { isApiError } from "./lib/errors";
-import { actions } from "./store";
+import { actions, appStore } from "./store";
 import {
   DEMO_CAMERA_ID,
   type CameraDetails,
@@ -174,15 +174,17 @@ export async function runSelftest(destination: string, problems: Problems): Prom
   });
 
   await run.step("capabilities", async (d) => {
-    // The window may only listen to events, drag and maximise itself and open the folder
-    // picker (src-tauri/capabilities/default.json). The rest of Tauri's own commands, which
-    // the UI never uses, must be refused.
+    // The window may only listen to events, drag and maximise itself, open the folder picker,
+    // update OpenPTP and restart it (src-tauri/capabilities/default.json). The rest of Tauri's
+    // own commands, which the UI never uses, must be refused. Quitting is one of them: were it
+    // allowed, the exit status 3 would fail the run.
     const probes: [string, Record<string, unknown>][] = [
       ["plugin:event|emit", { event: "openptp-selftest", payload: null }],
       ["plugin:app|version", {}],
       ["plugin:path|resolve_directory", { directory: 1 }],
       ["plugin:menu|new", { kind: "Menu", options: {} }],
       ["plugin:webview|get_all_webviews", {}],
+      ["plugin:process|exit", { code: 3 }],
     ];
     const answers: Record<string, string> = {};
     for (const [command, args] of probes) {
@@ -196,6 +198,28 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     d.answers = answers;
     const allowed = Object.entries(answers).filter(([, answer]) => !/not allowed/i.test(answer));
     check(allowed.length === 0, `not refused: ${allowed.map(([command, answer]) => `${command} (${answer})`).join(", ")}`);
+  });
+
+  await run.step("updates-off", async (d) => {
+    // A self-test never checks for or installs an update: the updater isn't even running, and
+    // the UI didn't ask it anything.
+    const info = await api.appInfo();
+    d.version = info.version;
+    d.package = info.package;
+    d.updatesOff = info.updatesOff;
+    check(/^\d+\.\d+\.\d+/.test(info.version), `app_info gave an odd version: ${info.version}`);
+    check(info.updatesOff === "selfTest", `updates should be off for the self-test, not ${String(info.updatesOff)}`);
+    let answer = "answered";
+    try {
+      await invoke("plugin:updater|check", {});
+    } catch (err) {
+      answer = describeError(err);
+    }
+    d.updaterCheck = answer;
+    check(/not found/i.test(answer), `the updater plugin is running: ${answer}`);
+    const update = appStore.getState().update;
+    d.ui = { check: update.check, install: update.install, available: update.available?.version ?? null };
+    check(update.check === "idle" && update.install === "idle" && !update.available, "the UI checked for updates");
   });
 
   await run.step("event-listeners", async (d) => {

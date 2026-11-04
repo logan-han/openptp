@@ -23,7 +23,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 - **RAW+JPEG pairs** show as one shot and move together.
 - **Organise** copies into folders by date, by year then date, in the camera's own folders, or all in one folder.
 - **Demo camera**: "OpenPTP Demo Camera" holds sample photos, so you can try everything without a camera.
-- **Private**: no network access, no accounts, no telemetry.
+- **Private**: no accounts, no telemetry. The only thing it asks the internet is whether there's a new version.
 
 ## Compatibility
 
@@ -57,33 +57,65 @@ Connecting while macOS's Image Capture holds the camera:
 
 ## Install
 
-Download the latest version from [GitHub Releases](https://github.com/logan-han/openptp/releases).
+Every release is on [GitHub Releases](https://github.com/logan-han/openptp/releases), and OpenPTP keeps itself up to date once installed (see [Updates](#updates)).
+
+### macOS
+
+OpenPTP runs on macOS 11 or later, on Apple silicon and Intel. With [Homebrew](https://brew.sh):
+
+```sh
+brew install --cask logan-han/tap/openptp
+```
+
+Or download `OpenPTP_<version>_universal.dmg` from the [latest release](https://github.com/logan-han/openptp/releases/latest), open it and drag OpenPTP to Applications.
+
+### Opening OpenPTP for the first time (macOS)
+
+OpenPTP isn't notarised by Apple, so macOS stops it the first time it opens, whether it came from Homebrew or the disk image. Allow it once:
+
+1. Open OpenPTP from Applications. When macOS says it can't verify OpenPTP, click **Done**.
+2. Open **System Settings > Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to the message about OpenPTP. Confirm with your password or Touch ID.
+
+Updates that OpenPTP installs itself don't need this again. On macOS 14 or earlier you can instead Control-click OpenPTP in Applications and choose **Open**, or clear the download flag in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/OpenPTP.app
+```
+
+### SteamOS (Steam Machine, Steam Deck)
+
+In Desktop Mode:
+
+1. Install **Gear Lever** from Discover.
+2. Download `openptp_<version>_amd64.AppImage` from the [latest release](https://github.com/logan-han/openptp/releases/latest).
+3. Open the AppImage with Gear Lever (drag it onto Gear Lever's window, for example) and add it to the app menu. Gear Lever keeps it in your home folder, which SteamOS updates leave alone.
+4. To have Gear Lever keep it up to date too, open OpenPTP in Gear Lever and set its update source to **GitHub**, with the repository `logan-han/openptp` and the file name `openptp_*_amd64.AppImage`.
+
+Camera access usually works straight away: SteamOS's systemd gives the person signed in access to any camera with a standard PTP interface (its `uaccess` rule). If OpenPTP says it doesn't have permission, find the camera with `lsusb` and check its device with `getfacl` (see [Check that it worked](packaging/linux/README.md#check-that-it-worked)). If your user isn't listed, [add the udev rule](packaging/linux/README.md#install-the-rule-by-hand-appimage) and [keep it through SteamOS updates](packaging/linux/README.md#steamos).
+
+### Other Linux
 
 | System | File | Install |
 |---|---|---|
-| macOS 11 or later (Apple silicon and Intel) | `OpenPTP_<version>_universal.dmg` | Open it and drag OpenPTP to Applications |
 | Debian, Ubuntu and derivatives | `openptp_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./openptp_<version>_amd64.deb` |
 | Fedora, openSUSE and other RPM distros | `openptp-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./openptp-<version>-1.x86_64.rpm` |
 | Any other Linux | `openptp_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
 
-The x86_64 Linux builds run on distros from 2022 on (glibc 2.35, such as Ubuntu 22.04 and Debian 12). The aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
+The .deb and .rpm packages install the udev rule that lets OpenPTP open cameras without root. The x86_64 builds run on distros from 2022 on (glibc 2.35, such as Ubuntu 22.04 and Debian 12). The aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
 
 On Linux the package and the command are called `openptp` (it shows as OpenPTP in your app menu), so `sudo apt remove openptp` or `sudo dnf remove openptp` uninstalls it.
 
 To build it yourself, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-### Opening OpenPTP for the first time (macOS)
+### Updates
 
-Release builds aren't notarised by Apple yet, so macOS blocks the first launch:
+OpenPTP looks for a new version once a day when it starts, and **Settings > About** shows the version and checks whenever you ask. When there is one, it shows the release notes: **Update** downloads it, checks that it was signed by the OpenPTP project and installs it, then OpenPTP restarts. **Later** puts it off until the next day's check. OpenPTP never updates while a transfer is running.
 
-1. Open OpenPTP from Applications. When macOS says it can't verify OpenPTP, click **Done**.
-2. Open **System Settings > Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to the message about OpenPTP. Confirm with your password or Touch ID.
+- **macOS**: the new version replaces the app in Applications.
+- **AppImage**: the new version replaces the AppImage file where it is.
+- **.deb and .rpm**: OpenPTP installs the new package, so your system asks for your password.
 
-On macOS 14 or earlier you can instead Control-click OpenPTP in Applications and choose **Open**. Or clear the download flag in Terminal:
-
-```sh
-xattr -dr com.apple.quarantine /Applications/OpenPTP.app
-```
+A copy that Flatpak installed is updated by Flatpak, and a copy built from source doesn't update itself.
 
 ## First connection
 
@@ -168,12 +200,13 @@ If any step fails or you cancel, the photo stays on the camera and the temporary
 
 ## Privacy
 
-OpenPTP works entirely offline. It makes no network requests and has no accounts, telemetry or analytics. Your photos go only where you send them, and logs stay on your computer.
+OpenPTP has no accounts, telemetry or analytics. Its only network requests are about updates: once a day, and whenever you ask in Settings, it downloads a small file from GitHub Releases that names the newest version (GitHub sees your IP address, as with any download), and it downloads an update only when you choose **Update**. Your photos go only where you send them, and logs stay on your computer.
 
 ## Troubleshooting and development
 
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, slow transfers, logs and bug reports.
-- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing, the demo camera and releasing.
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing and the demo camera.
+- [docs/RELEASING.md](docs/RELEASING.md): making a release, the in-app updates and the Homebrew tap.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works, how it talks to cameras, and device notes for the cameras it was developed against.
 
 ## Licence
