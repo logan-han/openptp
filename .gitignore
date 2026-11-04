@@ -24,3 +24,6 @@ node_modules/
 .vscode/*
 !.vscode/extensions.json
 *.swp
+
+# Local agent worktrees and tool state
+/.claude/
