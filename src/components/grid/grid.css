@@ -50,10 +50,12 @@
   font-size: var(--text-md);
 }
 
-.group-check {
+/* It selects tiles, so it takes the selection colour, not the accent. */
+.group-header .group-check {
   width: 14px;
   height: 14px;
   margin: 0 var(--space-1) 0 0;
+  accent-color: var(--selection);
 }
 
 .group-title {
@@ -113,7 +115,7 @@
   flex: none;
   overflow: hidden;
   border-radius: var(--radius-sm);
-  background: var(--viewer-bg);
+  background: var(--well-bg);
 }
 
 .tile[data-selected="true"] .tile-well {
@@ -163,9 +165,9 @@
   place-items: center;
   width: 18px;
   height: 18px;
-  border: 1.5px solid var(--text-dim);
+  border: 1.5px solid var(--on-photo-dim);
   border-radius: 50%;
-  background: var(--scrim);
+  background: var(--photo-scrim);
   color: var(--accent-contrast);
   opacity: 0;
   transition: opacity var(--dur-fast) var(--ease);
@@ -211,8 +213,8 @@
   width: 18px;
   height: 18px;
   border-radius: var(--radius-sm);
-  background: var(--scrim);
-  color: var(--text);
+  background: var(--photo-scrim);
+  color: var(--on-photo);
 }
 
 .tile-caption {

@@ -125,7 +125,7 @@ In the viewer:
 | C | Crop |
 | P, X, U | Pick, reject, clear the mark |
 | Delete or Backspace | Delete from the camera |
-| Esc | Close the viewer |
+| Esc or Space | Close the viewer |
 
 In the crop editor:
 

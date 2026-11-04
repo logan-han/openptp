@@ -92,8 +92,9 @@
   cursor: default;
 }
 
+/* The same type as the shell's title bar, so the title doesn't jump when the viewer opens. */
 .pv-title-mode {
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--accent);
 }
@@ -101,7 +102,7 @@
 .pv-title-name {
   overflow: hidden;
   text-overflow: ellipsis;
-  font-size: var(--text-lg);
+  font-size: var(--text-md);
   font-weight: 600;
   color: var(--text);
 }
@@ -131,7 +132,7 @@
   flex: none;
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: var(--space-half);
 }
 
 .pv-toolbar-sep {
@@ -143,7 +144,7 @@
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Buttons and tooltips                                                                       */
+/* Buttons and tooltips (sized like the shell's .icon-btn and .btn)                           */
 /* ------------------------------------------------------------------------------------------ */
 
 .pv-icon-btn {
@@ -152,11 +153,11 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
+  width: var(--control-height);
+  height: var(--control-height);
   padding: 0;
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-dim);
   cursor: pointer;
@@ -205,10 +206,10 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-2);
-  height: 32px;
+  height: var(--control-height);
   padding: 0 var(--space-3);
   border: 1px solid var(--border-strong);
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: var(--bg-elev-2);
   color: var(--text);
   font-size: var(--text-md);
@@ -267,7 +268,7 @@
 }
 
 .pv-btn--small {
-  height: 28px;
+  height: var(--control-height-sm);
   padding: 0 var(--space-2);
   font-size: var(--text-sm);
 }
@@ -639,13 +640,14 @@
 /* Filmstrip                                                                                  */
 /* ------------------------------------------------------------------------------------------ */
 
+/* Chrome like the shell's action bar and the crop tools, so it follows the theme. */
 .pv-strip {
   position: relative;
   flex: none;
-  height: 76px;
+  height: var(--filmstrip-height);
   overflow: hidden;
   border-top: 1px solid var(--border);
-  background: var(--viewer-bg);
+  background: var(--bg-elev);
 }
 
 .pv-strip-track {
@@ -682,7 +684,7 @@
 .pv-strip-thumb[data-current] {
   opacity: 1;
   box-shadow:
-    0 0 0 2px var(--viewer-bg),
+    0 0 0 2px var(--bg-elev),
     0 0 0 4px var(--accent);
 }
 
@@ -751,14 +753,13 @@
   user-select: text;
 }
 
+/* Sentence-case headings, like the sections in Settings and Diagnostics. */
 .pv-info-heading,
 .pv-info-subheading {
   margin: 0 0 var(--space-3);
-  color: var(--text-faint);
-  font-size: var(--text-xs);
+  color: var(--text);
+  font-size: var(--text-md);
   font-weight: 600;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
 }
 
 .pv-info-subheading {

@@ -44,7 +44,7 @@ import {
   primaryFile,
 } from "./media";
 import type { PreviewModalProps } from "./types";
-import { IconButton, Spinner, StateCard, isEditableTarget, trapTab } from "./ui";
+import { IconButton, Spinner, StateCard, isActivatableTarget, isEditableTarget, trapTab } from "./ui";
 import "./preview.css";
 
 /** localStorage key for the info panel's open state. */
@@ -159,6 +159,43 @@ function Viewer({
     if (root && (active === null || active === document.body)) root.focus({ preventScroll: true });
   });
 
+  // The shell's toasts and transfer card float above the viewer but live outside it. Clicking
+  // one, or one closing under the pointer, leaves the focus outside the viewer without
+  // re-rendering it: take the focus back on the next key and replay the key here, so Esc,
+  // the arrows and the crop keys keep working.
+  useEffect(() => {
+    const onWindowKeyDown = (e: KeyboardEvent) => {
+      const root = rootRef.current;
+      const target = e.target;
+      if (!root || e.defaultPrevented || e.isComposing || e.key === "Tab") return;
+      if (target instanceof Node && root.contains(target)) return;
+      // A dialog above the viewer (the delete confirmation) owns the keys, even when a click
+      // on it left the focus nowhere.
+      if (document.querySelector("dialog[open]")) return;
+      if (isEditableTarget(target)) return;
+      if ((e.key === "Enter" || e.key === " ") && isActivatableTarget(target)) return;
+      const into = root.querySelector<HTMLElement>(".pv-crop-box") ?? root;
+      into.focus({ preventScroll: true });
+      if (!root.contains(document.activeElement)) return;
+      e.preventDefault();
+      into.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: e.key,
+          code: e.code,
+          shiftKey: e.shiftKey,
+          ctrlKey: e.ctrlKey,
+          metaKey: e.metaKey,
+          altKey: e.altKey,
+          repeat: e.repeat,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    };
+    window.addEventListener("keydown", onWindowKeyDown);
+    return () => window.removeEventListener("keydown", onWindowKeyDown);
+  }, []);
+
   // Preload the neighbours once this photo is showing.
   useEffect(() => {
     if (previewStatus !== "loaded") return;
@@ -260,6 +297,12 @@ function Viewer({
     switch (e.key) {
       case "Escape":
         onClose();
+        break;
+      case " ":
+        // Space closes the viewer it opened, as Quick Look does. Repeats from holding it down
+        // to open the viewer don't count, and focused buttons keep Space for themselves.
+        if (e.repeat || isActivatableTarget(e.target)) handled = false;
+        else onClose();
         break;
       case "ArrowLeft":
         go(index - 1);
@@ -374,11 +417,11 @@ function Viewer({
           <div className="pv-toolbar" role="group" aria-label="Photo actions">
             {openable ? (
               <IconButton label="Open in default app" disabled={isOpening} onClick={openOriginal}>
-                {isOpening ? <Spinner size={18} /> : <ExternalLink size={18} />}
+                {isOpening ? <Spinner size={16} /> : <ExternalLink size={16} />}
               </IconButton>
             ) : null}
             <IconButton label="Info" shortcut="I" pressed={infoOpen} onClick={toggleInfo}>
-              <Info size={18} />
+              <Info size={16} />
             </IconButton>
             <IconButton
               label={zoomed ? "Fit to window" : "Zoom to 100%"}
@@ -388,7 +431,7 @@ function Viewer({
               disabledReason={previewable ? "Zoom is available once the preview has loaded" : "Nothing to zoom"}
               onClick={toggleZoom}
             >
-              {zoomed ? <ZoomOut size={18} /> : <ZoomIn size={18} />}
+              {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
             </IconButton>
             <IconButton
               ref={cropButtonRef}
@@ -398,22 +441,22 @@ function Viewer({
               disabledReason={previewStatus === "error" && isCroppable(item) ? "The preview needs to load first" : CROP_FORMATS_REASON}
               onClick={startCrop}
             >
-              <Crop size={18} />
+              <Crop size={16} />
             </IconButton>
             <span className="pv-toolbar-sep" aria-hidden="true" />
             <IconButton label="Pick" shortcut="P" tone="pick" pressed={mark === "pick"} onClick={() => toggleMark("pick")}>
-              <CircleCheck size={18} />
+              <CircleCheck size={16} />
             </IconButton>
             <IconButton label="Reject" shortcut="X" tone="reject" pressed={mark === "reject"} onClick={() => toggleMark("reject")}>
-              <CircleX size={18} />
+              <CircleX size={16} />
             </IconButton>
             <span className="pv-toolbar-sep" aria-hidden="true" />
             <IconButton label="Copy to computer" onClick={() => onCopy([item.id])}>
-              <Copy size={18} />
+              <Copy size={16} />
             </IconButton>
             {canDelete ? (
               <IconButton label="Move to computer" onClick={() => onMove([item.id])}>
-                <FolderInput size={18} />
+                <FolderInput size={16} />
               </IconButton>
             ) : null}
             {canDelete ? (
@@ -426,12 +469,12 @@ function Viewer({
                 disabledReason="Protected on the camera"
                 onClick={requestDelete}
               >
-                <Trash size={18} />
+                <Trash size={16} />
               </IconButton>
             ) : null}
             <span className="pv-toolbar-sep" aria-hidden="true" />
-            <IconButton label="Close" shortcut="Esc" keyShortcuts="Escape" tipAlign="end" onClick={onClose}>
-              <X size={18} />
+            <IconButton label="Close" shortcut="Esc" keyShortcuts="Escape Space" tipAlign="end" onClick={onClose}>
+              <X size={16} />
             </IconButton>
           </div>
         )}

@@ -42,6 +42,8 @@
 
   --titlebar-height: 52px;
   --actionbar-height: 52px;
+  /* The viewer's filmstrip: toasts and the transfer card float above it while the viewer is open. */
+  --filmstrip-height: 76px;
   /* Space for the macOS traffic lights when the title bar is overlaid. */
   --traffic-light-inset: 0px;
 
@@ -74,6 +76,12 @@
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
   --scrim: rgba(0, 0, 0, 0.55);
   --viewer-bg: #0b0b0c;
+  /* Behind a thumbnail in its tile (the letterbox around portraits). */
+  --well-bg: #0b0b0c;
+  /* Marks drawn over photos, which look the same in both themes. */
+  --on-photo: #ffffff;
+  --on-photo-dim: rgba(255, 255, 255, 0.75);
+  --photo-scrim: rgba(0, 0, 0, 0.5);
 }
 
 :root[data-theme="light"] {
@@ -105,6 +113,7 @@
   --shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
   --scrim: rgba(0, 0, 0, 0.35);
   --viewer-bg: #1a1a1c;
+  --well-bg: #e4e4e7;
 }
 
 :root[data-platform="macos"] {

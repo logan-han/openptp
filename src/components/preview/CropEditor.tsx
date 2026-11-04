@@ -17,6 +17,7 @@ import { memo, useCallback, useEffect, useId, useReducer, useRef, useState } fro
 import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 
 import { api } from "../../lib/api";
+import { shortenPath } from "../../lib/paths";
 import type { ApiError, CropRequest, CropResult, NormRect, PhotoItem, Settings } from "../../lib/types";
 import {
   ASPECT_PRESETS,
@@ -425,7 +426,8 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
   const frameStyle: CSSProperties = { left: frameLeft, top: frameTop, width: display.width, height: display.height };
   const hintId = `${ids}-hint`;
   const showGrid = dragHandle !== null || nudging;
-  const destinationParts = splitPath(destination);
+  // "~/Pictures/" over "GRab", as the shell shows folders; the tooltip has the full path.
+  const destinationParts = splitPath(shortenPath(destination));
 
   return (
     <div
@@ -781,7 +783,7 @@ const CropTools = memo(function CropTools({
           disabledReason="Pick a ratio such as 3:2 to swap between portrait and landscape"
           onClick={onSwap}
         >
-          {orientation === "portrait" ? <RectangleHorizontal size={18} /> : <RectangleVertical size={18} />}
+          {orientation === "portrait" ? <RectangleHorizontal size={16} /> : <RectangleVertical size={16} />}
         </IconButton>
         <span className="pv-toolbar-sep" aria-hidden="true" />
         <IconButton
@@ -792,13 +794,13 @@ const CropTools = memo(function CropTools({
           disabled={disabled}
           onClick={() => onRotate("ccw")}
         >
-          <RotateCcw size={18} />
+          <RotateCcw size={16} />
         </IconButton>
         <IconButton label="Rotate right" shortcut="R" tipSide="above" disabled={disabled} onClick={() => onRotate("cw")}>
-          <RotateCw size={18} />
+          <RotateCw size={16} />
         </IconButton>
         <IconButton label="Flip horizontally" shortcut="F" tipSide="above" pressed={flipped} disabled={disabled} onClick={onFlip}>
-          <FlipHorizontal2 size={18} />
+          <FlipHorizontal2 size={16} />
         </IconButton>
         <span className="pv-toolbar-sep" aria-hidden="true" />
         <button type="button" className="pv-btn pv-btn--ghost" onClick={onReset} disabled={disabled}>

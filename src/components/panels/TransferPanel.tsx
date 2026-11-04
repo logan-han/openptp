@@ -11,9 +11,10 @@ import type { TransferState } from "../../store/types";
 /** Bottom-right card for the one transfer that can run at a time. */
 export function TransferPanel() {
   const transfer = useApp((s) => s.transfer);
+  const overViewer = useApp((s) => s.viewer !== null);
   if (!transfer) return null;
   return (
-    <aside className="transfer-panel" aria-label="Transfer" data-testid="transfer-panel">
+    <aside className={`transfer-panel${overViewer ? " over-viewer" : ""}`} aria-label="Transfer" data-testid="transfer-panel">
       {transfer.status === "finished" && transfer.outcome ? (
         <FinishedTransfer transfer={transfer} />
       ) : transfer.status === "failed" ? (
@@ -55,9 +56,9 @@ function RunningTransfer({ transfer }: { transfer: TransferState }) {
       <div className="transfer-meta tabular">
         <span>
           {formatBytes(transfer.bytesDone)} of {formatBytes(transfer.bytesTotal)}
+          {speed > 0 ? ` · ${formatSpeed(speed)}` : ""}
         </span>
-        {speed > 0 ? <span>{formatSpeed(speed)}</span> : null}
-        {speed > 0 && !cancelling ? <span>{formatTimeLeft(left)}</span> : null}
+        {speed > 0 && !cancelling ? <span className="transfer-eta">{formatTimeLeft(left)}</span> : null}
       </div>
       <div className="transfer-actions">
         <button type="button" className="btn" disabled={cancelling} onClick={() => void actions.cancelTransfer()}>
@@ -97,7 +98,11 @@ function FinishedTransfer({ transfer }: { transfer: TransferState }) {
         <div className="transfer-failures">
           <button type="button" className="details-toggle" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
             <ChevronRight size={14} aria-hidden />
-            {open ? "Hide the problems" : `Show the ${outcome.failures.length === 1 ? "problem" : `${outcome.failures.length} problems`}`}
+            {outcome.failures.length === 1
+              ? `${open ? "Hide" : "Show"} the problem`
+              : open
+                ? "Hide the problems"
+                : `Show the ${outcome.failures.length} problems`}
           </button>
           {open ? (
             <ul className="failure-list selectable" data-testid="failure-list">

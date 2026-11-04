@@ -540,8 +540,9 @@ input[type="range"] {
   font-family: var(--font-mono);
   font-size: var(--text-sm);
   line-height: 1.5;
+  /* Wrap at spaces, and break a long token only when it can't fit on its own line. */
   white-space: pre-wrap;
-  word-break: break-all;
+  overflow-wrap: anywhere;
   user-select: text;
   -webkit-user-select: text;
   cursor: text;
