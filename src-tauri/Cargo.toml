@@ -21,8 +21,18 @@ tauri-plugin-dialog = "2.8"
 tauri-plugin-opener = "2.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+# `chrono` gives log lines local timestamps with the UTC offset.
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "chrono"] }
 tracing-appender = "0.2"
 percent-encoding = "2"
+# Both already in the tree through grab-core: `async-trait` for the watched camera wrapper,
+# `futures` for catching panics in async work.
+async-trait = "0.1"
+futures = "0.3"
+
+[dev-dependencies]
+tempfile = "3"
+# Decodes thumbnails and previews in the end-to-end test (already in the tree via grab-core).
+image = { version = "0.25", default-features = false, features = ["jpeg"] }

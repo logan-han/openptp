@@ -1,0 +1,390 @@
+//! The app's state layer against the demo camera: the same calls the commands and the `grab://`
+//! protocol make, without a running Tauri app.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use grab_core::camera::discovery;
+use grab_core::camera::OpenOptions;
+use grab_core::imaging::THUMB_MAX_EDGE;
+use grab_core::model::{
+    CatalogProgress, ConflictPolicy, CropRequest, FileFormat, FolderLayout, ItemKind, NormRect,
+    PhotoItem, TransferEvent, TransferMode, TransferOutcome, TransferRequest, DEMO_CAMERA_ID,
+};
+use grab_core::settings::Settings;
+use grab_core::transfer::EmitFn;
+use grab_core::ErrorKind;
+use grab_lib::events::{AppEvent, EventSink};
+use grab_lib::protocol;
+use grab_lib::state::{
+    AppPaths, AppState, CameraLink, CatalogScope, MediaError, MediaKind, UNKNOWN_FILES,
+};
+use tauri::http::{Method, StatusCode, Uri};
+
+type Events = Arc<Mutex<Vec<AppEvent>>>;
+
+fn recorder() -> (EventSink, Events) {
+    let events: Events = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&events);
+    (
+        Arc::new(move |event| sink.lock().unwrap().push(event)),
+        events,
+    )
+}
+
+fn no_progress() -> impl Fn(CatalogProgress) + Send + Sync {
+    |_| {}
+}
+
+fn dimensions(jpeg: &[u8]) -> (u32, u32) {
+    assert_eq!(&jpeg[..2], [0xFF, 0xD8], "a JPEG");
+    let picture = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
+        .expect("a JPEG that decodes");
+    (picture.width(), picture.height())
+}
+
+/// Plain JPEG shots the camera may delete.
+fn deletable_jpegs(items: &[PhotoItem]) -> Vec<&PhotoItem> {
+    items
+        .iter()
+        .filter(|item| item.kind == ItemKind::Photo)
+        .filter(|item| item.has_jpeg && !item.has_raw && !item.protected)
+        .collect()
+}
+
+/// Start a transfer and wait for its `Finished` event and for the job to be wound up (moved
+/// files leave the index just after `Finished`).
+async fn transfer(state: &AppState, request: TransferRequest) -> TransferOutcome {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let emit: EmitFn = Arc::new(move |event| {
+        let _ = tx.send(event);
+    });
+    let job = state.start_transfer(request, emit).await.expect("starts");
+    assert!(job.starts_with("job-"), "{job}");
+    let outcome = tokio::time::timeout(Duration::from_secs(120), async {
+        while let Some(event) = rx.recv().await {
+            if let TransferEvent::Finished { job_id, outcome } = event {
+                assert_eq!(job_id, job);
+                return outcome;
+            }
+        }
+        panic!("the job ended without a Finished event");
+    })
+    .await
+    .expect("the transfer finishes");
+    for _ in 0..200 {
+        if !state.link().running_jobs().contains(&job) {
+            return outcome;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("{job} never wound up");
+}
+
+async fn status_of(state: &AppState, url: &str) -> StatusCode {
+    let uri: Uri = url.parse().unwrap();
+    protocol::respond(&Method::GET, &uri, |req| {
+        state.image(req.kind, req.session, req.handle)
+    })
+    .await
+    .status()
+}
+
+#[tokio::test]
+async fn demo_camera_through_the_connection() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (events, seen) = recorder();
+    let link = CameraLink::new(events);
+    let opts = OpenOptions {
+        release_system_hold: false,
+        demo_dir: Some(AppPaths::under(tmp.path()).demo_dir()),
+    };
+    let details = link
+        .connect(|| async move { discovery::open_camera(DEMO_CAMERA_ID, &opts).await })
+        .await
+        .expect("the demo camera connects");
+    assert!(details.summary.is_demo);
+    assert_eq!(details.storages.len(), 2);
+    assert!(details.capabilities.can_delete);
+
+    let paired = CatalogScope {
+        show_hidden_storages: false,
+        pair_raw_jpeg: true,
+    };
+    let updates = Mutex::new(0_u32);
+    let catalog = link
+        .load_catalog(&[], paired, &|_: CatalogProgress| {
+            *updates.lock().unwrap() += 1;
+        })
+        .await
+        .expect("the demo camera lists its files");
+    assert!(*updates.lock().unwrap() > 0, "progress was reported");
+    assert_eq!(catalog.session, details.session);
+    assert_eq!(catalog.file_count, 30);
+    assert_eq!(catalog.items.len(), 25);
+    assert_eq!(catalog.storages.len(), 2);
+
+    // Every file of every item can be looked up for media and commands.
+    let handles: Vec<u32> = catalog
+        .items
+        .iter()
+        .flat_map(|item| item.files.iter().map(|file| file.handle))
+        .collect();
+    let (_, files) = link.lookup(&handles).await.unwrap();
+    assert_eq!(files.len(), 30);
+    let movie = files
+        .iter()
+        .find(|file| file.format == FileFormat::Video)
+        .expect("the demo movie");
+    let (_, file) = link
+        .media_target(details.session, movie.handle)
+        .await
+        .unwrap();
+    assert_eq!(file.filename, movie.filename);
+
+    let unpaired = CatalogScope {
+        show_hidden_storages: false,
+        pair_raw_jpeg: false,
+    };
+    let flat = link
+        .load_catalog(&[], unpaired, &no_progress())
+        .await
+        .unwrap();
+    assert_eq!(flat.items.len(), 30);
+
+    let card = details
+        .storages
+        .iter()
+        .find(|storage| storage.label.contains("SD"))
+        .expect("an SD card");
+    let card_only = link
+        .load_catalog(&[card.id], paired, &no_progress())
+        .await
+        .unwrap();
+    assert_eq!(card_only.file_count, 6);
+
+    link.disconnect().await;
+    assert_eq!(
+        link.media_target(details.session, movie.handle).await.err(),
+        Some(MediaError::NotConnected)
+    );
+    assert!(
+        seen.lock().unwrap().is_empty(),
+        "no events for requested changes"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs media (merge)"]
+async fn demo_camera_end_to_end() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pictures = tmp.path().join("Pictures");
+    let settings = Settings {
+        destination_dir: pictures.to_string_lossy().into_owned(),
+        ..Settings::default()
+    };
+    let (events, seen) = recorder();
+    let state = AppState::new(AppPaths::under(tmp.path()), settings, events).unwrap();
+    assert!(state.camera_details().await.unwrap().is_none());
+
+    // Connect and catalogue.
+    let details = state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    let session = details.session;
+    let catalog = state.load_catalog(&[], &no_progress()).await.unwrap();
+    assert_eq!(catalog.session, session);
+    assert_eq!(
+        catalog.items.len(),
+        25,
+        "RAW+JPEG pairs are grouped by default"
+    );
+    let jpegs = deletable_jpegs(&catalog.items);
+    assert!(jpegs.len() >= 5);
+
+    // Thumbnail and preview bytes, straight and through the protocol.
+    let first = jpegs[0].primary;
+    let thumb = state.image(MediaKind::Thumb, session, first).await.unwrap();
+    let (tw, th) = dimensions(&thumb);
+    assert!(tw.max(th) <= THUMB_MAX_EDGE, "{tw}x{th}");
+    let preview = state
+        .image(MediaKind::Preview, session, first)
+        .await
+        .unwrap();
+    let (pw, ph) = dimensions(&preview);
+    assert!(
+        pw.max(ph) > tw.max(th),
+        "the preview is bigger than the thumbnail"
+    );
+    let base = format!("grab://localhost/{session}");
+    assert_eq!(
+        status_of(&state, &format!("{base}/thumb/{first}?v=1")).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status_of(
+            &state,
+            &format!("grab://localhost/{}/thumb/{first}", session + 1)
+        )
+        .await,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        status_of(&state, &format!("{base}/thumb/4000000")).await,
+        StatusCode::NOT_FOUND
+    );
+    let movie = catalog
+        .items
+        .iter()
+        .find(|item| item.kind == ItemKind::Video)
+        .expect("the demo movie");
+    assert_eq!(
+        status_of(&state, &format!("{base}/preview/{}", movie.primary)).await,
+        StatusCode::NOT_FOUND,
+        "no preview for videos"
+    );
+    let raw_only = catalog
+        .items
+        .iter()
+        .find(|item| item.has_raw && !item.has_jpeg)
+        .expect("a RAW-only shot");
+    let dng_preview = state
+        .image(MediaKind::Preview, session, raw_only.primary)
+        .await
+        .unwrap();
+    dimensions(&dng_preview);
+    let metadata = state.item_metadata(first).await.unwrap();
+    assert_eq!(metadata.file.handle, first);
+    assert!(metadata.exif.is_some());
+
+    // Copy two files: they stay on the camera.
+    let copy = transfer(
+        &state,
+        TransferRequest {
+            handles: vec![jpegs[0].primary, jpegs[1].primary],
+            mode: TransferMode::Copy,
+            destination_dir: pictures.join("copied").to_string_lossy().into_owned(),
+            layout: FolderLayout::Flat,
+            conflict: ConflictPolicy::SkipIdentical,
+        },
+    )
+    .await;
+    assert_eq!((copy.copied, copy.failed), (2, 0), "{:?}", copy.failures);
+    assert_eq!(copy.saved_paths.len(), 2);
+    assert!(copy
+        .saved_paths
+        .iter()
+        .all(|path| Path::new(path).is_file()));
+    assert!(copy.removed_handles.is_empty());
+    assert!(state
+        .image(MediaKind::Thumb, session, jpegs[1].primary)
+        .await
+        .is_ok());
+
+    // Move one: it leaves the camera and the index.
+    let moved = jpegs[2].primary;
+    let outcome = transfer(
+        &state,
+        TransferRequest {
+            handles: vec![moved],
+            mode: TransferMode::Move,
+            destination_dir: pictures.join("moved").to_string_lossy().into_owned(),
+            layout: FolderLayout::ByDate,
+            conflict: ConflictPolicy::SkipIdentical,
+        },
+    )
+    .await;
+    assert_eq!(
+        (outcome.moved, outcome.failed),
+        (1, 0),
+        "{:?}",
+        outcome.failures
+    );
+    assert_eq!(outcome.removed_handles, [moved]);
+    assert!(Path::new(&outcome.saved_paths[0]).is_file());
+    assert_eq!(
+        state
+            .image(MediaKind::Thumb, session, moved)
+            .await
+            .unwrap_err(),
+        MediaError::UnknownHandle
+    );
+    assert_eq!(
+        state.item_metadata(moved).await.unwrap_err().message,
+        UNKNOWN_FILES
+    );
+
+    // Delete one.
+    let deleted = jpegs[3].primary;
+    let outcome = state.delete_files(&[deleted, deleted]).await.unwrap();
+    assert_eq!(outcome.deleted, [deleted]);
+    assert!(outcome.failed.is_empty());
+    let again = state.delete_files(&[deleted]).await.unwrap_err();
+    assert_eq!(again.kind, ErrorKind::InvalidInput);
+
+    // Crop one: a new file next to the others, the original stays.
+    let source = jpegs[4].primary;
+    let crop = state
+        .crop_and_save(CropRequest {
+            handle: source,
+            rect: NormRect {
+                x: 0.25,
+                y: 0.25,
+                width: 0.5,
+                height: 0.5,
+            },
+            rotate_quarter_turns: 0,
+            flip_horizontal: false,
+            quality: 90,
+            destination_dir: pictures.join("crops").to_string_lossy().into_owned(),
+            file_name: None,
+            delete_handles: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert!(Path::new(&crop.path).is_file());
+    assert!(crop.path.ends_with("_crop.jpg"), "{}", crop.path);
+    assert!(crop.width > 0 && crop.height > 0);
+    assert!(crop.deleted.is_empty());
+    assert!(state.image(MediaKind::Thumb, session, source).await.is_ok());
+
+    // A fresh catalogue agrees with the index.
+    let after = state.load_catalog(&[], &no_progress()).await.unwrap();
+    assert_eq!(after.file_count, catalog.file_count - 2);
+
+    // Settings and diagnostics.
+    let saved = state
+        .save_settings(Settings {
+            crop_quality: 80,
+            ..state.settings()
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.crop_quality, 80);
+    assert_eq!(state.settings(), saved);
+    assert!(state.paths().settings_file().is_file());
+    let diagnostics = state.diagnostics("0.1.0".into()).await.unwrap();
+    assert_eq!(diagnostics.app_version, "0.1.0");
+    assert!(!diagnostics.os.is_empty());
+    assert_eq!(
+        diagnostics.camera.map(|camera| camera.session),
+        Some(session)
+    );
+    assert!(diagnostics.cache_dir.is_some());
+
+    // Disconnect: media URLs stop working, nothing was announced as an event.
+    state.disconnect().await;
+    assert_eq!(
+        state
+            .image(MediaKind::Thumb, session, source)
+            .await
+            .unwrap_err(),
+        MediaError::NotConnected
+    );
+    assert_eq!(
+        status_of(&state, &format!("{base}/thumb/{source}")).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert!(state.camera_details().await.unwrap().is_none());
+    assert!(seen.lock().unwrap().is_empty());
+    state.shutdown().await;
+}
