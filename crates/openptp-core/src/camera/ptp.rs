@@ -1831,7 +1831,10 @@ mod tests {
             // Well inside the first window, which takes 128 reads. The request runs on a task
             // of its own, as the app's media requests do.
             tokio::time::sleep(Duration::from_millis(20)).await;
-            assert_eq!(windows.load(Ordering::SeqCst), 0);
+            let asked_after = windows.load(Ordering::SeqCst);
+            // Asked before the last window starts, or the test would show nothing; a slow
+            // machine may be into the second one already.
+            assert!(asked_after < 2, "asked only after {asked_after} windows");
             let thumbnail = {
                 let (camera, windows) = (Arc::clone(&camera), Arc::clone(&windows));
                 tokio::spawn(async move {
@@ -1843,9 +1846,10 @@ mod tests {
             assert!(thumb.unwrap().is_some());
             assert_eq!(download.await.unwrap().unwrap(), len as u64);
             assert_eq!(windows.load(Ordering::SeqCst), 3);
+            // Answered once the window in flight was done, not after the whole file.
             assert!(
-                windows_before < 3,
-                "the thumbnail waited for {windows_before} of 3 windows"
+                windows_before <= asked_after + 1,
+                "asked after {asked_after} windows, the thumbnail waited for {windows_before} of 3"
             );
         }
 
