@@ -63,43 +63,63 @@ fn new_explains_an_unusable_root() {
     assert!(err.detail.is_some());
 }
 
+/// `<handle>-<size>-<16 hex digits of identity>-<name>.<suffix>`, with that identity part
+/// replaced by `#` so names compare across files.
+fn shape(path: &Path) -> String {
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let mut parts = name.splitn(4, '-');
+    let (handle, size, identity, rest) = (
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+        parts.next().unwrap(),
+    );
+    assert_eq!(identity.len(), 16, "{name}");
+    assert!(identity.chars().all(|c| c.is_ascii_hexdigit()), "{name}");
+    format!("{handle}-{size}-#-{rest}")
+}
+
 #[test]
 fn layout_is_deterministic_and_safe() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let f = file(42, 1234, "IMG_1234.JPG");
+    let mut f = file(42, 1234, "IMG_1234.JPG");
+    f.captured_at = Some("2026-11-04T09:30:00".into());
+    f.modified_at = f.captured_at.clone();
     let root = cache.root().to_path_buf();
     let base = root.join(KEY).join("00080001");
-    assert_eq!(
-        cache.path_for(CacheKind::Thumb, KEY, &f),
-        base.join("42-1234-IMG_1234.JPG.thumb.jpg")
-    );
-    assert_eq!(
-        cache.path_for(CacheKind::Preview, KEY, &f),
-        base.join("42-1234-IMG_1234.JPG.preview.jpg")
-    );
-    assert_eq!(
-        cache.path_for(CacheKind::Meta, KEY, &f),
-        base.join("42-1234-IMG_1234.JPG.meta.json")
-    );
-    assert_eq!(
-        cache.path_for(CacheKind::Original, KEY, &f),
-        base.join("42-1234-IMG_1234.JPG.orig.JPG"),
-        "originals keep their extension last so they open in the right app"
-    );
-    // Same input, same path; any change of handle, size, name or storage, another path.
+    for (kind, expected) in [
+        (CacheKind::Thumb, "42-1234-#-IMG_1234.JPG.thumb.jpg"),
+        (CacheKind::Preview, "42-1234-#-IMG_1234.JPG.preview.jpg"),
+        (CacheKind::Meta, "42-1234-#-IMG_1234.JPG.meta.json"),
+        // Originals keep their extension last so they open in the right app.
+        (CacheKind::Original, "42-1234-#-IMG_1234.JPG.orig.JPG"),
+    ] {
+        let path = cache.path_for(kind, KEY, &f);
+        assert_eq!(path.parent(), Some(base.as_path()));
+        assert_eq!(shape(&path), expected);
+    }
+    // Same input, same path; any change of handle, size, name, storage, folder or time,
+    // another path.
     assert_eq!(
         cache.path_for(CacheKind::Thumb, KEY, &f),
         cache.path_for(CacheKind::Thumb, KEY, &f.clone())
     );
-    let mut variants = vec![
-        file(43, 1234, "IMG_1234.JPG"),
-        file(42, 1235, "IMG_1234.JPG"),
-        file(42, 1234, "IMG_1235.JPG"),
+    let changed = |change: &dyn Fn(&mut CameraFile)| {
+        let mut v = f.clone();
+        change(&mut v);
+        v
+    };
+    let variants = vec![
+        changed(&|v| v.handle = 43),
+        changed(&|v| v.size = 1235),
+        changed(&|v| v.filename = "IMG_1235.JPG".into()),
+        changed(&|v| v.storage_id = 0x0001_0001),
+        changed(&|v| v.parent = 3),
+        changed(&|v| v.folder = "DCIM/101MEDIA".into()),
+        changed(&|v| v.captured_at = Some("2026-11-04T09:30:01".into())),
+        changed(&|v| v.modified_at = None),
     ];
-    let mut other_storage = f.clone();
-    other_storage.storage_id = 0x0001_0001;
-    variants.push(other_storage);
     for v in &variants {
         assert_ne!(
             cache.path_for(CacheKind::Thumb, KEY, v),

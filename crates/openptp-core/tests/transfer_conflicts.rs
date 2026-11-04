@@ -13,7 +13,7 @@ use openptp_core::CancelToken;
 
 use media_support::{
     about_the_same, assert_no_temp_files, bytes, dated_camera, files_under, local, media, mtime_of,
-    path_buf, request, transfer, Probe, Run,
+    path_buf, request, set_mtime, transfer, Probe, Run,
 };
 
 const A: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
@@ -83,10 +83,11 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn skip_identical_skips_a_same_sized_file_without_downloading() {
+async fn skip_identical_skips_an_earlier_import_without_downloading() {
     let s = setup();
-    // Same name and size: treated as already imported, even with other bytes.
-    let existing = s.existing("IMG_0001.JPG", &bytes(SIZE, 9));
+    // Same name and size, and the capture time OpenPTP gave it when it saved it.
+    let existing = s.existing("IMG_0001.JPG", &s.camera_bytes);
+    set_mtime(&existing, local(2026, 11, 1, 9, 30, 0));
     let run = s
         .run(TransferMode::Copy, ConflictPolicy::SkipIdentical)
         .await;
@@ -94,11 +95,194 @@ async fn skip_identical_skips_a_same_sized_file_without_downloading() {
     assert_eq!(status, FileStatus::Skipped);
     assert_eq!(path, existing);
     assert_eq!(message, None);
-    assert_eq!(s.read("IMG_0001.JPG"), bytes(SIZE, 9), "left alone");
     assert_eq!(s.cam.calls.downloads(), 0);
     assert_eq!(run.outcome.skipped, 1);
     assert_eq!(run.outcome.bytes_transferred, 0);
     assert_eq!(run.outcome.saved_paths, [existing.to_string_lossy()]);
+}
+
+#[tokio::test]
+async fn skip_identical_compares_a_same_sized_file_it_didnt_save() {
+    let s = setup();
+    // Same name and size, other bytes, and not this photo's capture time: another photo.
+    let existing = s.existing("IMG_0001.JPG", &bytes(SIZE, 9));
+    let run = s
+        .run(TransferMode::Copy, ConflictPolicy::SkipIdentical)
+        .await;
+    let (status, path, message) = s.only(&run);
+    assert_eq!(status, FileStatus::Copied);
+    assert_eq!(path, s.dest.join("IMG_0001-1.JPG"));
+    assert!(message.unwrap().contains("IMG_0001-1.JPG"));
+    assert_eq!(s.cam.calls.downloads(), 1, "downloaded to compare");
+    assert_eq!(s.read("IMG_0001.JPG"), bytes(SIZE, 9), "left alone");
+    assert_eq!(s.read("IMG_0001-1.JPG"), s.camera_bytes);
+    assert_eq!(run.outcome.copied, 1);
+    assert_eq!(run.outcome.bytes_transferred, SIZE as u64);
+
+    // The same bytes without the capture time (copied by hand, say) are recognised by
+    // content, and nothing new is written.
+    fs::remove_file(s.dest.join("IMG_0001-1.JPG")).unwrap();
+    fs::write(&existing, &s.camera_bytes).unwrap();
+    let again = s
+        .run(TransferMode::Copy, ConflictPolicy::SkipIdentical)
+        .await;
+    assert_eq!(s.only(&again).0, FileStatus::Skipped);
+    assert_eq!(s.only(&again).1, existing);
+    assert_eq!(names(&s.dest), ["IMG_0001.JPG"]);
+    assert_no_temp_files(&s.dest);
+}
+
+#[tokio::test]
+async fn a_second_body_with_the_same_file_name_and_size_is_kept() {
+    // Two cameras of one model at one event, both saving fixed-size RAW files: body B's
+    // DSCF1234.RAF has the name and size of body A's, already imported, but other bytes.
+    const RAF: &str = "Internal memory/DCIM/100_FUJI/DSCF1234.RAF";
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("Pictures");
+    let media = media(&tmp.path().join("cache"));
+    let a = bytes(60_000, 1);
+    let b = bytes(60_000, 2);
+    let body = |dir: &str, data: Vec<u8>, serial: &str, second: u32| {
+        dated_camera(
+            &tmp.path().join(dir),
+            vec![(RAF.into(), data, local(2026, 11, 4, 14, 0, second))],
+            MockOptions {
+                serial: serial.into(),
+                ..MockOptions::default()
+            },
+        )
+    };
+    let copy = |cam: Arc<Probe>| {
+        let files = vec![cam.file(RAF)];
+        let req = request(
+            &files,
+            TransferMode::Copy,
+            &dest,
+            FolderLayout::ByDate,
+            ConflictPolicy::SkipIdentical,
+        );
+        transfer(cam, media.clone(), files, req)
+    };
+    let cam_a = body("a", a.clone(), "BODYA", 0);
+    assert_eq!(copy(cam_a.clone()).await.statuses(), [FileStatus::Copied]);
+
+    let cam_b = body("b", b.clone(), "BODYB", 7);
+    let run = copy(cam_b.clone()).await;
+    assert_eq!(run.statuses(), [FileStatus::Copied]);
+    assert_eq!(cam_b.calls.downloads(), 1);
+    let day = dest.join("2026-11-04");
+    assert_eq!(fs::read(day.join("DSCF1234.RAF")).unwrap(), a);
+    assert_eq!(fs::read(day.join("DSCF1234-1.RAF")).unwrap(), b);
+
+    // Importing body A again finds its file without downloading it.
+    let run = copy(cam_a.clone()).await;
+    assert_eq!(run.statuses(), [FileStatus::Skipped]);
+    assert_eq!(cam_a.calls.downloads(), 1);
+}
+
+#[tokio::test]
+async fn a_move_that_cant_delete_compares_a_file_it_didnt_save() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = dated_camera(
+        &tmp.path().join("camera"),
+        vec![(A.into(), bytes(30_000, 2), local(2026, 11, 4, 9, 0, 0))],
+        MockOptions {
+            can_delete: false,
+            ..MockOptions::default()
+        },
+    );
+    let dest = tmp.path().join("Pictures");
+    let day = dest.join("2026-11-04");
+    fs::create_dir_all(&day).unwrap();
+    fs::write(day.join("IMG_0001.JPG"), bytes(30_000, 9)).unwrap();
+    let files = vec![cam.file(A)];
+    let run = transfer(
+        cam.clone(),
+        media(&tmp.path().join("cache")),
+        files.clone(),
+        request(
+            &files,
+            TransferMode::Move,
+            &dest,
+            FolderLayout::ByDate,
+            ConflictPolicy::SkipIdentical,
+        ),
+    )
+    .await;
+    assert_eq!(run.statuses(), [FileStatus::CopiedNotDeleted]);
+    assert_eq!(cam.calls.downloads(), 1);
+    assert_eq!(cam.calls.deletes(), 0);
+    assert_eq!(
+        fs::read(day.join("IMG_0001-1.JPG")).unwrap(),
+        bytes(30_000, 2)
+    );
+    assert_eq!(
+        fs::read(day.join("IMG_0001.JPG")).unwrap(),
+        bytes(30_000, 9)
+    );
+    assert!(cam.has(A));
+}
+
+/// Two camera files of one job that land on the same name, with Overwrite: both must
+/// survive, since the first is already gone from the camera when the second arrives.
+async fn overwrite_twice_in_one_job(second: &str, mode: TransferMode, layout: FolderLayout) {
+    let tmp = tempfile::tempdir().unwrap();
+    let first_bytes = bytes(40_000, 1);
+    let second_bytes = bytes(41_000, 2);
+    let cam = dated_camera(
+        &tmp.path().join("camera"),
+        vec![
+            (A.into(), first_bytes.clone(), local(2026, 11, 1, 9, 0, 0)),
+            (
+                second.into(),
+                second_bytes.clone(),
+                local(2026, 11, 1, 9, 5, 0),
+            ),
+        ],
+        MockOptions::default(),
+    );
+    let files = vec![cam.file(A), cam.file(second)];
+    let dest = tmp.path().join("Pictures");
+    let run = transfer(
+        cam.clone(),
+        media(&tmp.path().join("cache")),
+        files.clone(),
+        request(&files, mode, &dest, layout, ConflictPolicy::Overwrite),
+    )
+    .await;
+    let on_disk: Vec<Vec<u8>> = files_under(&dest)
+        .iter()
+        .map(|f| fs::read(dest.join(f)).unwrap())
+        .collect();
+    assert_eq!(on_disk.len(), 2, "{:?}", files_under(&dest));
+    assert!(on_disk.contains(&first_bytes), "the first photo survived");
+    assert!(on_disk.contains(&second_bytes));
+    let done = match mode {
+        TransferMode::Copy => run.outcome.copied,
+        TransferMode::Move => run.outcome.moved,
+    };
+    assert_eq!(done, 2, "the count matches the disk");
+    assert_eq!(run.outcome.saved_paths.len(), 2);
+    assert_ne!(run.outcome.saved_paths[0], run.outcome.saved_paths[1]);
+    assert_no_temp_files(&dest);
+}
+
+#[tokio::test]
+async fn overwrite_keeps_two_files_with_one_name_from_two_folders() {
+    let second = "Internal memory/DCIM/101MEDIA/IMG_0001.JPG";
+    overwrite_twice_in_one_job(second, TransferMode::Move, FolderLayout::Flat).await;
+}
+
+#[tokio::test]
+async fn overwrite_keeps_two_files_whose_names_differ_only_in_case() {
+    let second = "Internal memory/DCIM/101MEDIA/img_0001.jpg";
+    overwrite_twice_in_one_job(second, TransferMode::Move, FolderLayout::Flat).await;
+}
+
+#[tokio::test]
+async fn overwrite_copies_count_what_is_on_the_disk() {
+    let second = "Internal memory/DCIM/101MEDIA/IMG_0001.JPG";
+    overwrite_twice_in_one_job(second, TransferMode::Copy, FolderLayout::ByDate).await;
 }
 
 #[tokio::test]

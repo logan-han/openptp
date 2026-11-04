@@ -64,6 +64,8 @@ pub struct Probe {
     before_delete: Mutex<Option<DeleteHook>>,
     on_chunk: Mutex<Option<ChunkHook>>,
     read_error: Mutex<Option<CoreError>>,
+    /// Downloads end after this many bytes, as if the camera stopped early but said OK.
+    cut_downloads: Mutex<Option<u64>>,
 }
 
 impl Probe {
@@ -74,7 +76,16 @@ impl Probe {
             before_delete: Mutex::new(None),
             on_chunk: Mutex::new(None),
             read_error: Mutex::new(None),
+            cut_downloads: Mutex::new(None),
         })
+    }
+
+    /// From now on every download ends, successfully, after `len` bytes.
+    pub fn cut_downloads_at(&self, len: u64) {
+        *self
+            .cut_downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(len);
     }
 
     /// Every ranged read fails with `err` from now on.
@@ -173,17 +184,34 @@ impl Camera for Probe {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
+        let cut = *self
+            .cut_downloads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut chunk_no = 0usize;
+        let mut passed = 0u64;
         let mut wrapped = |chunk: &[u8]| -> CoreResult<()> {
             if let Some(hook) = &hook {
                 hook(handle, chunk_no)?;
             }
             chunk_no += 1;
-            sink(chunk)
+            let keep = match cut {
+                Some(cut) => chunk
+                    .len()
+                    .min(usize::try_from(cut.saturating_sub(passed)).unwrap()),
+                None => chunk.len(),
+            };
+            passed += keep as u64;
+            if keep > 0 {
+                sink(&chunk[..keep])?;
+            }
+            Ok(())
         };
-        self.mock
+        let delivered = self
+            .mock
             .download(handle, size_hint, &mut wrapped, cancel)
-            .await
+            .await?;
+        Ok(cut.map_or(delivered, |cut| delivered.min(cut)))
     }
 
     async fn delete(&self, handle: u32) -> CoreResult<()> {
@@ -266,10 +294,14 @@ pub fn about_the_same(a: SystemTime, b: SystemTime) -> bool {
     gap <= Duration::from_secs(1)
 }
 
+/// A media service in its first camera connection, as the app has one once a camera is
+/// connected. Call `begin_connection` again to stand for a reconnect.
 pub fn media(cache_dir: &Path) -> Arc<MediaService> {
-    Arc::new(MediaService::new(Arc::new(
+    let media = Arc::new(MediaService::new(Arc::new(
         Cache::new(cache_dir.to_path_buf()).unwrap(),
-    )))
+    )));
+    media.begin_connection();
+    media
 }
 
 pub fn request(

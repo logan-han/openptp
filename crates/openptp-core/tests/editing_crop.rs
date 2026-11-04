@@ -391,6 +391,30 @@ async fn a_disconnected_camera_fails_before_writing() {
 }
 
 #[tokio::test]
+async fn protected_originals_are_never_sent_to_delete() {
+    // The catalogue lists the RAW as protected, though this camera would delete it anyway.
+    let s = setup(MockOptions::default());
+    let source = s.cam.file(JPEG);
+    let mut raw = s.cam.file(RAW);
+    raw.protected = true;
+    let mut req = s.request(&source, MIDDLE, 0);
+    req.delete_handles = vec![source.handle, raw.handle];
+    let result = s
+        .crop(&source, vec![source.clone(), raw.clone()], req)
+        .await
+        .unwrap();
+    assert_eq!(result.deleted, [source.handle]);
+    assert_eq!(result.delete_failures.len(), 1);
+    let failure = &result.delete_failures[0];
+    assert_eq!(
+        (failure.handle, failure.kind),
+        (raw.handle, ErrorKind::WriteProtected)
+    );
+    assert_eq!(s.cam.calls.deletes(), 1);
+    assert!(s.cam.has(RAW) && !s.cam.has(JPEG));
+}
+
+#[tokio::test]
 async fn a_cached_original_works_without_the_camera() {
     let s = setup(MockOptions::default());
     let source = s.cam.file(JPEG);

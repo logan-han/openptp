@@ -187,6 +187,10 @@ pub struct CameraFile {
     pub has_thumbnail: bool,
 }
 
+/// What a 32-bit ObjectInfo says for an object of 4 GiB or more. Some devices also use it for
+/// a size they don't know.
+pub const SATURATED_SIZE: u64 = u32::MAX as u64;
+
 impl CameraFile {
     /// Filename without extension: "IMG_1234".
     pub fn stem(&self) -> &str {
@@ -194,6 +198,13 @@ impl CameraFile {
             .rsplit_once('.')
             .map(|(s, _)| s)
             .unwrap_or(&self.filename)
+    }
+
+    /// `size` when it is the file's real length. `None` when the camera only said
+    /// 0xFFFFFFFF ([`SATURATED_SIZE`]) and had no 64-bit size to give: the file is 4 GiB or
+    /// more, or the camera doesn't know.
+    pub fn exact_size(&self) -> Option<u64> {
+        (self.size != SATURATED_SIZE).then_some(self.size)
     }
 }
 
