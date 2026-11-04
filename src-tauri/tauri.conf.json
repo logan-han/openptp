@@ -51,6 +51,7 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
+      "../packaging/icon/OpenPTP.icon",
       "icons/icon.ico"
     ],
     "macOS": {
@@ -61,13 +62,17 @@
       "deb": {
         "section": "graphics",
         "files": {
-          "/usr/lib/udev/rules.d/60-openptp-camera.rules": "../packaging/linux/60-openptp-camera.rules"
+          "/usr/lib/udev/rules.d/60-openptp-camera.rules": "../packaging/linux/60-openptp-camera.rules",
+          "/usr/share/icons/hicolor/scalable/apps/openptp.svg": "../packaging/icon/app-icon-linux.svg",
+          "/usr/share/icons/hicolor/symbolic/apps/openptp-symbolic.svg": "../packaging/icon/openptp-symbolic.svg"
         },
         "postInstallScript": "../packaging/linux/post-install.sh"
       },
       "rpm": {
         "files": {
-          "/usr/lib/udev/rules.d/60-openptp-camera.rules": "../packaging/linux/60-openptp-camera.rules"
+          "/usr/lib/udev/rules.d/60-openptp-camera.rules": "../packaging/linux/60-openptp-camera.rules",
+          "/usr/share/icons/hicolor/scalable/apps/openptp.svg": "../packaging/icon/app-icon-linux.svg",
+          "/usr/share/icons/hicolor/symbolic/apps/openptp-symbolic.svg": "../packaging/icon/openptp-symbolic.svg"
         },
         "postInstallScript": "../packaging/linux/post-install.sh"
       }
