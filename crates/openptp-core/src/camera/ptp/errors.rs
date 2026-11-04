@@ -14,6 +14,7 @@ pub(crate) const BUSY: &str = "The camera is busy. Try again in a moment.";
 pub(crate) const WRITE_PROTECTED: &str = "This file is protected on the camera.";
 pub(crate) const FILE_GONE: &str = "The file is no longer on the camera.";
 pub(crate) const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
+const CAMERA_CANCELLED: &str = "The camera cancelled the transfer.";
 const SESSION_CLOSED: &str = "The camera closed the connection. Connect to it again.";
 const LINK_FAILED: &str = "Communication with the camera failed.";
 
@@ -34,6 +35,36 @@ pub(crate) fn disconnected() -> CoreError {
 
 pub(crate) fn exclusive_access() -> CoreError {
     CoreError::new(ErrorKind::ExclusiveAccess, exclusive_access_message())
+}
+
+/// The exclusive-access error for `holder` ("name (pid N)", several joined by ", "): the
+/// system's camera service or the file manager gets the usual sentence, another app is named.
+pub(crate) fn exclusive_access_by(holder: Option<&str>) -> CoreError {
+    let app = holder
+        .into_iter()
+        .flat_map(|text| text.split(", "))
+        .find_map(|one| {
+            let (name, _) = one.split_once(" (pid ")?;
+            let name = name.trim();
+            (!name.is_empty() && !is_system_holder(name)).then_some(name)
+        });
+    match app {
+        Some(name) => CoreError::new(
+            ErrorKind::ExclusiveAccess,
+            format!("{name} is using the camera. Quit it, then connect again."),
+        ),
+        None => exclusive_access(),
+    }
+}
+
+/// The services that claim cameras for the system: macOS Image Capture, and the helpers of
+/// the GNOME and KDE file managers.
+fn is_system_holder(name: &str) -> bool {
+    crate::camera::release::is_macos_camera_service(name)
+        || matches!(
+            name,
+            "gvfsd-gphoto2" | "gvfsd-mtp" | "kioworker" | "kioslave5" | "kiod5" | "kiod6"
+        )
 }
 
 pub(crate) fn permission_denied() -> CoreError {
@@ -108,7 +139,10 @@ fn from_response(code: ResponseCode, operation: OperationCode) -> CoreError {
             (ErrorKind::Unsupported, "The camera doesn't support this.")
         }
         ResponseCode::SessionNotOpen => (ErrorKind::Disconnected, SESSION_CLOSED),
-        ResponseCode::TransactionCancelled => (ErrorKind::Cancelled, "Cancelled."),
+        // The camera called this transaction off. OpenPTP's own cancels never get here (they
+        // stop between transactions, or `mtp-rs` takes the reply), so this isn't the user
+        // cancelling: the file fails and a job carries on with the next one.
+        ResponseCode::TransactionCancelled => (ErrorKind::Protocol, CAMERA_CANCELLED),
         ResponseCode::StoreFull | ResponseCode::ObjectTooLarge => {
             (ErrorKind::Protocol, "The camera's storage is full.")
         }
@@ -238,9 +272,24 @@ mod tests {
         let closed = protocol(ResponseCode::SessionNotOpen, OperationCode::GetStorageIds);
         assert_eq!(closed.kind, ErrorKind::Disconnected);
         assert!(closed.is_disconnect());
+    }
 
-        let cancelled = protocol(ResponseCode::TransactionCancelled, OperationCode::GetObject);
-        assert!(cancelled.is_cancelled());
+    #[test]
+    fn a_cancel_from_the_camera_is_a_camera_error() {
+        // Only the user's own cancel may stop a job; this one fails the file in hand.
+        let cancelled = protocol(
+            ResponseCode::TransactionCancelled,
+            OperationCode::GetPartialObject,
+        );
+        assert!(!cancelled.is_cancelled());
+        assert_eq!(cancelled.kind, ErrorKind::Protocol);
+        assert_eq!(cancelled.message, "The camera cancelled the transfer.");
+        assert_eq!(
+            cancelled.detail.as_deref(),
+            Some("TransactionCancelled (0x201F) during GetPartialObject (0x101B)")
+        );
+        assert!(!super::super::walk::is_fatal(&cancelled));
+        assert!(!crate::media::ends_pipeline(&cancelled));
     }
 
     #[test]
@@ -291,6 +340,30 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_access_names_another_app_holding_the_camera() {
+        let usual = exclusive_access_message();
+        for holder in [
+            None,
+            Some("ptpcamerad (pid 523)"),
+            Some("gvfsd-gphoto2 (pid 11), kioworker (pid 21)"),
+            // A kernel driver isn't an app to quit.
+            Some("AppleUSBStillImageDriver"),
+        ] {
+            let err = exclusive_access_by(holder);
+            assert_eq!(err.kind, ErrorKind::ExclusiveAccess);
+            assert_eq!(err.message, usual, "{holder:?}");
+        }
+        let err = exclusive_access_by(Some("Photo Editor (pid 812)"));
+        assert_eq!(err.kind, ErrorKind::ExclusiveAccess);
+        assert_eq!(
+            err.message,
+            "Photo Editor is using the camera. Quit it, then connect again."
+        );
+        let mixed = exclusive_access_by(Some("kiod6 (pid 22), darktable (pid 900)"));
+        assert!(mixed.message.starts_with("darktable is using the camera"));
+    }
+
+    #[test]
     fn exclusive_access_message_names_the_platform_holder() {
         let message = exclusive_access_message();
         if cfg!(target_os = "macos") {
@@ -312,6 +385,7 @@ mod tests {
             WRITE_PROTECTED,
             FILE_GONE,
             CANT_DELETE,
+            CAMERA_CANCELLED,
             SESSION_CLOSED,
             LINK_FAILED,
             exclusive_access_message(),

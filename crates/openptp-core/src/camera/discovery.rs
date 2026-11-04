@@ -105,30 +105,43 @@ where
     })
 }
 
-/// The camera `original` again after it re-enumerated: same serial when it has one, otherwise
-/// the same vendor and product ids (preferring the same id).
+/// The camera `original` again after a USB port reset made it re-enumerate, among `cameras`;
+/// `before` is what was listed just before the reset.
+///
+/// With a serial number only a camera with that serial will do. Without one the same id (the
+/// same port) wins, else a camera of the same model that wasn't listed before the reset, when
+/// it is the only one. Anything else is `None` and the caller keeps looking: a second camera
+/// of the same model on the bus must never be taken for this one.
 pub(crate) fn find_same_camera(
     cameras: &[CameraSummary],
     original: &CameraSummary,
+    before: &[CameraSummary],
 ) -> Option<CameraSummary> {
     let same_model = |c: &&CameraSummary| {
         c.vendor_id == original.vendor_id && c.product_id == original.product_id
     };
     if let Some(serial) = original.serial.as_deref() {
-        if let Some(found) = cameras
+        return cameras
             .iter()
             .filter(same_model)
             .find(|c| c.serial.as_deref() == Some(serial))
-        {
-            return Some(found.clone());
-        }
+            .cloned();
     }
-    cameras
+    if let Some(found) = cameras
         .iter()
         .filter(same_model)
         .find(|c| c.id == original.id)
-        .or_else(|| cameras.iter().find(same_model))
-        .cloned()
+    {
+        return Some(found.clone());
+    }
+    let mut arrived = cameras
+        .iter()
+        .filter(same_model)
+        .filter(|c| !before.iter().any(|b| b.id == c.id));
+    match (arrived.next(), arrived.next()) {
+        (Some(only), None) => Some(only.clone()),
+        _ => None,
+    }
 }
 
 /// The listed camera with `id`.
@@ -432,26 +445,62 @@ mod tests {
     #[test]
     fn refinding_after_reenumeration() {
         let original = summary_for(&listing(VID, PID, None));
-        let mut moved = listing(VID, PID, None);
-        moved.location_id = 0x99;
-        let mut other = listing(VID, PID, None);
-        other.location_id = 0x55;
-        other.serial = Some("OTHER".into());
-        let cameras = vec![summary_for(&other), summary_for(&moved)];
-        // Same serial wins even on a different port.
-        assert_eq!(find_same_camera(&cameras, &original).unwrap().id, "usb-99");
+        let at = |location_id: u64, serial: Option<&str>| {
+            let mut device = listing(VID, PID, None);
+            device.location_id = location_id;
+            device.serial = serial.map(str::to_string);
+            summary_for(&device)
+        };
+        // A second body of the same model, plugged in all along.
+        let other = at(0x55, Some("OTHER"));
+        let before = vec![original.clone(), other.clone()];
 
+        // Same serial wins even on a different port.
+        let moved = at(0x99, Some("00123456"));
+        assert_eq!(
+            find_same_camera(&[other.clone(), moved.clone()], &original, &before)
+                .unwrap()
+                .id,
+            "usb-99"
+        );
+        // While the camera is still away, the other body is never taken for it: the caller
+        // keeps polling until it is back.
+        assert_eq!(
+            find_same_camera(std::slice::from_ref(&other), &original, &before),
+            None
+        );
+
+        // Without serial numbers: the same port first.
         let mut no_serial = original.clone();
         no_serial.serial = None;
-        let same_port = vec![summary_for(&other), original.clone()];
+        let other = at(0x55, None);
+        let before = vec![no_serial.clone(), other.clone()];
         assert_eq!(
-            find_same_camera(&same_port, &no_serial).unwrap().id,
+            find_same_camera(&[other.clone(), no_serial.clone()], &no_serial, &before)
+                .unwrap()
+                .id,
             original.id
         );
-        assert_eq!(find_same_camera(&cameras, &no_serial).unwrap().id, "usb-55");
+        // Else the one camera of the model that arrived since the reset.
+        let arrived = at(0x99, None);
+        assert_eq!(
+            find_same_camera(&[other.clone(), arrived.clone()], &no_serial, &before)
+                .unwrap()
+                .id,
+            "usb-99"
+        );
+        // Not one that was there before, and no guessing between two newcomers.
+        assert_eq!(
+            find_same_camera(std::slice::from_ref(&other), &no_serial, &before),
+            None
+        );
+        assert_eq!(
+            find_same_camera(&[at(0x98, None), arrived], &no_serial, &before),
+            None
+        );
 
         let phone = vec![summary_for(&listing(0x18d1, 0x4ee1, None))];
-        assert_eq!(find_same_camera(&phone, &original), None);
+        assert_eq!(find_same_camera(&phone, &original, &[]), None);
     }
 
     #[tokio::test(start_paused = true)]
