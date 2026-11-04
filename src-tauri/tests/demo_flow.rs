@@ -176,7 +176,6 @@ async fn demo_camera_through_the_connection() {
 }
 
 #[tokio::test]
-#[ignore = "needs media (merge)"]
 async fn demo_camera_end_to_end() {
     let tmp = tempfile::tempdir().unwrap();
     let pictures = tmp.path().join("Pictures");

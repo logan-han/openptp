@@ -29,8 +29,8 @@
   right: 0;
   bottom: 0;
   left: 0;
-  /* Low on purpose: the shell's confirmations and toasts must be able to sit above. */
-  z-index: 20;
+  /* Below the shell's transfer panel and toasts, which must stay usable over the viewer. */
+  z-index: var(--z-viewer);
   display: flex;
   flex-direction: column;
   background: var(--viewer-bg);

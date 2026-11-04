@@ -18,7 +18,6 @@ thiserror = "2"
 tracing = "0.1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 jpeg-encoder = "0.7"
-kamadak-exif = "0.6"
 fast_image_resize = { version = "6", features = ["image"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 dirs = "6"
@@ -27,6 +26,8 @@ filetime = "0.2"
 [dev-dependencies]
 # `unstable-raw` lets tests run a PtpSession over a scripted transport (camera/ptp/fake.rs).
 mtp-rs = { version = "0.37", features = ["tracing", "unstable-raw"] }
+# Independent EXIF reader the imaging tests check GRab's output against.
+kamadak-exif = "0.6"
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "test-util"] }
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
