@@ -43,8 +43,8 @@ use crate::model::{CameraFile, ExifSummary, FileFormat, ItemMetadata};
 /// Bytes read from the start of a JPEG for its EXIF, orientation and embedded thumbnail, which
 /// live in its first segments.
 const JPEG_HEAD_LEN: u32 = 128 * 1024;
-/// The same for TIFF-based RAW files (DNG, PEF, ...): a GR's DNG keeps a 256x171 RGB
-/// thumbnail of about 131 KB after its IFDs.
+/// The same for TIFF-based RAW files (DNG, PEF, ...), whose IFD0 thumbnail can be large: the
+/// Ricoh GR's DNGs keep a 256x171 RGB one of about 131 KB after their IFDs.
 const RAW_HEAD_LEN: u32 = 256 * 1024;
 /// A PNG's size is in its IHDR chunk, straight after the signature.
 const PNG_HEAD_LEN: u32 = 64;

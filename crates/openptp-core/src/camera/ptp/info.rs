@@ -122,7 +122,8 @@ pub(crate) fn storage_summary(id: u32, info: &StorageInfo) -> StorageSummary {
     );
 
     // DCF is the camera file system; otherwise a store holds photos if files can be removed from
-    // it or it is a memory card. The GR's read-only "Software License" store is neither.
+    // it or it is a memory card. A read-only licence store (the Ricoh GR III has a "Software
+    // License" one) is neither.
     let is_media = !licence
         && (info.filesystem_type == FilesystemType::Dcf
             || removable
@@ -262,8 +263,9 @@ mod tests {
         info
     }
 
+    /// A camera with everything OpenPTP uses, and GetDevicePropDesc without GetDevicePropValue.
     #[test]
-    fn gr_iv_capabilities() {
+    fn capabilities_from_device_info() {
         let mut info = device_info(&[
             0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1007, 0x1008, 0x1009, 0x100A, 0x100B, 0x100C,
             0x100D, 0x101B, 0x9803, 0x1014,
@@ -288,8 +290,9 @@ mod tests {
         assert!(ops.prop_desc && !ops.prop_value);
     }
 
+    /// Like the Ricoh GR III in MTP mode, which lists neither DeleteObject nor SendObject.
     #[test]
-    fn gr_iii_without_delete_or_upload() {
+    fn cameras_without_delete_or_upload() {
         let caps = capabilities(&device_info(&[0x1001, 0x1009, 0x100A, 0x101B]));
         assert!(!caps.can_delete);
         assert!(!caps.can_upload);
@@ -318,8 +321,10 @@ mod tests {
         info
     }
 
+    /// An SD card, internal memory and a licence store that holds no photos (as on the Ricoh
+    /// GR III).
     #[test]
-    fn gr_storages() {
+    fn camera_storages() {
         let sd = storage_summary(
             0x0001_0001,
             &storage(
@@ -467,15 +472,15 @@ mod tests {
     #[test]
     fn cache_keys() {
         assert_eq!(
-            cache_key(0x25fb, 0x2123, Some("1234567"), "usb-1"),
-            "25fb-2123-1234567"
+            cache_key(0x1234, 0x5678, Some("1234567"), "usb-1"),
+            "1234-5678-1234567"
         );
         assert_eq!(
-            cache_key(0x25fb, 0x2123, Some(" a/b\\c:d "), "usb-1"),
-            "25fb-2123-a_b_c_d"
+            cache_key(0x1234, 0x5678, Some(" a/b\\c:d "), "usb-1"),
+            "1234-5678-a_b_c_d"
         );
-        assert_eq!(cache_key(0x25fb, 0x2123, Some(""), "usb-1a2b"), "usb-1a2b");
-        assert_eq!(cache_key(0x25fb, 0x2123, None, "usb-1a2b"), "usb-1a2b");
+        assert_eq!(cache_key(0x1234, 0x5678, Some(""), "usb-1a2b"), "usb-1a2b");
+        assert_eq!(cache_key(0x1234, 0x5678, None, "usb-1a2b"), "usb-1a2b");
     }
 
     #[test]
@@ -483,31 +488,27 @@ mod tests {
         let mut summary = CameraSummary {
             id: "usb-1".into(),
             manufacturer: None,
-            model: "Camera (25fb:2123)".into(),
+            model: "Camera (1234:5678)".into(),
             serial: None,
-            vendor_id: 0x25fb,
-            product_id: 0x2123,
+            vendor_id: 0x1234,
+            product_id: 0x5678,
             usb_speed: None,
             slow_link: false,
             is_demo: false,
-            known_model: true,
         };
         let mut info = DeviceInfo::default();
-        info.manufacturer = "RICOH IMAGING COMPANY, LTD.".into();
-        info.model = "RICOH GR IV".into();
+        info.manufacturer = "Camera Maker Ltd.".into();
+        info.model = "Test Camera".into();
         info.serial_number = "00123456".into();
         enrich_summary(&mut summary, &info);
-        assert_eq!(summary.model, "RICOH GR IV");
+        assert_eq!(summary.model, "Test Camera");
         assert_eq!(summary.serial.as_deref(), Some("00123456"));
-        assert_eq!(
-            summary.manufacturer.as_deref(),
-            Some("RICOH IMAGING COMPANY, LTD.")
-        );
+        assert_eq!(summary.manufacturer.as_deref(), Some("Camera Maker Ltd."));
         assert_eq!(summary.id, "usb-1");
 
         // Names USB already gave are kept.
-        info.model = "GR IV".into();
+        info.model = "Test Camera Mark II".into();
         enrich_summary(&mut summary, &info);
-        assert_eq!(summary.model, "RICOH GR IV");
+        assert_eq!(summary.model, "Test Camera");
     }
 }

@@ -19,9 +19,9 @@ use media_support::{
     path_buf, request, transfer, transfer_with, Probe,
 };
 
-const A: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
-const B: &str = "Internal memory/DCIM/100RICOH/R0000002.DNG";
-const C: &str = "SD card/DCIM/101RICOH/R0000003.JPG";
+const A: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
+const B: &str = "Internal memory/DCIM/100MEDIA/IMG_0002.DNG";
+const C: &str = "SD card/DCIM/101MEDIA/IMG_0003.JPG";
 
 fn camera(root: &Path, opts: MockOptions) -> Arc<Probe> {
     dated_camera(
@@ -75,9 +75,9 @@ async fn copy_files_by_date_with_capture_times() {
     assert_eq!(o.job_id, "job-1");
     assert_eq!(o.destination_dir, dest.to_string_lossy());
     let expected = [
-        dest.join("2026-11-01").join("R0000001.JPG"),
-        dest.join("2026-11-01").join("R0000002.DNG"),
-        dest.join("2026-11-02").join("R0000003.JPG"),
+        dest.join("2026-11-01").join("IMG_0001.JPG"),
+        dest.join("2026-11-01").join("IMG_0002.DNG"),
+        dest.join("2026-11-02").join("IMG_0003.JPG"),
     ];
     assert_eq!(
         o.saved_paths,
@@ -163,22 +163,22 @@ async fn every_layout_puts_files_where_expected() {
     let cases = [
         (
             FolderLayout::Flat,
-            vec!["R0000001.JPG", "R0000002.DNG", "R0000003.JPG"],
+            vec!["IMG_0001.JPG", "IMG_0002.DNG", "IMG_0003.JPG"],
         ),
         (
             FolderLayout::ByYearThenDate,
             vec![
-                "2026/2026-11-01/R0000001.JPG",
-                "2026/2026-11-01/R0000002.DNG",
-                "2026/2026-11-02/R0000003.JPG",
+                "2026/2026-11-01/IMG_0001.JPG",
+                "2026/2026-11-01/IMG_0002.DNG",
+                "2026/2026-11-02/IMG_0003.JPG",
             ],
         ),
         (
             FolderLayout::CameraFolders,
             vec![
-                "100RICOH/R0000001.JPG",
-                "100RICOH/R0000002.DNG",
-                "101RICOH/R0000003.JPG",
+                "100MEDIA/IMG_0001.JPG",
+                "100MEDIA/IMG_0002.DNG",
+                "101MEDIA/IMG_0003.JPG",
             ],
         ),
     ];
@@ -327,7 +327,7 @@ async fn cancelling_mid_file_stops_cleanly() {
     assert_eq!(run.done().len(), 1, "no FileDone for the cancelled file");
     assert!(!cam.has(A));
     assert!(cam.has(B) && cam.has(C), "nothing else touched the camera");
-    assert_eq!(files_under(&dest), ["R0000001.JPG"]);
+    assert_eq!(files_under(&dest), ["IMG_0001.JPG"]);
     assert_no_temp_files(&dest);
     assert_eq!(cam.calls.downloads(), 2, "the third file never started");
     assert!(matches!(
@@ -412,7 +412,7 @@ async fn a_disconnect_fails_the_remaining_files_fast() {
         o.failures.iter().map(|f| f.handle).collect::<Vec<_>>(),
         [files[1].handle, files[2].handle]
     );
-    assert_eq!(files_under(&dest), ["R0000001.JPG"]);
+    assert_eq!(files_under(&dest), ["IMG_0001.JPG"]);
     assert_no_temp_files(&dest);
 }
 
@@ -447,7 +447,7 @@ async fn cached_originals_are_copied_instead_of_downloaded() {
         3,
         "only the two uncached files were downloaded"
     );
-    let copied = dest.join("R0000002.DNG");
+    let copied = dest.join("IMG_0002.DNG");
     assert_eq!(fs::read(&copied).unwrap(), on_camera(&cam, B));
     assert!(about_the_same(
         mtime_of(&copied),
@@ -461,7 +461,7 @@ async fn progress_is_throttled() {
     let files: Vec<(String, Vec<u8>, std::time::SystemTime)> = (0..40)
         .map(|i| {
             (
-                format!("Internal memory/DCIM/100RICOH/R{:07}.JPG", i + 1),
+                format!("Internal memory/DCIM/100MEDIA/IMG_{:04}.JPG", i + 1),
                 bytes(20_000, i as u8),
                 local(2026, 11, 1, 10, 0, 0),
             )

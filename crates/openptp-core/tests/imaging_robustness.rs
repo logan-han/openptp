@@ -77,7 +77,7 @@ fn small_dng(big_endian: bool) -> Vec<u8> {
     );
     let options = DngFixtureOptions {
         big_endian,
-        lens_model: Some("GR LENS".into()),
+        lens_model: Some("Fixture Lens".into()),
         extra_previews: vec![(extra, 16, 12)],
     };
     synthetic_dng_with(
@@ -95,7 +95,7 @@ fn small_dng(big_endian: bool) -> Vec<u8> {
 fn small_jpeg(big_endian: bool) -> Vec<u8> {
     let options = JpegFixtureOptions {
         big_endian,
-        lens_model: Some("GR LENS".into()),
+        lens_model: Some("Fixture Lens".into()),
         icc_profile: Some(vec![7; 300]),
         icc_chunk_len: 100,
         with_xmp: true,

@@ -40,7 +40,7 @@
     "targets": ["app", "dmg", "deb", "rpm", "appimage"],
     "category": "Photography",
     "shortDescription": "Move, cull and crop photos straight off your camera",
-    "longDescription": "OpenPTP connects to PTP/MTP cameras such as the Ricoh GR IV over USB. Browse and preview what's on the camera, move photos to your computer (copy, verify, then delete), delete the bad ones in place, and crop before saving.",
+    "longDescription": "OpenPTP connects to cameras that speak PTP or MTP over USB. Browse and preview what's on the camera, move photos to your computer (copy, verify, then delete), delete the bad ones in place, and crop before saving.",
     "copyright": "Copyright © 2026 Logan Han",
     "publisher": "Logan Han",
     "homepage": "https://github.com/logan-han/openptp",

@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::BTreeSet;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::AtomicUsize;
 
@@ -113,10 +113,10 @@ fn plan_matches_the_documented_layout() {
     let sd: Vec<&Shot> = SHOTS.iter().filter(|s| s.storage == SD_CARD).collect();
     assert_eq!(internal.len(), 19);
     assert_eq!(sd.len(), 6);
-    assert!(internal.iter().all(|s| s.folder == "DCIM/100RICOH"));
+    assert!(internal.iter().all(|s| s.folder == "DCIM/100MEDIA"));
     assert!(sd
         .iter()
-        .all(|s| s.folder == "DCIM/101RICOH" && s.files == Files::Jpeg));
+        .all(|s| s.folder == "DCIM/101MEDIA" && s.files == Files::Jpeg));
     assert_eq!(storage_names(), vec![INTERNAL_MEMORY, SD_CARD]);
 
     let pairs = internal
@@ -139,11 +139,28 @@ fn plan_matches_the_documented_layout() {
         "the protected shot is a single JPEG"
     );
 
-    let numbers: HashSet<u32> = SHOTS.iter().map(|s| s.number).collect();
-    assert_eq!(numbers.len(), SHOTS.len(), "file numbers are unique");
-    assert!(SHOTS
-        .iter()
-        .all(|s| s.stem().len() == 8 && s.stem().starts_with('R')));
+    let numbers: Vec<u32> = SHOTS.iter().map(|s| s.number).collect();
+    assert_eq!(
+        numbers,
+        (1..=SHOTS.len() as u32).collect::<Vec<_>>(),
+        "files are numbered in order, internal memory first"
+    );
+    assert_eq!(shot(1).stem(), "IMG_0001");
+    assert_eq!(shot(25).stem(), "IMG_0025");
+
+    let focal_lengths: BTreeSet<u32> = SHOTS.iter().map(|s| s.focal_35mm).collect();
+    assert_eq!(
+        focal_lengths,
+        BTreeSet::from([24, 28, 35, 50, 85]),
+        "focal-length crops meet shots wider than, as wide as and longer than they emulate"
+    );
+    for focal in focal_lengths {
+        let photos = SHOTS
+            .iter()
+            .filter(|s| s.focal_35mm == focal && s.files != Files::Movie)
+            .count();
+        assert!(photos >= 3, "{photos} photos at {focal} mm");
+    }
 
     let days: BTreeSet<u64> = SHOTS.iter().map(|s| s.days_ago).collect();
     assert_eq!(
@@ -241,7 +258,7 @@ fn generates_the_layout_with_matching_metadata() {
             assert!(movie.len() < 64 * 1024, "the movie stays tiny");
             let movie_text = text(&movie);
             assert!(
-                movie_text.contains("jpeg 320x180 seed 1010 orientation 1"),
+                movie_text.contains("jpeg 320x180 seed 10 orientation 1"),
                 "{movie_text}"
             );
             assert!(!movie_text.contains("Exif\0\0"));
@@ -295,9 +312,9 @@ async fn mock_camera_serves_the_demo_layout() {
         .filter(|f| f.protected)
         .map(|f| f.filename.as_str())
         .collect();
-    assert_eq!(protected, vec!["R0001009.JPG"]);
+    assert_eq!(protected, vec!["IMG_0009.JPG"]);
     for file in &files {
-        let number: u32 = file.stem()[1..].parse().unwrap();
+        let number: u32 = file.stem().strip_prefix("IMG_").unwrap().parse().unwrap();
         let expected = shot(number)
             .taken(today())
             .format("%Y-%m-%dT%H:%M:%S")
@@ -317,14 +334,14 @@ async fn mock_camera_serves_the_demo_layout() {
         },
     );
     assert_eq!(items.len(), SHOTS.len());
-    assert_eq!(items.first().unwrap().base_name, "R0001019", "newest first");
-    assert_eq!(items.last().unwrap().base_name, "R0001001", "oldest last");
+    assert_eq!(items.first().unwrap().base_name, "IMG_0019", "newest first");
+    assert_eq!(items.last().unwrap().base_name, "IMG_0001", "oldest last");
     assert_eq!(items.iter().filter(|i| i.has_raw && i.has_jpeg).count(), 5);
     assert_eq!(
         items.iter().filter(|i| i.kind == ItemKind::Video).count(),
         1
     );
-    let raw_only = items.iter().find(|i| i.base_name == "R0001012").unwrap();
+    let raw_only = items.iter().find(|i| i.base_name == "IMG_0012").unwrap();
     assert!(raw_only.has_raw && !raw_only.has_jpeg);
 }
 
@@ -335,6 +352,49 @@ fn existing_content_is_left_alone() {
     fs::create_dir_all(&storage).unwrap();
     fs::write(storage.join("KEEP.JPG"), b"mine").unwrap();
 
+    assert_eq!(run_counting(tmp.path()), 0);
+    assert_eq!(
+        relative_files(tmp.path()),
+        BTreeSet::from(["My card/DCIM/KEEP.JPG".to_owned()])
+    );
+}
+
+/// What the demo of earlier versions left in `dir`: each of `storages` with some of its shots
+/// (`with_files`, one of them protected as the old demo did), or only the folders once every
+/// photo was deleted in the app.
+fn write_old_layout(dir: &Path, storages: &[OldStorage], with_files: bool) {
+    for old in storages {
+        let folder = dir.join(old.storage).join("DCIM").join(old.folder);
+        fs::create_dir_all(&folder).unwrap();
+        if !with_files {
+            continue;
+        }
+        let (first, last) = old.numbers;
+        let names = [
+            format!("R{first:07}.JPG"),
+            format!("R{first:07}.DNG"),
+            format!("R{last:07}.JPG"),
+        ];
+        for name in &names {
+            fs::write(folder.join(name), b"old").unwrap();
+        }
+        let protected = folder.join(&names[2]);
+        let mut perms = fs::metadata(&protected).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&protected, perms).unwrap();
+    }
+}
+
+fn hidden_entries(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.starts_with('.'))
+        .collect()
+}
+
+/// `ensure_with` with encoders that count how many images they make.
+fn run_counting(dir: &Path) -> usize {
     let calls = AtomicUsize::new(0);
     let counting_jpeg = |w: u32, h: u32, seed: u32, exif: &FixtureExif| {
         calls.fetch_add(1, Ordering::SeqCst);
@@ -344,13 +404,117 @@ fn existing_content_is_left_alone() {
         jpeg: &counting_jpeg,
         dng: &fake_dng,
     };
-    ensure_with(tmp.path(), today(), 1, &encoders).unwrap();
+    ensure_with(dir, today(), 1, &encoders).unwrap();
+    calls.load(Ordering::SeqCst)
+}
 
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        relative_files(tmp.path()),
-        BTreeSet::from(["My card/DCIM/KEEP.JPG".to_owned()])
-    );
+#[test]
+fn the_old_layout_is_replaced() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_old_layout(tmp.path(), &OLD_LAYOUT, true);
+    let old_folder = tmp.path().join("Internal memory/DCIM/100RICOH");
+    fs::write(old_folder.join("R0001010.MOV"), b"old movie").unwrap();
+    // Files Finder leaves behind don't count as content.
+    fs::write(old_folder.join(".DS_Store"), b"finder").unwrap();
+    fs::write(tmp.path().join("SD card/.DS_Store"), b"finder").unwrap();
+    // A storage the old demo never made stays as it is.
+    fs::create_dir_all(tmp.path().join("My card/DCIM")).unwrap();
+    fs::write(tmp.path().join("My card/DCIM/KEEP.JPG"), b"mine").unwrap();
+    assert_eq!(old_layout_storages(tmp.path()), [INTERNAL_MEMORY, SD_CARD]);
+
+    ensure_with(tmp.path(), today(), 1, &fakes()).unwrap();
+
+    let mut expected = expected_files();
+    expected.insert("My card/DCIM/KEEP.JPG".to_owned());
+    assert_eq!(relative_files(tmp.path()), expected);
+    let leftovers = hidden_entries(tmp.path());
+    assert!(leftovers.is_empty(), "nothing hidden left: {leftovers:?}");
+    assert!(old_layout_storages(tmp.path()).is_empty());
+
+    // Replaced once: the next run finds current content and leaves it alone.
+    assert_eq!(run_counting(tmp.path()), 0);
+    assert_eq!(relative_files(tmp.path()), expected);
+}
+
+#[test]
+fn an_emptied_old_layout_is_replaced_too() {
+    // Every photo deleted in the app, and only one of the old storages there.
+    let tmp = tempfile::tempdir().unwrap();
+    write_old_layout(tmp.path(), &OLD_LAYOUT[..1], false);
+    ensure_with(tmp.path(), today(), 1, &fakes()).unwrap();
+    assert_eq!(relative_files(tmp.path()), expected_files());
+    assert!(hidden_entries(tmp.path()).is_empty());
+    assert!(!tmp.path().join("Internal memory/DCIM/100RICOH").exists());
+}
+
+#[test]
+fn an_old_layout_with_other_files_is_left_alone() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_old_layout(tmp.path(), &OLD_LAYOUT[..1], true);
+    assert_eq!(old_layout_storages(tmp.path()), [INTERNAL_MEMORY]);
+    // A camera's own photo copied in by hand, named the way the old demo named its shots.
+    let copied = tmp
+        .path()
+        .join("Internal memory/DCIM/100RICOH/R0001234.JPG");
+    fs::write(&copied, b"a real photo").unwrap();
+    let before = relative_files(tmp.path());
+    assert_eq!(run_counting(tmp.path()), 0, "nothing is generated");
+    assert_eq!(relative_files(tmp.path()), before);
+    fs::remove_file(&copied).unwrap();
+
+    // The same for any other folder in the storage.
+    for extra in ["Internal memory/MISC", "Internal memory/DCIM/102RICOH"] {
+        let extra = tmp.path().join(extra);
+        fs::create_dir(&extra).unwrap();
+        assert!(old_layout_storages(tmp.path()).is_empty(), "{extra:?}");
+        fs::remove_dir(&extra).unwrap();
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn links_in_an_old_layout_keep_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    write_old_layout(tmp.path(), &OLD_LAYOUT[1..], false);
+    let elsewhere = tmp.path().join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(
+        &elsewhere,
+        tmp.path().join("SD card/DCIM/101RICOH/R0002001.JPG"),
+    )
+    .unwrap();
+    assert!(old_layout_storages(tmp.path()).is_empty());
+}
+
+#[test]
+fn old_shot_names_are_matched_exactly() {
+    let [internal, card] = &OLD_LAYOUT;
+    for name in [
+        "R0001001.JPG",
+        "R0001001.DNG",
+        "R0001010.MOV",
+        "R0001019.JPG",
+    ] {
+        assert!(internal.is_shot(name), "{name}");
+        assert!(!card.is_shot(name), "{name}");
+    }
+    assert!(card.is_shot("R0002001.JPG") && card.is_shot("R0002006.JPG"));
+    for name in [
+        "R0001000.JPG",
+        "R0001020.JPG",
+        "R0002001.JPG",
+        "r0001001.jpg",
+        "R0001001.jpg",
+        "R0001001.JPG.bak",
+        "R0001001.TXT",
+        "R001001.JPG",
+        "R00010011.JPG",
+        "R000100A.JPG",
+        "IMG_0001.JPG",
+        "R0001001",
+    ] {
+        assert!(!internal.is_shot(name), "{name}");
+    }
 }
 
 #[test]
@@ -423,7 +587,7 @@ fn old_staging_folders_are_cleaned_up_and_fresh_ones_kept() {
 fn a_panicking_encoder_leaves_no_partial_camera() {
     let tmp = tempfile::tempdir().unwrap();
     let exploding = |w: u32, h: u32, seed: u32, exif: &FixtureExif| {
-        if seed == 1016 {
+        if seed == 16 {
             panic!("encoder exploded on {seed}");
         }
         fake_jpeg(w, h, seed, exif)
@@ -438,7 +602,7 @@ fn a_panicking_encoder_leaves_no_partial_camera() {
     let panic = result.expect_err("the panic reaches the caller");
     let message = panic.downcast_ref::<String>().cloned().unwrap_or_default();
     assert_eq!(
-        message, "encoder exploded on 1016",
+        message, "encoder exploded on 16",
         "the original panic message is kept"
     );
     assert_eq!(
@@ -577,6 +741,12 @@ fn real_images_are_valid_and_carry_their_metadata() {
             assert_eq!(exif.orientation.unwrap_or(1), shot.orientation);
             assert_eq!(exif.iso, Some(shot.iso));
             assert_eq!(exif.focal_length_35mm, Some(shot.focal_35mm));
+            let focal = exif.focal_length_mm.expect("FocalLength");
+            assert!(
+                (focal - shot.focal_35mm as f32 / CROP_FACTOR).abs() < 0.06,
+                "{focal} mm for {} mm equivalent",
+                shot.focal_35mm
+            );
             assert!(exif
                 .captured_at
                 .as_deref()
@@ -619,13 +789,13 @@ async fn full_size_demo_is_quick_and_realistic() {
 
     let jpeg = fs::read(
         tmp.path()
-            .join("Internal memory/DCIM/100RICOH/R0001001.JPG"),
+            .join("Internal memory/DCIM/100MEDIA/IMG_0001.JPG"),
     )
     .unwrap();
     assert_eq!(jpeg_size(&jpeg), (3000, 2000));
     let dng = fs::read(
         tmp.path()
-            .join("Internal memory/DCIM/100RICOH/R0001002.DNG"),
+            .join("Internal memory/DCIM/100MEDIA/IMG_0002.DNG"),
     )
     .unwrap();
     let preview = crate::imaging::dng_preview(&dng).unwrap();
@@ -640,7 +810,7 @@ async fn full_size_demo_is_quick_and_realistic() {
 
     let cam = MockCamera::open(tmp.path(), MockOptions::default()).unwrap();
     let handle = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0001006.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0006.JPG")
         .unwrap();
     let thumb = cam
         .camera_thumbnail(handle)
@@ -649,7 +819,7 @@ async fn full_size_demo_is_quick_and_realistic() {
         .expect("JPEG thumbnail");
     assert!(thumb.starts_with(&[0xFF, 0xD8]));
     let movie = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0001010.MOV")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0010.MOV")
         .unwrap();
     assert_eq!(cam.camera_thumbnail(movie).await.unwrap(), None);
 }

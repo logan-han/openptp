@@ -18,7 +18,7 @@ Usage: cargo run -p openptp-core --example probe -- [options]
 
 Options:
   --id <id>        Open this camera (an id from the device list, e.g. usb-1a2b3c4d).
-                   Default: the first known camera, else the first device.
+                   Default: the first device in the list.
   --list <n|all>   Print the first n files of the first media storage (default 20).
   --release        If macOS's ptpcamerad or the Linux file manager holds the camera,
                    stop it and retry.
@@ -119,9 +119,6 @@ async fn run(args: &Args) -> Result<(), CoreError> {
     let summary = pick_camera(&cameras, args.id.as_deref())?;
 
     println!("\nOpening {} ({})...", summary.model, summary.id);
-    if !summary.known_model {
-        println!("  Note: OpenPTP isn't tested with this model.");
-    }
     let opts = OpenOptions {
         release_system_hold: args.release,
         demo_dir: None,
@@ -214,18 +211,13 @@ fn print_devices(cameras: &[CameraSummary]) {
     println!("USB devices ({})", cameras.len());
     for camera in cameras {
         println!(
-            "  {}  {:04x}:{:04x}  {}  serial {}  {}  {}{}",
+            "  {}  {:04x}:{:04x}  {}  serial {}  {}{}",
             camera.id,
             camera.vendor_id,
             camera.product_id,
             camera.model,
             camera.serial.as_deref().unwrap_or("none"),
             camera.usb_speed.as_deref().unwrap_or("speed unknown"),
-            if camera.known_model {
-                "known model"
-            } else {
-                "untested model"
-            },
             if camera.slow_link {
                 "  SLOW LINK: check the cable and port"
             } else {
@@ -238,10 +230,7 @@ fn print_devices(cameras: &[CameraSummary]) {
 fn pick_camera(cameras: &[CameraSummary], id: Option<&str>) -> Result<CameraSummary, CoreError> {
     let picked = match id {
         Some(id) => cameras.iter().find(|c| c.id == id),
-        None => cameras
-            .iter()
-            .find(|c| c.known_model)
-            .or_else(|| cameras.first()),
+        None => cameras.first(),
     };
     picked.cloned().ok_or_else(|| match id {
         Some(id) => CoreError::new(

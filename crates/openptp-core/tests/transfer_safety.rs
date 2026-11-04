@@ -18,9 +18,9 @@ use media_support::{
     assert_no_temp_files, bytes, dated_camera, files_under, local, media, request, transfer, Probe,
 };
 
-const A: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
-const B: &str = "Internal memory/DCIM/100RICOH/R0000002.JPG";
-const C: &str = "Internal memory/DCIM/100RICOH/R0000003.DNG";
+const A: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
+const B: &str = "Internal memory/DCIM/100MEDIA/IMG_0002.JPG";
+const C: &str = "Internal memory/DCIM/100MEDIA/IMG_0003.DNG";
 
 fn camera(root: &std::path::Path, opts: MockOptions) -> Arc<Probe> {
     dated_camera(
@@ -73,7 +73,7 @@ async fn protected_files_are_copied_but_stay_on_the_camera() {
     );
     assert!(cam.has(B) && !cam.has(A) && !cam.has(C));
     assert_eq!(
-        fs::read(dest.join("R0000002.JPG")).unwrap(),
+        fs::read(dest.join("IMG_0002.JPG")).unwrap(),
         bytes(1_500_000, 2)
     );
     let o = &run.outcome;
@@ -85,7 +85,7 @@ async fn protected_files_are_copied_but_stay_on_the_camera() {
     let kept = &o.failures[0];
     assert_eq!(
         (kept.handle, kept.filename.as_str(), kept.kind),
-        (files[1].handle, "R0000002.JPG", ErrorKind::WriteProtected)
+        (files[1].handle, "IMG_0002.JPG", ErrorKind::WriteProtected)
     );
     assert_eq!(kept.message, done[1].3.clone().unwrap());
     assert!(kept.detail.is_some(), "the technical reason is kept");
@@ -105,7 +105,7 @@ async fn cameras_that_cant_delete_copy_instead() {
     let dest = tmp.path().join("Pictures");
     // The third file is already on the computer.
     fs::create_dir_all(&dest).unwrap();
-    fs::write(dest.join("R0000003.DNG"), bytes(2_200_000, 3)).unwrap();
+    fs::write(dest.join("IMG_0003.DNG"), bytes(2_200_000, 3)).unwrap();
     let run = transfer(
         cam.clone(),
         media(&tmp.path().join("cache")),
@@ -153,7 +153,7 @@ async fn cameras_that_cant_delete_copy_instead() {
     assert!(cam.has(A) && cam.has(B) && cam.has(C));
     assert_eq!(
         files_under(&dest),
-        ["R0000001.JPG", "R0000002.JPG", "R0000003.DNG"]
+        ["IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.DNG"]
     );
     assert!(run.outcome.removed_handles.is_empty());
 }
@@ -248,10 +248,10 @@ async fn a_camera_error_mid_file_fails_only_that_file() {
         Some("The camera reported an error.")
     );
     assert!(cam.has(B), "a failed copy never deletes");
-    assert_eq!(files_under(&dest), ["R0000001.JPG", "R0000003.DNG"]);
+    assert_eq!(files_under(&dest), ["IMG_0001.JPG", "IMG_0003.DNG"]);
     assert_no_temp_files(&dest);
     let failure = &run.outcome.failures[0];
-    assert_eq!(failure.filename, "R0000002.JPG");
+    assert_eq!(failure.filename, "IMG_0002.JPG");
     assert_eq!(failure.kind, ErrorKind::Protocol);
     assert_eq!(
         failure.detail.as_deref(),
@@ -288,7 +288,7 @@ async fn a_file_that_changed_on_the_camera_is_not_saved_or_deleted() {
         [FileStatus::Moved, FileStatus::Failed, FileStatus::Moved]
     );
     assert!(cam.has(B));
-    assert!(!dest.join("R0000002.JPG").exists());
+    assert!(!dest.join("IMG_0002.JPG").exists());
     assert_no_temp_files(&dest);
 }
 
@@ -316,7 +316,7 @@ async fn delete_files_reports_each_failure_and_forgets_the_cache() {
     assert_eq!(outcome.deleted, [files[0].handle, files[2].handle]);
     assert_eq!(outcome.failed.len(), 1);
     assert_eq!(outcome.failed[0].handle, files[1].handle);
-    assert_eq!(outcome.failed[0].filename, "R0000002.JPG");
+    assert_eq!(outcome.failed[0].filename, "IMG_0002.JPG");
     assert_eq!(
         outcome.failed[0].message,
         "This file is protected on the camera."
@@ -424,12 +424,12 @@ async fn transfers_work_on_volumes_without_hard_links() {
     assert_eq!(
         photos(dest.path()),
         [
-            "2026-11-01/R0000001-1.JPG",
-            "2026-11-01/R0000001.JPG",
-            "2026-11-01/R0000002-1.JPG",
-            "2026-11-01/R0000002.JPG",
-            "2026-11-01/R0000003-1.DNG",
-            "2026-11-01/R0000003.DNG",
+            "2026-11-01/IMG_0001-1.JPG",
+            "2026-11-01/IMG_0001.JPG",
+            "2026-11-01/IMG_0002-1.JPG",
+            "2026-11-01/IMG_0002.JPG",
+            "2026-11-01/IMG_0003-1.DNG",
+            "2026-11-01/IMG_0003.DNG",
         ]
     );
     for (relative, path) in [A, B, C].iter().zip(&overwritten.outcome.saved_paths) {

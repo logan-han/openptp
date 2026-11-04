@@ -56,7 +56,7 @@ mod tests {
             storage_id,
             scanned,
             folders_scanned: 1,
-            current_folder: Some("DCIM/100RICOH".into()),
+            current_folder: Some("DCIM/100MEDIA".into()),
         }
     }
 

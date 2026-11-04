@@ -18,21 +18,23 @@ use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::imaging::fixtures::{synthetic_dng, synthetic_jpeg, FixtureExif};
 
 /// Fill `dir` with a demo camera layout if it has no storages yet:
-/// - `Internal memory/DCIM/100RICOH/`: 19 shots over three days, five RAW+JPEG pairs and
-///   one RAW-only shot (DNGs carry a ~1600 px JPEG preview of the same picture), one
-///   portrait (EXIF orientation 6), one protected (read-only) JPEG, crop-mode and 1:1 shots,
-///   and one small `.MOV` (a single-frame QuickTime movie).
-/// - `SD card/DCIM/101RICOH/`: 6 JPEGs, one of them 16:9.
+/// - `Internal memory/DCIM/100MEDIA/`: 19 shots over three days (`IMG_0001` to `IMG_0019`),
+///   five RAW+JPEG pairs and one RAW-only shot (DNGs carry a ~1600 px JPEG preview of the
+///   same picture), one portrait (EXIF orientation 6), one protected (read-only) JPEG,
+///   smaller and 1:1 pictures, and one small `.MOV` (a single-frame QuickTime movie).
+/// - `SD card/DCIM/101MEDIA/`: 6 JPEGs (`IMG_0020` to `IMG_0025`), one of them 16:9.
 ///
-/// Files are named like a GR IV's (`R0001001.JPG`), carry EXIF (Make
-/// "RICOH IMAGING COMPANY, LTD.", Model "RICOH GR IV", exposure values, DateTimeOriginal)
-/// and have matching file modification times. The shots are spread over the three days
-/// before today at varied times of day. Images are ~3000x2000 so crops and previews are
-/// realistic, generated in parallel (well under 5 s total in release builds).
+/// Files are numbered like most cameras number them (`IMG_0001.JPG`), carry EXIF (Make
+/// "OpenPTP", Model "Demo Camera", exposure values, focal lengths from 24 to 85 mm
+/// equivalent, DateTimeOriginal) and have matching file modification times. The shots are
+/// spread over the three days before today at varied times of day. Images are ~3000x2000 so
+/// crops and previews are realistic, generated in parallel (well under 5 s total in release
+/// builds).
 ///
-/// Returns `Ok(())` without touching anything when demo content already exists. The content
-/// is built in a hidden folder and moved into place when complete, so an interrupted run
-/// never leaves a half-filled camera behind.
+/// Returns `Ok(())` without touching anything when demo content already exists, unless it is
+/// the layout earlier versions made (see `OLD_LAYOUT`), which is replaced. The content is
+/// built in a hidden folder and moved into place when complete, so an interrupted run never
+/// leaves a half-filled camera behind.
 pub fn ensure_demo_assets(dir: &Path) -> CoreResult<()> {
     let encoders = Encoders {
         jpeg: &synthetic_jpeg,
@@ -41,10 +43,11 @@ pub fn ensure_demo_assets(dir: &Path) -> CoreResult<()> {
     ensure_with(dir, Local::now().date_naive(), 1, &encoders)
 }
 
-const MAKE: &str = "RICOH IMAGING COMPANY, LTD.";
-const MODEL: &str = "RICOH GR IV";
-/// The GR IV lens (28 mm equivalent). Crop modes keep it and report a longer equivalent.
-const FOCAL_LENGTH_MM: f32 = 18.3;
+const MAKE: &str = "OpenPTP";
+const MODEL: &str = "Demo Camera";
+/// The demo camera has an APS-C sized sensor: the real focal length of its zoom lens is the
+/// 35 mm equivalent divided by this.
+const CROP_FACTOR: f32 = 1.5;
 /// Long edge of the JPEG preview inside each DNG.
 const DNG_PREVIEW_LONG_EDGE: u32 = 1600;
 /// The movie is one 16:9 frame held for a few seconds.
@@ -53,6 +56,83 @@ const MOVIE_SECONDS: u32 = 3;
 
 const INTERNAL_MEMORY: &str = "Internal memory";
 const SD_CARD: &str = "SD card";
+
+/// The storages the demo of earlier versions made, which named its shots `R0001001.JPG` and
+/// so on. A storage still in that layout is replaced by the current one.
+const OLD_LAYOUT: [OldStorage; 2] = [
+    OldStorage {
+        storage: INTERNAL_MEMORY,
+        folder: "100RICOH",
+        numbers: (1001, 1019),
+    },
+    OldStorage {
+        storage: SD_CARD,
+        folder: "101RICOH",
+        numbers: (2001, 2006),
+    },
+];
+
+/// One storage as the demo of earlier versions made it.
+struct OldStorage {
+    storage: &'static str,
+    /// The folder in DCIM that held its shots.
+    folder: &'static str,
+    /// The first and last file number of its shots: 1001 is `R0001001`.
+    numbers: (u32, u32),
+}
+
+impl OldStorage {
+    /// Whether the storage in `dir` holds only what the old demo left there: DCIM, its folder
+    /// and some of its shots (any of them may have been deleted in the app), plus hidden files
+    /// such as `.DS_Store`. Anything else, such as photos copied in by hand, keeps the storage
+    /// as it is.
+    fn is_in(&self, dir: &Path) -> bool {
+        let root = dir.join(self.storage);
+        let dcim = root.join("DCIM");
+        let folder = dcim.join(self.folder);
+        folder.is_dir()
+            && holds_only(&root, |name, is_dir| is_dir && name == "DCIM")
+            && holds_only(&dcim, |name, is_dir| is_dir && name == self.folder)
+            && holds_only(&folder, |name, is_dir| !is_dir && self.is_shot(name))
+    }
+
+    /// A name the old demo gave one of this storage's files, such as `R0001001.JPG`.
+    fn is_shot(&self, name: &str) -> bool {
+        let Some((stem, extension)) = name.split_once('.') else {
+            return false;
+        };
+        let number = stem
+            .strip_prefix('R')
+            .filter(|digits| digits.len() == 7 && digits.bytes().all(|b| b.is_ascii_digit()))
+            .and_then(|digits| digits.parse::<u32>().ok());
+        matches!(extension, "JPG" | "DNG" | "MOV")
+            && number.is_some_and(|n| (self.numbers.0..=self.numbers.1).contains(&n))
+    }
+}
+
+/// Whether every entry in `dir` is a hidden file or an entry `allowed(name, is_dir)` accepts.
+/// False when `dir` can't be read or holds anything else, links included.
+fn holds_only(dir: &Path, allowed: impl Fn(&str, bool) -> bool) -> bool {
+    let Ok(mut entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.all(|entry| {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            return false;
+        };
+        if kind.is_file() && name.starts_with('.') {
+            return true;
+        }
+        (kind.is_file() || kind.is_dir()) && allowed(name, kind.is_dir())
+    })
+}
 
 /// Demo content is generated in a hidden folder inside `dir` (invisible to `MockCamera`) and
 /// renamed into place when complete. Folders left by an interrupted run are removed once
@@ -92,7 +172,7 @@ impl Files {
 struct Shot {
     storage: &'static str,
     folder: &'static str,
-    /// File number: 1001 is `R0001001`. Also the image seed.
+    /// File number: 1 is `IMG_0001`. Also the image seed.
     number: u32,
     /// Taken this many days before today, at `time` (hours, minutes, seconds).
     days_ago: u64,
@@ -113,7 +193,7 @@ struct Shot {
 const fn internal(number: u32, days_ago: u64, time: (u32, u32, u32), files: Files) -> Shot {
     Shot {
         storage: INTERNAL_MEMORY,
-        folder: "DCIM/100RICOH",
+        folder: "DCIM/100MEDIA",
         number,
         days_ago,
         time,
@@ -131,39 +211,45 @@ const fn internal(number: u32, days_ago: u64, time: (u32, u32, u32), files: File
 const fn sd_card(number: u32, days_ago: u64, time: (u32, u32, u32)) -> Shot {
     Shot {
         storage: SD_CARD,
-        folder: "DCIM/101RICOH",
+        folder: "DCIM/101MEDIA",
         ..internal(number, days_ago, time, Files::Jpeg)
     }
 }
 
+/// The zoom is used across its range (24 to 85 mm equivalent), so focal-length crops meet
+/// shots that are wider, the same and longer than what they emulate.
 const SHOTS: &[Shot] = &[
     Shot {
         shutter: 1.0 / 500.0,
-        ..internal(1001, 3, (7, 42, 10), Files::Jpeg)
+        ..internal(1, 3, (7, 42, 10), Files::Jpeg)
     },
     Shot {
         f_number: 8.0,
         iso: 100,
-        ..internal(1002, 3, (7, 44, 31), Files::JpegAndDng)
+        focal_35mm: 24,
+        ..internal(2, 3, (7, 44, 31), Files::JpegAndDng)
     },
+    // A smaller picture size, as the camera's medium and small JPEG settings make.
     Shot {
         size: (2400, 1600),
         f_number: 4.0,
         shutter: 1.0 / 1000.0,
         focal_35mm: 35,
-        ..internal(1003, 3, (8, 15, 2), Files::Jpeg)
+        ..internal(3, 3, (8, 15, 2), Files::Jpeg)
     },
     Shot {
         f_number: 11.0,
         shutter: 1.0 / 320.0,
         iso: 100,
-        ..internal(1004, 3, (11, 3, 47), Files::Jpeg)
+        focal_35mm: 24,
+        ..internal(4, 3, (11, 3, 47), Files::Jpeg)
     },
     Shot {
         f_number: 2.8,
         shutter: 1.0 / 2000.0,
         iso: 100,
-        ..internal(1005, 3, (16, 48, 20), Files::JpegAndDng)
+        focal_35mm: 50,
+        ..internal(5, 3, (16, 48, 20), Files::JpegAndDng)
     },
     // Camera held upright: pixels stored landscape, displayed portrait.
     Shot {
@@ -171,118 +257,133 @@ const SHOTS: &[Shot] = &[
         f_number: 2.8,
         shutter: 1.0 / 125.0,
         iso: 400,
-        ..internal(1006, 3, (17, 20, 5), Files::JpegAndDng)
+        focal_35mm: 85,
+        ..internal(6, 3, (17, 20, 5), Files::JpegAndDng)
     },
     Shot {
         shutter: 1.0 / 400.0,
-        ..internal(1007, 2, (9, 5, 33), Files::Jpeg)
+        focal_35mm: 24,
+        ..internal(7, 2, (9, 5, 33), Files::Jpeg)
     },
     Shot {
         f_number: 8.0,
         shutter: 1.0 / 800.0,
         iso: 100,
-        ..internal(1008, 2, (12, 10, 12), Files::Jpeg)
+        focal_35mm: 35,
+        ..internal(8, 2, (12, 10, 12), Files::Jpeg)
     },
     // Protected in the camera: it can be copied but not deleted or moved.
     Shot {
         f_number: 8.0,
         shutter: 1.0 / 800.0,
         iso: 100,
+        focal_35mm: 35,
         protected: true,
-        ..internal(1009, 2, (12, 10, 14), Files::Jpeg)
+        ..internal(9, 2, (12, 10, 14), Files::Jpeg)
     },
     Shot {
         shutter: 1.0 / 60.0,
-        ..internal(1010, 2, (13, 30, 0), Files::Movie)
+        ..internal(10, 2, (13, 30, 0), Files::Movie)
     },
     Shot {
         f_number: 4.0,
-        ..internal(1011, 2, (18, 31, 45), Files::JpegAndDng)
+        focal_35mm: 50,
+        ..internal(11, 2, (18, 31, 45), Files::JpegAndDng)
     },
     Shot {
         f_number: 2.8,
         shutter: 1.0 / 60.0,
         iso: 800,
-        ..internal(1012, 2, (19, 5, 9), Files::Dng)
+        ..internal(12, 2, (19, 5, 9), Files::Dng)
     },
     Shot {
         shutter: 1.0 / 160.0,
         iso: 400,
-        ..internal(1013, 1, (6, 58, 40), Files::Jpeg)
+        focal_35mm: 24,
+        ..internal(13, 1, (6, 58, 40), Files::Jpeg)
     },
     Shot {
         size: (1680, 1120),
         f_number: 4.0,
         shutter: 1.0 / 640.0,
         focal_35mm: 50,
-        ..internal(1014, 1, (9, 20, 18), Files::Jpeg)
+        ..internal(14, 1, (9, 20, 18), Files::Jpeg)
     },
     Shot {
         f_number: 11.0,
         shutter: 1.0 / 500.0,
         iso: 100,
-        ..internal(1015, 1, (13, 47, 51), Files::Jpeg)
+        focal_35mm: 85,
+        ..internal(15, 1, (13, 47, 51), Files::Jpeg)
     },
     Shot {
         shutter: 1.0 / 1000.0,
-        ..internal(1016, 1, (15, 2, 26), Files::JpegAndDng)
+        focal_35mm: 35,
+        ..internal(16, 1, (15, 2, 26), Files::JpegAndDng)
     },
     Shot {
         f_number: 2.8,
         shutter: 1.0 / 30.0,
         iso: 3200,
-        ..internal(1017, 1, (21, 16, 3), Files::Jpeg)
+        ..internal(17, 1, (21, 16, 3), Files::Jpeg)
     },
     Shot {
         f_number: 2.8,
         shutter: 1.0 / 15.0,
         iso: 6400,
-        ..internal(1018, 1, (21, 18, 44), Files::Jpeg)
+        ..internal(18, 1, (21, 18, 44), Files::Jpeg)
     },
     Shot {
         size: (2000, 2000),
         f_number: 2.8,
         shutter: 1.0 / 20.0,
         iso: 5000,
-        ..internal(1019, 1, (21, 40, 27), Files::Jpeg)
+        focal_35mm: 50,
+        ..internal(19, 1, (21, 40, 27), Files::Jpeg)
     },
     Shot {
         f_number: 8.0,
         shutter: 1.0 / 400.0,
         iso: 100,
-        ..sd_card(2001, 3, (10, 12, 0))
+        focal_35mm: 24,
+        ..sd_card(20, 3, (10, 12, 0))
     },
     Shot {
         size: (3000, 1688),
         f_number: 8.0,
         shutter: 1.0 / 400.0,
         iso: 100,
-        ..sd_card(2002, 3, (10, 14, 30))
+        focal_35mm: 24,
+        ..sd_card(21, 3, (10, 14, 30))
     },
-    sd_card(2003, 2, (15, 40, 12)),
+    Shot {
+        focal_35mm: 50,
+        ..sd_card(22, 2, (15, 40, 12))
+    },
     Shot {
         size: (2400, 1600),
         f_number: 4.0,
         shutter: 1.0 / 500.0,
-        focal_35mm: 35,
-        ..sd_card(2004, 2, (15, 41, 2))
+        focal_35mm: 85,
+        ..sd_card(23, 2, (15, 41, 2))
     },
     Shot {
         f_number: 4.0,
         shutter: 1.0 / 1250.0,
         iso: 100,
-        ..sd_card(2005, 1, (11, 11, 11))
+        focal_35mm: 35,
+        ..sd_card(24, 1, (11, 11, 11))
     },
     Shot {
         f_number: 2.8,
         shutter: 1.0 / 200.0,
-        ..sd_card(2006, 1, (17, 55, 40))
+        ..sd_card(25, 1, (17, 55, 40))
     },
 ];
 
 impl Shot {
     fn stem(&self) -> String {
-        format!("R{:07}", self.number)
+        format!("IMG_{:04}", self.number)
     }
 
     fn taken(&self, today: NaiveDate) -> NaiveDateTime {
@@ -302,10 +403,15 @@ impl Shot {
             f_number: self.f_number,
             exposure_time: self.shutter,
             iso: self.iso,
-            focal_length_mm: FOCAL_LENGTH_MM,
+            focal_length_mm: self.focal_length_mm(),
             focal_length_35mm: self.focal_35mm,
             with_thumbnail: true,
         }
+    }
+
+    /// The real focal length behind `focal_35mm`, to a tenth of a millimetre as EXIF stores it.
+    fn focal_length_mm(&self) -> f32 {
+        (self.focal_35mm as f32 / CROP_FACTOR * 10.0).round() / 10.0
     }
 }
 
@@ -329,17 +435,47 @@ fn ensure_with(
     encoders: &Encoders<'_>,
 ) -> CoreResult<()> {
     fs::create_dir_all(dir).map_err(|err| failed(dir, err))?;
-    if has_storages(dir)? {
+    if old_layout_storages(dir).is_empty() && has_storages(dir)? {
         return Ok(());
     }
     remove_stale_staging(dir);
     let staging = Staging::create(dir)?;
     generate(&staging.0, today, divisor.max(1), encoders)?;
+    // Old storages make way only once their replacements are ready.
+    let _retired = retire_old_layout(dir)?;
     publish(&staging.0, dir)
 }
 
 fn is_hidden(name: &std::ffi::OsStr) -> bool {
     name.as_encoded_bytes().first() == Some(&b'.')
+}
+
+/// The storages in `dir` that still have the layout of earlier versions (`OLD_LAYOUT`).
+fn old_layout_storages(dir: &Path) -> Vec<&'static str> {
+    OLD_LAYOUT
+        .iter()
+        .filter(|old| old.is_in(dir))
+        .map(|old| old.storage)
+        .collect()
+}
+
+/// Move the storages that still have the old layout out of `dir`, into a hidden folder that
+/// is removed with them when the returned value is dropped. Checked again here rather than
+/// remembered, so a storage another process has just replaced stays.
+fn retire_old_layout(dir: &Path) -> CoreResult<Option<Staging>> {
+    let outdated = old_layout_storages(dir);
+    if outdated.is_empty() {
+        return Ok(None);
+    }
+    let retired = Staging::create(dir)?;
+    for storage in outdated {
+        let from = dir.join(storage);
+        match fs::rename(&from, retired.0.join(storage)) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            result => result.map_err(|err| failed(&from, err))?,
+        }
+    }
+    Ok(Some(retired))
 }
 
 /// Whether `dir` already has a storage folder (any visible sub-directory).

@@ -34,8 +34,8 @@ pub struct FixtureExif {
 impl Default for FixtureExif {
     fn default() -> Self {
         Self {
-            make: "RICOH IMAGING COMPANY, LTD.".into(),
-            model: "RICOH GR IV".into(),
+            make: "OpenPTP".into(),
+            model: "Fixture Camera".into(),
             date_time_original: "2026:11:01 09:30:00".into(),
             orientation: 1,
             f_number: 2.8,

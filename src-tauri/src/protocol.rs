@@ -241,11 +241,11 @@ mod tests {
     fn both_url_forms() {
         let expected = request(1730688000123, MediaKind::Thumb, 42);
         assert_eq!(
-            parse("openptp://localhost/1730688000123/thumb/42?v=123456-R0001234.JPG"),
+            parse("openptp://localhost/1730688000123/thumb/42?v=123456-IMG_1234.JPG"),
             expected
         );
         assert_eq!(
-            parse("http://openptp.localhost/1730688000123/thumb/42?v=123456-R0001234.JPG"),
+            parse("http://openptp.localhost/1730688000123/thumb/42?v=123456-IMG_1234.JPG"),
             expected
         );
         assert_eq!(

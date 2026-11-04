@@ -265,7 +265,7 @@ mod tests {
         exif.short(tag::PHOTOGRAPHIC_SENSITIVITY, 65535)
             .long(tag::RECOMMENDED_EXPOSURE_INDEX, 102_400);
         let mut ifd0 = IfdBuilder::new();
-        ifd0.ascii(tag::MAKE, "RICOH")
+        ifd0.ascii(tag::MAKE, "Maker")
             .set(tag::EXIF_IFD, Value::Ifds(vec![exif]));
         let s = exif_summary(&build(ByteOrder::Big, &ifd0)).unwrap();
         assert_eq!(s.iso, Some(102_400));
@@ -282,7 +282,7 @@ mod tests {
         ifd0.long(tag::NEW_SUBFILE_TYPE, 1)
             .long(tag::IMAGE_WIDTH, 256)
             .long(tag::IMAGE_LENGTH, 171)
-            .ascii(tag::MODEL, "GR IV")
+            .ascii(tag::MODEL, "Test Camera")
             .set(tag::SUB_IFDS, Value::Ifds(vec![raw.clone()]));
         let s = exif_summary(&build(ByteOrder::Little, &ifd0)).unwrap();
         assert_eq!((s.width, s.height), (Some(6240), Some(4160)));
@@ -299,10 +299,10 @@ mod tests {
     #[test]
     fn tags_are_also_found_in_ifd0() {
         let mut ifd0 = IfdBuilder::new();
-        ifd0.ascii(tag::LENS_MODEL, "GR LENS")
+        ifd0.ascii(tag::LENS_MODEL, "Test Lens")
             .ascii(tag::DATE_TIME, "2026:01:02 03:04:05");
         let s = exif_summary(&build(ByteOrder::Little, &ifd0)).unwrap();
-        assert_eq!(s.lens.as_deref(), Some("GR LENS"));
+        assert_eq!(s.lens.as_deref(), Some("Test Lens"));
         assert_eq!(s.captured_at.as_deref(), Some("2026-01-02T03:04:05"));
         let empty = build(ByteOrder::Little, &IfdBuilder::new());
         assert_eq!(exif_summary(&empty), None);

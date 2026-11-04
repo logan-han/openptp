@@ -22,8 +22,8 @@ use openptp_core::model::{
 use openptp_core::transfer::{run_transfer, EmitFn};
 use openptp_core::{CancelToken, CoreError, CoreResult};
 
-pub const INTERNAL: &str = "Internal memory/DCIM/100RICOH";
-pub const SD: &str = "SD card/DCIM/101RICOH";
+pub const INTERNAL: &str = "Internal memory/DCIM/100MEDIA";
+pub const SD: &str = "SD card/DCIM/101MEDIA";
 
 /// Calls that went through a `Probe`.
 #[derive(Default, Debug)]

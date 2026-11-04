@@ -28,10 +28,10 @@ const SD: u32 = 0x0002_0001;
 /// Two storages: a RAW+JPEG pair and a JPEG in internal memory, a JPEG on the card.
 fn mock(dir: &Path) -> Arc<MockCamera> {
     let files: Vec<(&str, &[u8])> = vec![
-        ("Internal memory/DCIM/100RICOH/R0000001.JPG", b"jpeg one"),
-        ("Internal memory/DCIM/100RICOH/R0000001.DNG", b"raw one"),
-        ("Internal memory/DCIM/100RICOH/R0000002.JPG", b"jpeg two"),
-        ("SD card/DCIM/101RICOH/R0000003.JPG", b"jpeg three"),
+        ("Internal memory/DCIM/100MEDIA/IMG_0001.JPG", b"jpeg one"),
+        ("Internal memory/DCIM/100MEDIA/IMG_0001.DNG", b"raw one"),
+        ("Internal memory/DCIM/100MEDIA/IMG_0002.JPG", b"jpeg two"),
+        ("SD card/DCIM/101MEDIA/IMG_0003.JPG", b"jpeg three"),
     ];
     Arc::new(MockCamera::create(dir, files, MockOptions::default()).unwrap())
 }
@@ -62,9 +62,9 @@ impl Camera for OnUsb {
     fn summary(&self) -> CameraSummary {
         CameraSummary {
             id: self.id.clone(),
-            model: "RICOH GR IV".into(),
-            vendor_id: 0x25fb,
-            product_id: 0x2123,
+            model: "Test Camera".into(),
+            vendor_id: 0x1234,
+            product_id: 0x5678,
             is_demo: false,
             ..self.inner.summary()
         }
@@ -118,15 +118,14 @@ impl Camera for OnUsb {
 fn usb_camera(id: &str) -> CameraSummary {
     CameraSummary {
         id: id.to_string(),
-        manufacturer: Some("RICOH IMAGING".into()),
-        model: "RICOH GR IV".into(),
+        manufacturer: Some("Camera Maker".into()),
+        model: "Test Camera".into(),
         serial: None,
-        vendor_id: 0x25fb,
-        product_id: 0x2123,
+        vendor_id: 0x1234,
+        product_id: 0x5678,
         usb_speed: Some("USB 2.0 (480 Mbit/s)".into()),
         slow_link: false,
         is_demo: false,
-        known_model: true,
     }
 }
 
@@ -253,9 +252,9 @@ async fn the_catalogue_becomes_the_file_index() {
     let link = CameraLink::new(events);
     let camera = mock(dir.path());
     let details = connect(&link, camera.clone()).await;
-    let jpeg = handle(&camera, "Internal memory/DCIM/100RICOH/R0000001.JPG");
-    let dng = handle(&camera, "Internal memory/DCIM/100RICOH/R0000001.DNG");
-    let card = handle(&camera, "SD card/DCIM/101RICOH/R0000003.JPG");
+    let jpeg = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.JPG");
+    let dng = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.DNG");
+    let card = handle(&camera, "SD card/DCIM/101MEDIA/IMG_0003.JPG");
 
     // Nothing is known about the files before a catalogue.
     let err = link.file(jpeg).await.unwrap_err();
@@ -278,7 +277,7 @@ async fn the_catalogue_becomes_the_file_index() {
     let pair = catalog
         .items
         .iter()
-        .find(|item| item.base_name == "R0000001")
+        .find(|item| item.base_name == "IMG_0001")
         .unwrap();
     assert_eq!(pair.primary, jpeg);
     assert!(pair.has_raw && pair.has_jpeg);
@@ -294,11 +293,11 @@ async fn the_catalogue_becomes_the_file_index() {
     let names: Vec<&str> = files.iter().map(|f| f.filename.as_str()).collect();
     assert_eq!(
         names,
-        ["R0000003.JPG", "R0000001.JPG"],
+        ["IMG_0003.JPG", "IMG_0001.JPG"],
         "in the order asked"
     );
     let (_, file) = link.file(dng).await.unwrap();
-    assert_eq!(file.filename, "R0000001.DNG");
+    assert_eq!(file.filename, "IMG_0001.DNG");
 
     let err = link.lookup(&[jpeg, 9999, 8888]).await.unwrap_err();
     assert_eq!(err.message, UNKNOWN_FILES);
@@ -352,7 +351,7 @@ async fn media_targets_are_checked_against_the_session() {
     let (events, _) = recorder();
     let link = CameraLink::new(events);
     let camera = mock(dir.path());
-    let jpeg = handle(&camera, "Internal memory/DCIM/100RICOH/R0000002.JPG");
+    let jpeg = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0002.JPG");
 
     assert_eq!(
         link.media_target(1, jpeg).await.err(),
@@ -361,7 +360,7 @@ async fn media_targets_are_checked_against_the_session() {
     let details = connect(&link, camera.clone()).await;
     load_all(&link).await;
     let (target, file) = link.media_target(details.session, jpeg).await.unwrap();
-    assert_eq!(file.filename, "R0000002.JPG");
+    assert_eq!(file.filename, "IMG_0002.JPG");
     assert_eq!(target.cache_key(), camera.cache_key());
     assert_eq!(
         link.media_target(details.session - 1, jpeg).await.err(),
@@ -381,8 +380,8 @@ async fn forgetting_files_only_touches_their_session() {
     let camera = mock(dir.path());
     let details = connect(&link, camera.clone()).await;
     load_all(&link).await;
-    let one = handle(&camera, "Internal memory/DCIM/100RICOH/R0000001.JPG");
-    let two = handle(&camera, "Internal memory/DCIM/100RICOH/R0000002.JPG");
+    let one = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.JPG");
+    let two = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0002.JPG");
 
     link.forget_files(details.session + 1, &[one]).await;
     assert!(

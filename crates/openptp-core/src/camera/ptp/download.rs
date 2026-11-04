@@ -333,7 +333,7 @@ mod tests {
         let source = FakeObject::new(100);
         let mut sink = |_: &[u8]| -> CoreResult<()> {
             Err(CoreError::io(
-                "Couldn't write R0001234.JPG",
+                "Couldn't write IMG_1234.JPG",
                 std::io::Error::other("disk full"),
             ))
         };

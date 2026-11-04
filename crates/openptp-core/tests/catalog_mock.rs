@@ -10,15 +10,15 @@ use openptp_core::model::{CameraFile, CatalogOptions, ItemKind};
 
 /// (path, capture time as hours past 2026-11-01 00:00 local)
 const LAYOUT: &[(&str, u32)] = &[
-    ("Internal memory/DCIM/100RICOH/R0000001.JPG", 9),
-    ("Internal memory/DCIM/100RICOH/R0000001.DNG", 9),
-    ("Internal memory/DCIM/100RICOH/R0000002.JPG", 10),
-    ("Internal memory/DCIM/100RICOH/r0000003.dng", 11),
-    ("Internal memory/DCIM/100RICOH/R0000003.JPG", 11),
-    ("Internal memory/DCIM/100RICOH/R0000004.MOV", 12),
-    ("Internal memory/DCIM/100RICOH/R0000004.JPG", 12),
-    ("Internal memory/DCIM/101RICOH/R0000001.DNG", 13),
-    ("SD card/DCIM/100RICOH/R0000001.JPG", 14),
+    ("Internal memory/DCIM/100MEDIA/IMG_0001.JPG", 9),
+    ("Internal memory/DCIM/100MEDIA/IMG_0001.DNG", 9),
+    ("Internal memory/DCIM/100MEDIA/IMG_0002.JPG", 10),
+    ("Internal memory/DCIM/100MEDIA/img_0003.dng", 11),
+    ("Internal memory/DCIM/100MEDIA/IMG_0003.JPG", 11),
+    ("Internal memory/DCIM/100MEDIA/IMG_0004.MOV", 12),
+    ("Internal memory/DCIM/100MEDIA/IMG_0004.JPG", 12),
+    ("Internal memory/DCIM/101MEDIA/IMG_0001.DNG", 13),
+    ("SD card/DCIM/100MEDIA/IMG_0001.JPG", 14),
 ];
 
 fn camera(root: &Path) -> MockCamera {
@@ -84,18 +84,18 @@ async fn pairs_raw_and_jpeg_from_a_camera_listing() {
     assert_eq!(
         shape(&cam, &items),
         vec![
-            vec!["SD card/DCIM/100RICOH/R0000001.JPG"],
-            vec!["Internal memory/DCIM/101RICOH/R0000001.DNG"],
-            vec!["Internal memory/DCIM/100RICOH/R0000004.MOV"],
-            vec!["Internal memory/DCIM/100RICOH/R0000004.JPG"],
+            vec!["SD card/DCIM/100MEDIA/IMG_0001.JPG"],
+            vec!["Internal memory/DCIM/101MEDIA/IMG_0001.DNG"],
+            vec!["Internal memory/DCIM/100MEDIA/IMG_0004.MOV"],
+            vec!["Internal memory/DCIM/100MEDIA/IMG_0004.JPG"],
             vec![
-                "Internal memory/DCIM/100RICOH/R0000003.JPG",
-                "Internal memory/DCIM/100RICOH/r0000003.dng"
+                "Internal memory/DCIM/100MEDIA/IMG_0003.JPG",
+                "Internal memory/DCIM/100MEDIA/img_0003.dng"
             ],
-            vec!["Internal memory/DCIM/100RICOH/R0000002.JPG"],
+            vec!["Internal memory/DCIM/100MEDIA/IMG_0002.JPG"],
             vec![
-                "Internal memory/DCIM/100RICOH/R0000001.JPG",
-                "Internal memory/DCIM/100RICOH/R0000001.DNG"
+                "Internal memory/DCIM/100MEDIA/IMG_0001.JPG",
+                "Internal memory/DCIM/100MEDIA/IMG_0001.DNG"
             ],
         ]
     );
@@ -111,7 +111,7 @@ async fn pairs_raw_and_jpeg_from_a_camera_listing() {
     assert!(pair.has_raw && pair.has_jpeg);
     assert_eq!(
         pair.files[0].parent,
-        cam.handle_of("Internal memory/DCIM/100RICOH").unwrap()
+        cam.handle_of("Internal memory/DCIM/100MEDIA").unwrap()
     );
 }
 
@@ -137,7 +137,7 @@ async fn deleting_a_file_splits_its_pair() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = camera(tmp.path());
     let jpeg = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     cam.delete(jpeg).await.unwrap();
 
@@ -148,13 +148,13 @@ async fn deleting_a_file_splits_its_pair() {
         },
     );
     let dng_handle = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.DNG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.DNG")
         .unwrap();
     let internal = cam.file(dng_handle).unwrap().storage_id;
     let same_shot: Vec<_> = items
         .iter()
         .filter(|i| {
-            i.storage_id == internal && i.folder == "DCIM/100RICOH" && i.base_name == "R0000001"
+            i.storage_id == internal && i.folder == "DCIM/100MEDIA" && i.base_name == "IMG_0001"
         })
         .collect();
     assert_eq!(same_shot.len(), 1);

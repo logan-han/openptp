@@ -25,14 +25,14 @@ use openptp_core::{CancelToken, ErrorKind};
 use imaging_support::{decode_rgb, expected_markers, markers};
 use media_support::{assert_no_temp_files, bytes, camera, files_under, media, Probe};
 
-const LANDSCAPE: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
-const PORTRAIT: &str = "Internal memory/DCIM/100RICOH/R0000002.JPG";
-const RAW: &str = "Internal memory/DCIM/100RICOH/R0000003.DNG";
-const MOVIE: &str = "Internal memory/DCIM/100RICOH/R0000004.MOV";
-const GRAPHIC: &str = "Internal memory/DCIM/100RICOH/R0000005.PNG";
-const WIDE: &str = "Internal memory/DCIM/100RICOH/R0000006.JPG";
-const BROKEN_RAW: &str = "Internal memory/DCIM/100RICOH/R0000007.DNG";
-const BIG: &str = "Internal memory/DCIM/100RICOH/R0000008.MOV";
+const LANDSCAPE: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
+const PORTRAIT: &str = "Internal memory/DCIM/100MEDIA/IMG_0002.JPG";
+const RAW: &str = "Internal memory/DCIM/100MEDIA/IMG_0003.DNG";
+const MOVIE: &str = "Internal memory/DCIM/100MEDIA/IMG_0004.MOV";
+const GRAPHIC: &str = "Internal memory/DCIM/100MEDIA/IMG_0005.PNG";
+const WIDE: &str = "Internal memory/DCIM/100MEDIA/IMG_0006.JPG";
+const BROKEN_RAW: &str = "Internal memory/DCIM/100MEDIA/IMG_0007.DNG";
+const BIG: &str = "Internal memory/DCIM/100MEDIA/IMG_0008.MOV";
 
 /// The DNG preview's stored size; the DNG's orientation 8 shows it portrait.
 const RAW_PREVIEW: (u32, u32) = (2000, 1500);
@@ -143,7 +143,7 @@ async fn thumbnails_come_from_the_head_turned_upright() {
     let meta = f.media.metadata(f.cam.as_ref(), &file).await.unwrap();
     let exif = meta.exif.expect("EXIF from the head");
     assert_eq!(exif.orientation, Some(6));
-    assert_eq!(exif.model.as_deref(), Some("RICOH GR IV"));
+    assert_eq!(exif.model.as_deref(), Some("Fixture Camera"));
     assert_eq!(meta.file, file);
     assert_eq!(f.cam.calls.reads(), 1, "metadata came from the cache");
 }
@@ -164,9 +164,9 @@ async fn dng_thumbnails_come_from_the_head_too() {
     assert_eq!(f.cam.calls.downloads(), 0);
 }
 
-/// A DNG laid out like a GR's: IFD0 describes a 256x171 RGB thumbnail (131,328 bytes) stored
-/// straight after the IFDs, so it ends beyond the first 128 KiB of the file.
-fn dng_with_a_gr_sized_thumbnail() -> Vec<u8> {
+/// A DNG laid out like the Ricoh GR's: IFD0 describes a 256x171 RGB thumbnail (131,328 bytes)
+/// stored straight after the IFDs, so it ends beyond the first 128 KiB of the file.
+fn dng_with_a_large_rgb_thumbnail() -> Vec<u8> {
     const WIDTH: u32 = 256;
     const HEIGHT: u32 = 171;
     const ENTRIES: u16 = 12;
@@ -215,10 +215,10 @@ fn dng_with_a_gr_sized_thumbnail() -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn a_gr_sized_dng_thumbnail_fits_in_the_head() {
+async fn a_large_dng_thumbnail_fits_in_the_head() {
     let tmp = tempfile::tempdir().unwrap();
-    let dng = dng_with_a_gr_sized_thumbnail();
-    let path = "Internal memory/DCIM/100RICOH/R0000009.DNG";
+    let dng = dng_with_a_large_rgb_thumbnail();
+    let path = "Internal memory/DCIM/100MEDIA/IMG_0009.DNG";
     let cam = camera(
         &tmp.path().join("camera"),
         vec![(path.to_owned(), dng)],
@@ -563,7 +563,7 @@ async fn metadata_reads_the_head_once() {
     let file = f.cam.file(LANDSCAPE);
     let meta = f.media.metadata(f.cam.as_ref(), &file).await.unwrap();
     let exif = meta.exif.expect("EXIF");
-    assert_eq!(exif.make.as_deref(), Some("RICOH IMAGING COMPANY, LTD."));
+    assert_eq!(exif.make.as_deref(), Some("OpenPTP"));
     assert_eq!((exif.width, exif.height), (Some(640), Some(480)));
     assert_eq!(exif.iso, Some(200));
     assert_eq!(f.cam.calls.reads(), 1);

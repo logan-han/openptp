@@ -2,11 +2,12 @@
 //! works whichever way the camera reads GetObjectHandles' parent argument.
 //!
 //! By the PTP spec a parent of 0 lists every object in the store and 0xFFFFFFFF lists the root
-//! only, while Android reads 0 as the root. The GR IV follows the spec (one flat listing of all
-//! its objects) and reports 0xFFFFFFFF as the ParentObject of DCIM. So the walk lists with 0,
-//! reads every ObjectInfo once, then lists each folder it hasn't expanded yet. Handles it has
-//! already read are skipped, so on a flat-listing camera each folder costs one GetObjectHandles
-//! and no extra ObjectInfo reads, and on Android the same loop does the recursion.
+//! only, while Android reads 0 as the root. Cameras that follow the spec answer with one flat
+//! listing of all their objects, and some report 0xFFFFFFFF as the ParentObject of root
+//! objects (the Ricoh GR IV does both). So the walk lists with 0, reads every ObjectInfo once,
+//! then lists each folder it hasn't expanded yet. Handles it has already read are skipped, so
+//! on a flat-listing camera each folder costs one GetObjectHandles and no extra ObjectInfo
+//! reads, and on Android the same loop does the recursion.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -25,7 +26,7 @@ pub(crate) const PARENT_ROOT: u32 = 0xFFFF_FFFF;
 /// `CameraFile::parent` for objects in the storage root.
 const ROOT: u32 = 0;
 /// Folders nested deeper than this are not expanded and paths stop growing. Real cameras use
-/// two levels (DCIM/102RICOH); this only stops a confused device from recursing forever.
+/// two levels (DCIM/100MEDIA); this only stops a confused device from recursing forever.
 pub(crate) const MAX_DEPTH: u32 = 32;
 /// Report progress at least this often while reading ObjectInfos.
 const PROGRESS_EVERY: u32 = 50;
@@ -109,7 +110,7 @@ pub(crate) async fn walk_storage(
 }
 
 /// ParentObject as `CameraFile::parent`: the storage root is always 0. Cameras report the root
-/// as 0, 0xFFFFFFFF (the GR IV), the storage id, or the object's own handle.
+/// as 0, 0xFFFFFFFF (the Ricoh GR IV, for one), the storage id, or the object's own handle.
 pub(crate) fn normalise_parent(raw: u32, handle: u32, storage_id: u32) -> u32 {
     if raw == PARENT_ANY || raw == PARENT_ROOT || raw == storage_id || raw == handle {
         ROOT
@@ -380,7 +381,7 @@ impl Walker<'_> {
     }
 }
 
-/// "DCIM/102RICOH" for the folder `parent`, built from folder names up to the root. Stops at an
+/// "DCIM/100MEDIA" for the folder `parent`, built from folder names up to the root. Stops at an
 /// unknown parent, a cycle or `MAX_DEPTH`, so a confused device can't hang it. `memo` caches
 /// finished folder paths; pass a fresh map while the tree is still being read.
 fn folder_path(nodes: &HashMap<u32, Node>, parent: u32, memo: &mut HashMap<u32, String>) -> String {
@@ -511,7 +512,7 @@ mod tests {
 
     use super::*;
 
-    const GR_INTERNAL: u32 = 0x0008_0001;
+    const INTERNAL: u32 = 0x0008_0001;
     const SD_CARD: u32 = 0x0001_0001;
 
     fn folder(storage: u32, parent: u32, name: &str) -> ObjectInfo {
@@ -629,72 +630,73 @@ mod tests {
     }
 
     const DCIM: u32 = 0x0000_0001;
-    const RICOH_102: u32 = 0x0000_0002;
+    const MEDIA_100: u32 = 0x0000_0002;
     const FIRST_FILE: u32 = 0x0000_1000;
-    const GR_FILES: u32 = 1_910;
+    const FLAT_FILES: u32 = 1_910;
 
-    /// The GR IV as seen through ptpcamerad: parent 0 returns all 1,912 objects at once, DCIM
-    /// reports ParentObject 0xFFFFFFFF, and 1,910 files live in DCIM/102RICOH.
-    fn gr_iv() -> FakeCamera {
+    /// A camera that follows the spec: parent 0 returns all 1,912 objects at once, DCIM reports
+    /// ParentObject 0xFFFFFFFF, and 1,910 files live in DCIM/100MEDIA. Device note: this is
+    /// what a Ricoh GR IV with 1,910 files gave through ptpcamerad.
+    fn flat_listing_camera() -> FakeCamera {
         let mut cam = FakeCamera::default();
-        cam.add(DCIM, folder(GR_INTERNAL, PARENT_ROOT, "DCIM"));
-        cam.add(RICOH_102, folder(GR_INTERNAL, DCIM, "102RICOH"));
-        let files: Vec<u32> = (0..GR_FILES).map(|i| FIRST_FILE + i).collect();
+        cam.add(DCIM, folder(INTERNAL, PARENT_ROOT, "DCIM"));
+        cam.add(MEDIA_100, folder(INTERNAL, DCIM, "100MEDIA"));
+        let files: Vec<u32> = (0..FLAT_FILES).map(|i| FIRST_FILE + i).collect();
         for (i, handle) in files.iter().enumerate() {
             let ext = if i % 2 == 0 { "JPG" } else { "DNG" };
-            let name = format!("R{:07}.{ext}", 1_000 + i / 2);
+            let name = format!("IMG_{:04}.{ext}", 1_000 + i / 2);
             cam.add(
                 *handle,
-                file(GR_INTERNAL, RICOH_102, &name, 12_000_000 + i as u64),
+                file(INTERNAL, MEDIA_100, &name, 12_000_000 + i as u64),
             );
         }
-        let mut everything = vec![DCIM, RICOH_102];
+        let mut everything = vec![DCIM, MEDIA_100];
         everything.extend(&files);
         cam.list(PARENT_ANY, everything);
         cam.list(PARENT_ROOT, vec![DCIM]);
-        cam.list(DCIM, vec![RICOH_102]);
-        cam.list(RICOH_102, files);
+        cam.list(DCIM, vec![MEDIA_100]);
+        cam.list(MEDIA_100, files);
         cam
     }
 
     #[tokio::test]
-    async fn gr_iv_flat_listing() {
-        let cam = gr_iv();
-        let (result, progress) = walk(&cam, GR_INTERNAL).await;
+    async fn one_flat_listing_of_the_whole_store() {
+        let cam = flat_listing_camera();
+        let (result, progress) = walk(&cam, INTERNAL).await;
         let walked = result.unwrap();
 
-        assert_eq!(walked.files.len(), GR_FILES as usize);
-        assert!(walked.files.iter().all(|f| f.folder == "DCIM/102RICOH"));
-        assert!(walked.files.iter().all(|f| f.parent == RICOH_102));
-        assert!(walked.files.iter().all(|f| f.storage_id == GR_INTERNAL));
+        assert_eq!(walked.files.len(), FLAT_FILES as usize);
+        assert!(walked.files.iter().all(|f| f.folder == "DCIM/100MEDIA"));
+        assert!(walked.files.iter().all(|f| f.parent == MEDIA_100));
+        assert!(walked.files.iter().all(|f| f.storage_id == INTERNAL));
         assert!(!walked
             .files
             .iter()
-            .any(|f| f.handle == DCIM || f.handle == RICOH_102));
+            .any(|f| f.handle == DCIM || f.handle == MEDIA_100));
 
         // Every ObjectInfo read exactly once, despite each file showing up in two listings.
-        assert_eq!(cam.total_info_reads(), GR_FILES + 2);
+        assert_eq!(cam.total_info_reads(), FLAT_FILES + 2);
         assert_eq!(cam.info_reads(FIRST_FILE), 1);
         // Root listing, then one listing per folder.
-        assert_eq!(cam.list_calls(), vec![PARENT_ANY, DCIM, RICOH_102]);
-        assert_eq!(walked.stats.duplicates, GR_FILES + 1);
+        assert_eq!(cam.list_calls(), vec![PARENT_ANY, DCIM, MEDIA_100]);
+        assert_eq!(walked.stats.duplicates, FLAT_FILES + 1);
         assert_eq!(walked.stats.folders, 2);
         assert_eq!(walked.stats.root_parent, PARENT_ANY);
 
         let first = &walked.files[0];
-        assert_eq!(first.filename, "R0001000.JPG");
+        assert_eq!(first.filename, "IMG_1000.JPG");
         assert_eq!(first.format, FileFormat::Jpeg);
         assert_eq!(walked.files[1].format, FileFormat::Dng);
 
         // Progress: per folder and every 50 objects, ending with the full count.
-        assert!(progress.len() as u32 >= (GR_FILES + 2) / PROGRESS_EVERY);
+        assert!(progress.len() as u32 >= (FLAT_FILES + 2) / PROGRESS_EVERY);
         let last = progress.last().unwrap();
-        assert_eq!(last.scanned, GR_FILES + 2);
+        assert_eq!(last.scanned, FLAT_FILES + 2);
         assert_eq!(last.folders_scanned, 2);
-        assert_eq!(last.storage_id, GR_INTERNAL);
+        assert_eq!(last.storage_id, INTERNAL);
         assert!(progress
             .iter()
-            .any(|p| p.current_folder.as_deref() == Some("DCIM/102RICOH")));
+            .any(|p| p.current_folder.as_deref() == Some("DCIM/100MEDIA")));
         assert!(progress.windows(2).all(|w| w[0].scanned <= w[1].scanned));
     }
 
@@ -798,17 +800,17 @@ mod tests {
 
     #[tokio::test]
     async fn unreadable_objects_are_skipped() {
-        let mut cam = gr_iv();
+        let mut cam = flat_listing_camera();
         cam.unreadable.insert(FIRST_FILE + 7);
         cam.unreadable.insert(FIRST_FILE + 8);
-        let (result, progress) = walk(&cam, GR_INTERNAL).await;
+        let (result, progress) = walk(&cam, INTERNAL).await;
         let walked = result.unwrap();
-        assert_eq!(walked.files.len(), GR_FILES as usize - 2);
+        assert_eq!(walked.files.len(), FLAT_FILES as usize - 2);
         assert_eq!(walked.stats.skipped, 2);
         assert!(!walked.files.iter().any(|f| f.handle == FIRST_FILE + 7));
         // Failed objects aren't retried when later listings name them again.
         assert_eq!(cam.info_reads(FIRST_FILE + 7), 1);
-        assert_eq!(progress.last().unwrap().scanned, GR_FILES + 2);
+        assert_eq!(progress.last().unwrap().scanned, FLAT_FILES + 2);
     }
 
     #[tokio::test]
@@ -824,9 +826,9 @@ mod tests {
 
     #[tokio::test]
     async fn disconnect_mid_walk_stops_it() {
-        let mut cam = gr_iv();
+        let mut cam = flat_listing_camera();
         cam.unplug_at = Some(FIRST_FILE + 100);
-        let (result, _) = walk(&cam, GR_INTERNAL).await;
+        let (result, _) = walk(&cam, INTERNAL).await;
         assert!(result.err().unwrap().is_disconnect());
         // Nothing after the failure was asked for.
         assert_eq!(cam.info_reads(FIRST_FILE + 101), 0);
@@ -837,7 +839,7 @@ mod tests {
         let mut cam = FakeCamera::default();
         cam.refused_parents.insert(PARENT_ANY);
         cam.add(1, folder(SD_CARD, PARENT_ROOT, "DCIM"));
-        cam.add(2, file(SD_CARD, 1, "R0000001.JPG", 5));
+        cam.add(2, file(SD_CARD, 1, "IMG_0001.JPG", 5));
         cam.list(PARENT_ROOT, vec![1]);
         cam.list(1, vec![2]);
         let (result, _) = walk(&cam, SD_CARD).await;
@@ -850,7 +852,7 @@ mod tests {
     #[tokio::test]
     async fn empty_parent_zero_listing_tries_root_sentinel() {
         let mut cam = FakeCamera::default();
-        cam.add(1, file(SD_CARD, PARENT_ROOT, "R0000001.JPG", 5));
+        cam.add(1, file(SD_CARD, PARENT_ROOT, "IMG_0001.JPG", 5));
         cam.list(PARENT_ROOT, vec![1]);
         let (result, _) = walk(&cam, SD_CARD).await;
         let walked = result.unwrap();
@@ -868,13 +870,13 @@ mod tests {
         // A flat listing that leaves the folders out: the walk reads them from ParentObject.
         let mut cam = FakeCamera::default();
         cam.add(1, folder(SD_CARD, 0, "DCIM"));
-        cam.add(2, folder(SD_CARD, 1, "100RICOH"));
-        cam.add(3, file(SD_CARD, 2, "R0000001.JPG", 5));
+        cam.add(2, folder(SD_CARD, 1, "100MEDIA"));
+        cam.add(3, file(SD_CARD, 2, "IMG_0001.JPG", 5));
         cam.list(PARENT_ANY, vec![3]);
         let (result, _) = walk(&cam, SD_CARD).await;
         let walked = result.unwrap();
         assert_eq!(walked.files.len(), 1);
-        assert_eq!(walked.files[0].folder, "DCIM/100RICOH");
+        assert_eq!(walked.files[0].folder, "DCIM/100MEDIA");
         assert_eq!(walked.files[0].parent, 2);
     }
 
@@ -882,7 +884,7 @@ mod tests {
     async fn duplicates_sentinels_and_foreign_objects() {
         let mut cam = FakeCamera::default();
         cam.add(1, file(SD_CARD, 0, "a.jpg", 1));
-        cam.add(2, file(GR_INTERNAL, 0, "other-storage.jpg", 1));
+        cam.add(2, file(INTERNAL, 0, "other-storage.jpg", 1));
         cam.list(PARENT_ANY, vec![1, 1, PARENT_ANY, PARENT_ROOT, 2]);
         let (result, _) = walk(&cam, SD_CARD).await;
         let walked = result.unwrap();
@@ -895,10 +897,10 @@ mod tests {
 
     #[tokio::test]
     async fn folder_listing_failures_are_not_fatal() {
-        let mut cam = gr_iv();
+        let mut cam = flat_listing_camera();
         cam.refused_parents.insert(DCIM);
-        let (result, _) = walk(&cam, GR_INTERNAL).await;
-        assert_eq!(result.unwrap().files.len(), GR_FILES as usize);
+        let (result, _) = walk(&cam, INTERNAL).await;
+        assert_eq!(result.unwrap().files.len(), FLAT_FILES as usize);
     }
 
     #[test]
@@ -912,12 +914,12 @@ mod tests {
 
     #[test]
     fn camera_file_mapping() {
-        let mut info = file(SD_CARD, 2, "R0001234.DNG", 25_000_000);
+        let mut info = file(SD_CARD, 2, "IMG_1234.DNG", 25_000_000);
         info.format = ObjectFormatCode::Undefined;
         info.modified = DateTime::new(2026, 11, 5, 8, 0, 0)
             .map(|dt| dt.with_offset(UtcOffset::from_minutes(600).unwrap()));
         info.protection_status = ProtectionStatus::ReadOnly;
-        let mapped = camera_file(9, SD_CARD, 2, "DCIM/102RICOH".into(), &info);
+        let mapped = camera_file(9, SD_CARD, 2, "DCIM/100MEDIA".into(), &info);
         assert_eq!(mapped.format, FileFormat::Dng);
         assert_eq!(mapped.size, 25_000_000);
         assert_eq!(mapped.captured_at.as_deref(), Some("2026-11-04T10:15:30"));
@@ -954,9 +956,9 @@ mod tests {
 
     #[test]
     fn format_falls_back_to_ptp_code() {
-        assert_eq!(file_format("R0001234.JPG", 0x3000), FileFormat::Jpeg);
+        assert_eq!(file_format("IMG_1234.JPG", 0x3000), FileFormat::Jpeg);
         // The extension wins over a misleading code.
-        assert_eq!(file_format("R0001234.DNG", 0x3801), FileFormat::Dng);
+        assert_eq!(file_format("IMG_1234.DNG", 0x3801), FileFormat::Dng);
         assert_eq!(file_format("IMG", 0x3801), FileFormat::Jpeg);
         assert_eq!(file_format("IMG", 0x3811), FileFormat::Dng);
         assert_eq!(file_format("CLIP", 0x300D), FileFormat::Video);
@@ -989,7 +991,7 @@ mod tests {
 
     #[test]
     fn folder_names_cannot_add_levels() {
-        assert_eq!(path_segment("100/RICOH"), "100_RICOH");
+        assert_eq!(path_segment("100/MEDIA"), "100_MEDIA");
         assert_eq!(path_segment("a\\b"), "a_b");
     }
 }

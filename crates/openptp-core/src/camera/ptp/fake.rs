@@ -1,6 +1,8 @@
-//! A scripted GR IV on the far side of a fake USB transport, so `PtpCamera` is tested end to
-//! end: real PTP containers go through `mtp-rs`'s session and this answers them the way the
-//! camera does (flat listing for parent 0, DCIM's parent reported as 0xFFFFFFFF).
+//! A scripted camera on the far side of a fake USB transport, so `PtpCamera` is tested end to
+//! end: real PTP containers go through `mtp-rs`'s session and this answers them the way a
+//! camera does. It has the quirks from the device notes in `ptp.rs`: one flat listing for
+//! parent 0, ParentObject 0xFFFFFFFF for objects in the root (both as on the Ricoh GR IV) and
+//! a read-only licence store that holds no photos.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -14,7 +16,7 @@ pub(crate) const SD_CARD: u32 = 0x0001_0001;
 pub(crate) const INTERNAL: u32 = 0x0008_0001;
 pub(crate) const LICENCE: u32 = 0x0003_0001;
 pub(crate) const DCIM: u32 = 0x0100_0001;
-pub(crate) const RICOH_102: u32 = 0x0100_0002;
+pub(crate) const MEDIA_100: u32 = 0x0100_0002;
 pub(crate) const JPG: u32 = 0x0200_0001;
 pub(crate) const DNG: u32 = 0x0200_0002;
 pub(crate) const PROTECTED: u32 = 0x0200_0003;
@@ -76,9 +78,9 @@ pub(crate) fn pattern(len: usize, seed: u8) -> Vec<u8> {
 }
 
 impl State {
-    /// A GR IV with a card in: internal memory with DCIM/102RICOH, the SD card empty, and the
+    /// A camera with a card in: internal memory with DCIM/100MEDIA, the SD card empty, and a
     /// read-only "Software License" store.
-    pub fn gr_iv() -> State {
+    pub fn camera() -> State {
         let mut objects = BTreeMap::new();
         let folder = |parent: u32, name: &str| FakeObject {
             storage: INTERNAL,
@@ -90,21 +92,21 @@ impl State {
             protected: false,
         };
         objects.insert(DCIM, folder(ROOT_SENTINEL, "DCIM"));
-        objects.insert(RICOH_102, folder(DCIM, "102RICOH"));
+        objects.insert(MEDIA_100, folder(DCIM, "100MEDIA"));
         let file = |name: &str, len: usize, seed: u8| FakeObject {
             storage: INTERNAL,
-            parent: RICOH_102,
+            parent: MEDIA_100,
             name: name.into(),
             folder: false,
             data: pattern(len, seed),
             thumb: Some(vec![0xFF, 0xD8, 0xFF, 0xDB, seed]),
             protected: false,
         };
-        objects.insert(JPG, file("R0000001.JPG", 150_000, 1));
-        let mut dng = file("R0000001.DNG", 90_000, 2);
+        objects.insert(JPG, file("IMG_0001.JPG", 150_000, 1));
+        let mut dng = file("IMG_0001.DNG", 90_000, 2);
         dng.thumb = None;
         objects.insert(DNG, dng);
-        let mut protected = file("R0000002.JPG", 1_000, 3);
+        let mut protected = file("IMG_0002.JPG", 1_000, 3);
         protected.protected = true;
         objects.insert(PROTECTED, protected);
         objects.insert(
@@ -200,7 +202,7 @@ impl State {
                     .objects
                     .iter()
                     .filter(|(_, o)| o.storage == storage)
-                    // The GR IV reads parent 0 as "everything in the store", per the PTP spec.
+                    // Parent 0 is "everything in the store", per the PTP spec.
                     .filter(|(_, o)| parent == 0 || o.parent == parent)
                     .map(|(h, _)| *h)
                     .collect();
@@ -277,8 +279,8 @@ impl State {
         buf.extend(u16_array(props));
         buf.extend(u16_array(&[0x3801, 0x3811]));
         buf.extend(u16_array(&[0x3001, 0x3801, 0x3811, 0x300D]));
-        buf.extend(ptp_string("RICOH IMAGING COMPANY, LTD."));
-        buf.extend(ptp_string("RICOH GR IV"));
+        buf.extend(ptp_string("Camera Maker Ltd."));
+        buf.extend(ptp_string("Test Camera"));
         buf.extend(ptp_string("1.11"));
         buf.extend(ptp_string("00123456"));
         buf

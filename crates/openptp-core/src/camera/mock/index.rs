@@ -10,7 +10,7 @@ use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::StorageKind;
 
 /// Folders nested deeper than this below a storage are listed but not entered. Cameras use
-/// two or three levels (`DCIM/100RICOH`); the limit only guards against pathological trees.
+/// two or three levels (`DCIM/100MEDIA`); the limit only guards against pathological trees.
 const MAX_DEPTH: usize = 32;
 
 #[derive(Debug, Clone)]
@@ -27,7 +27,7 @@ pub(super) struct Object {
     pub storage_id: u32,
     /// Parent folder handle; 0 for objects at the storage root.
     pub parent: u32,
-    /// Folder holding the object, below the storage root: "DCIM/100RICOH" ("" at the root).
+    /// Folder holding the object, below the storage root: "DCIM/100MEDIA" ("" at the root).
     pub folder: String,
     pub name: String,
     /// Location on disk.
@@ -38,7 +38,7 @@ pub(super) struct Object {
 }
 
 impl Object {
-    /// Path of the object itself below its storage root: "DCIM/100RICOH" for that folder.
+    /// Path of the object itself below its storage root: "DCIM/100MEDIA" for that folder.
     pub fn path_in_storage(&self) -> String {
         if self.folder.is_empty() {
             self.name.clone()
@@ -60,7 +60,7 @@ impl Index {
         self.objects.get(&handle)
     }
 
-    /// Handle of a path below the camera root ("SD card/DCIM/100RICOH/R0000001.JPG").
+    /// Handle of a path below the camera root ("SD card/DCIM/100MEDIA/IMG_0001.JPG").
     pub fn handle_of(&self, relative: &Path) -> Option<u32> {
         self.by_path.get(&normalise(relative)?).copied()
     }
@@ -308,6 +308,6 @@ mod tests {
     fn hidden_names_start_with_a_dot() {
         assert!(is_hidden(OsStr::new(".DS_Store")));
         assert!(is_hidden(OsStr::new(".openptp-demo")));
-        assert!(!is_hidden(OsStr::new("R0000001.JPG")));
+        assert!(!is_hidden(OsStr::new("IMG_0001.JPG")));
     }
 }

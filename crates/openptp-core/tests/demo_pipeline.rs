@@ -81,7 +81,7 @@ async fn demo_camera_from_discovery_to_crop() {
             })
             .await
             .unwrap();
-        assert!(folders.load(Ordering::Relaxed) >= 2, "DCIM and 1xxRICOH");
+        assert!(folders.load(Ordering::Relaxed) >= 2, "DCIM and 1xxMEDIA");
         assert!(listed.iter().all(|f| f.storage_id == storage.id));
         files.extend(listed);
     }
@@ -99,20 +99,20 @@ async fn demo_camera_from_discovery_to_crop() {
             .all(|w| w[0].captured_at >= w[1].captured_at),
         "newest first"
     );
-    let movie = item(&items, "R0001010");
+    let movie = item(&items, "IMG_0010");
     assert_eq!(movie.kind, ItemKind::Video);
-    assert!(item(&items, "R0001009").protected);
-    let raw_only = item(&items, "R0001012");
+    assert!(item(&items, "IMG_0009").protected);
+    let raw_only = item(&items, "IMG_0012");
     assert!(raw_only.has_raw && !raw_only.has_jpeg);
     assert_eq!(raw_only.primary, file_of(raw_only, FileFormat::Dng).handle);
 
     // A portrait RAW+JPEG pair: the JPEG is the primary, and its pixels are stored landscape.
-    let portrait = item(&items, "R0001006");
+    let portrait = item(&items, "IMG_0006");
     assert!(portrait.has_raw && portrait.has_jpeg);
     let jpeg = file_of(portrait, FileFormat::Jpeg);
     let dng = file_of(portrait, FileFormat::Dng);
     assert_eq!(portrait.primary, jpeg.handle);
-    assert_eq!(portrait.folder, "DCIM/100RICOH");
+    assert_eq!(portrait.folder, "DCIM/100MEDIA");
 
     // Thumbnail from the head of the file, turned upright for the grid.
     let head = camera.read_range(jpeg.handle, 0, HEAD).await.unwrap();
@@ -228,7 +228,7 @@ async fn demo_camera_from_discovery_to_crop() {
     );
 
     // The protected shot can't be deleted, and nothing works after closing.
-    let protected = file_of(item(&items, "R0001009"), FileFormat::Jpeg);
+    let protected = file_of(item(&items, "IMG_0009"), FileFormat::Jpeg);
     let err = camera.delete(protected.handle).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::WriteProtected);
     camera.close().await.unwrap();

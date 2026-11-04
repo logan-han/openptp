@@ -17,8 +17,8 @@ fn approx(a: Option<f32>, b: f32) -> bool {
 fn summarises_a_camera_jpeg() {
     let jpeg = synthetic_jpeg(640, 427, 1, &FixtureExif::default());
     let s = exif_summary(&jpeg).unwrap();
-    assert_eq!(s.make.as_deref(), Some("RICOH IMAGING COMPANY, LTD."));
-    assert_eq!(s.model.as_deref(), Some("RICOH GR IV"));
+    assert_eq!(s.make.as_deref(), Some("OpenPTP"));
+    assert_eq!(s.model.as_deref(), Some("Fixture Camera"));
     assert_eq!(s.lens, None);
     assert!(approx(s.focal_length_mm, 18.3));
     assert_eq!(s.focal_length_35mm, Some(28));
@@ -36,7 +36,7 @@ fn reads_both_byte_orders_and_optional_fields() {
     for big_endian in [false, true] {
         let options = JpegFixtureOptions {
             big_endian,
-            lens_model: Some("GR LENS 18.3mm F2.8".into()),
+            lens_model: Some("Fixture Lens 18.3mm F2.8".into()),
             exposure_bias: Some((-7, 10)),
             offset_time_original: Some("+10:00".into()),
             long_pixel_dimensions: true,
@@ -51,7 +51,7 @@ fn reads_both_byte_orders_and_optional_fields() {
         let s = exif_summary(&synthetic_jpeg_with(320, 240, 2, &exif, &options)).unwrap();
         assert_eq!(
             s.lens.as_deref(),
-            Some("GR LENS 18.3mm F2.8"),
+            Some("Fixture Lens 18.3mm F2.8"),
             "big endian {big_endian}"
         );
         assert!(approx(s.exposure_bias, -0.7));
@@ -108,10 +108,7 @@ fn works_on_a_prefix_of_the_file() {
     assert_eq!(s, full);
 
     // Cut inside the Make string: values beyond the buffer are skipped, inline ones survive.
-    let make_at = jpeg
-        .windows(13)
-        .position(|w| w == b"RICOH IMAGING")
-        .unwrap();
+    let make_at = jpeg.windows(7).position(|w| w == b"OpenPTP").unwrap();
     let s = exif_summary(&jpeg[..make_at + 5]).unwrap();
     assert_eq!(s.make, None);
     assert_eq!(s.model, None);
@@ -199,7 +196,7 @@ fn summarises_a_dng_in_both_byte_orders() {
     for big_endian in [false, true] {
         let options = DngFixtureOptions {
             big_endian,
-            lens_model: Some("GR LENS 18.3mm F2.8".into()),
+            lens_model: Some("Fixture Lens 18.3mm F2.8".into()),
             ..DngFixtureOptions::default()
         };
         let exif = FixtureExif {
@@ -211,9 +208,9 @@ fn summarises_a_dng_in_both_byte_orders() {
         let dng = synthetic_dng_with(&preview, 600, 400, &exif, &options);
         let s = exif_summary(&dng).unwrap();
         let expected = ExifSummary {
-            make: Some("RICOH IMAGING COMPANY, LTD.".into()),
-            model: Some("RICOH GR IV".into()),
-            lens: Some("GR LENS 18.3mm F2.8".into()),
+            make: Some("OpenPTP".into()),
+            model: Some("Fixture Camera".into()),
+            lens: Some("Fixture Lens 18.3mm F2.8".into()),
             focal_length_mm: s.focal_length_mm,
             focal_length_35mm: Some(28),
             f_number: s.f_number,

@@ -28,13 +28,13 @@ fn sample(root: &Path, opts: MockOptions) -> MockCamera {
     MockCamera::create(
         root,
         [
-            ("Internal memory/DCIM/100RICOH/R0000001.JPG", bytes(1000, 1)),
-            ("Internal memory/DCIM/100RICOH/R0000001.DNG", bytes(3000, 2)),
-            ("Internal memory/DCIM/100RICOH/R0000002.MOV", bytes(500, 3)),
-            ("Internal memory/DCIM/101RICOH/R0000003.JPG", bytes(10, 4)),
+            ("Internal memory/DCIM/100MEDIA/IMG_0001.JPG", bytes(1000, 1)),
+            ("Internal memory/DCIM/100MEDIA/IMG_0001.DNG", bytes(3000, 2)),
+            ("Internal memory/DCIM/100MEDIA/IMG_0002.MOV", bytes(500, 3)),
+            ("Internal memory/DCIM/101MEDIA/IMG_0003.JPG", bytes(10, 4)),
             ("Internal memory/MISC/notes.txt", bytes(5, 5)),
             ("Internal memory/ROOT.JPG", bytes(7, 6)),
-            ("SD card/DCIM/100RICOH/R0000004.JPG", bytes(2000, 7)),
+            ("SD card/DCIM/100MEDIA/IMG_0004.JPG", bytes(2000, 7)),
         ],
         opts,
     )
@@ -65,7 +65,7 @@ async fn storages_are_the_sorted_sub_directories() {
         fs::create_dir(tmp.path().join(dir)).unwrap();
     }
     fs::write(tmp.path().join("loose.JPG"), b"belongs to no storage").unwrap();
-    fs::write(tmp.path().join("SD card/R0000001.JPG"), bytes(1234, 0)).unwrap();
+    fs::write(tmp.path().join("SD card/IMG_0001.JPG"), bytes(1234, 0)).unwrap();
     let cam = MockCamera::open(tmp.path(), MockOptions::default()).unwrap();
 
     let storages = cam.details().await.unwrap().storages;
@@ -109,20 +109,20 @@ async fn files_carry_folder_parent_format_and_size() {
     assert_eq!(
         names,
         HashSet::from([
-            "R0000001.JPG",
-            "R0000001.DNG",
-            "R0000002.MOV",
-            "R0000003.JPG",
+            "IMG_0001.JPG",
+            "IMG_0001.DNG",
+            "IMG_0002.MOV",
+            "IMG_0003.JPG",
             "notes.txt",
             "ROOT.JPG"
         ])
     );
 
-    let folder_100 = cam.handle_of("Internal memory/DCIM/100RICOH").unwrap();
-    let folder_101 = cam.handle_of("Internal memory/DCIM/101RICOH").unwrap();
-    let jpeg = by_name(&files, "R0000001.JPG");
+    let folder_100 = cam.handle_of("Internal memory/DCIM/100MEDIA").unwrap();
+    let folder_101 = cam.handle_of("Internal memory/DCIM/101MEDIA").unwrap();
+    let jpeg = by_name(&files, "IMG_0001.JPG");
     assert_eq!(jpeg.storage_id, INTERNAL);
-    assert_eq!(jpeg.folder, "DCIM/100RICOH");
+    assert_eq!(jpeg.folder, "DCIM/100MEDIA");
     assert_eq!(jpeg.parent, folder_100);
     assert_eq!(jpeg.format, FileFormat::Jpeg);
     assert_eq!(jpeg.size, 1000);
@@ -131,18 +131,18 @@ async fn files_carry_folder_parent_format_and_size() {
     assert!(!jpeg.protected);
     assert_eq!(
         Some(jpeg.handle),
-        cam.handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        cam.handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
     );
 
-    let dng = by_name(&files, "R0000001.DNG");
+    let dng = by_name(&files, "IMG_0001.DNG");
     assert_eq!(
         (dng.format, dng.size, dng.has_thumbnail),
         (FileFormat::Dng, 3000, true)
     );
-    let mov = by_name(&files, "R0000002.MOV");
+    let mov = by_name(&files, "IMG_0002.MOV");
     assert_eq!((mov.format, mov.has_thumbnail), (FileFormat::Video, false));
-    assert_eq!(by_name(&files, "R0000003.JPG").parent, folder_101);
-    assert_eq!(by_name(&files, "R0000003.JPG").folder, "DCIM/101RICOH");
+    assert_eq!(by_name(&files, "IMG_0003.JPG").parent, folder_101);
+    assert_eq!(by_name(&files, "IMG_0003.JPG").folder, "DCIM/101MEDIA");
     let notes = by_name(&files, "notes.txt");
     assert_eq!(
         (notes.format, notes.has_thumbnail, notes.folder.as_str()),
@@ -160,7 +160,7 @@ async fn files_carry_folder_parent_format_and_size() {
     assert_eq!(sd_files[0].storage_id, SD);
     assert_eq!(
         sd_files[0].parent,
-        cam.handle_of("SD card/DCIM/100RICOH").unwrap()
+        cam.handle_of("SD card/DCIM/100MEDIA").unwrap()
     );
 }
 
@@ -170,10 +170,10 @@ async fn dot_files_and_dot_folders_are_ignored() {
     let cam = MockCamera::create(
         tmp.path(),
         [
-            ("SD card/DCIM/100RICOH/R0000001.JPG", b"jpeg".as_slice()),
-            ("SD card/DCIM/100RICOH/.DS_Store", b"finder"),
-            ("SD card/DCIM/100RICOH/._R0000001.JPG", b"resource fork"),
-            ("SD card/.Trashes/501/R0000009.JPG", b"trash"),
+            ("SD card/DCIM/100MEDIA/IMG_0001.JPG", b"jpeg".as_slice()),
+            ("SD card/DCIM/100MEDIA/.DS_Store", b"finder"),
+            ("SD card/DCIM/100MEDIA/._IMG_0001.JPG", b"resource fork"),
+            ("SD card/.Trashes/501/IMG_0009.JPG", b"trash"),
             ("SD card/.hidden.JPG", b"hidden"),
         ],
         MockOptions::default(),
@@ -182,9 +182,9 @@ async fn dot_files_and_dot_folders_are_ignored() {
     // The only storage, so it gets the first storage id.
     let files = list(&cam, 0x0001_0001).await;
     let names: Vec<&str> = files.iter().map(|f| f.filename.as_str()).collect();
-    assert_eq!(names, vec!["R0000001.JPG"]);
-    assert_eq!(cam.handle_of("SD card/.Trashes/501/R0000009.JPG"), None);
-    assert_eq!(cam.handle_of("SD card/DCIM/100RICOH/.DS_Store"), None);
+    assert_eq!(names, vec!["IMG_0001.JPG"]);
+    assert_eq!(cam.handle_of("SD card/.Trashes/501/IMG_0009.JPG"), None);
+    assert_eq!(cam.handle_of("SD card/DCIM/100MEDIA/.DS_Store"), None);
 }
 
 #[cfg(unix)]
@@ -193,19 +193,19 @@ async fn symlinked_storages_and_files_are_served_but_folder_links_are_not_follow
     use std::os::unix::fs::symlink;
     let tmp = tempfile::tempdir().unwrap();
     let photos = tmp.path().join("photos");
-    fs::create_dir_all(photos.join("DCIM/100RICOH")).unwrap();
-    fs::write(photos.join("DCIM/100RICOH/R0000001.JPG"), bytes(300, 1)).unwrap();
+    fs::create_dir_all(photos.join("DCIM/100MEDIA")).unwrap();
+    fs::write(photos.join("DCIM/100MEDIA/IMG_0001.JPG"), bytes(300, 1)).unwrap();
     fs::write(photos.join("elsewhere.JPG"), bytes(200, 2)).unwrap();
     // A loop back to the top of the storage must not be walked.
-    symlink(&photos, photos.join("DCIM/100RICOH/loop")).unwrap();
+    symlink(&photos, photos.join("DCIM/100MEDIA/loop")).unwrap();
     symlink(
         photos.join("elsewhere.JPG"),
-        photos.join("DCIM/100RICOH/R0000002.JPG"),
+        photos.join("DCIM/100MEDIA/IMG_0002.JPG"),
     )
     .unwrap();
     symlink(
         tmp.path().join("missing.JPG"),
-        photos.join("DCIM/100RICOH/broken.JPG"),
+        photos.join("DCIM/100MEDIA/broken.JPG"),
     )
     .unwrap();
 
@@ -217,13 +217,13 @@ async fn symlinked_storages_and_files_are_served_but_folder_links_are_not_follow
     let files = list(&cam, 0x0001_0001).await;
     let mut names: Vec<&str> = files.iter().map(|f| f.filename.as_str()).collect();
     names.sort_unstable();
-    assert_eq!(names, vec!["R0000001.JPG", "R0000002.JPG", "elsewhere.JPG"]);
+    assert_eq!(names, vec!["IMG_0001.JPG", "IMG_0002.JPG", "elsewhere.JPG"]);
     assert_eq!(
-        by_name(&files, "R0000002.JPG").size,
+        by_name(&files, "IMG_0002.JPG").size,
         200,
         "a file link serves its target"
     );
-    assert_eq!(cam.handle_of("SD card/DCIM/100RICOH/loop"), None);
+    assert_eq!(cam.handle_of("SD card/DCIM/100MEDIA/loop"), None);
     let storages = cam.details().await.unwrap().storages;
     assert_eq!(storages[0].kind, StorageKind::Removable);
 }
@@ -243,8 +243,8 @@ async fn handles_are_unique_stable_and_repeatable() {
     assert!(handles.iter().all(|&h| h != 0 && h != u32::MAX));
     let folders = [
         "Internal memory/DCIM",
-        "Internal memory/DCIM/100RICOH",
-        "SD card/DCIM/100RICOH",
+        "Internal memory/DCIM/100MEDIA",
+        "SD card/DCIM/100MEDIA",
     ];
     for folder in folders {
         let handle = cam.handle_of(folder).unwrap();
@@ -276,24 +276,24 @@ fn handle_of_normalises_paths_and_rejects_escapes() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = sample(tmp.path(), MockOptions::default());
     let handle = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     assert_eq!(
-        cam.handle_of("./Internal memory//DCIM/./100RICOH/R0000001.JPG"),
+        cam.handle_of("./Internal memory//DCIM/./100MEDIA/IMG_0001.JPG"),
         Some(handle)
     );
     assert_eq!(
-        cam.handle_of(Path::new("Internal memory").join("DCIM/100RICOH/R0000001.JPG")),
+        cam.handle_of(Path::new("Internal memory").join("DCIM/100MEDIA/IMG_0001.JPG")),
         Some(handle)
     );
     assert_eq!(
-        cam.handle_of("Internal memory/DCIM/../DCIM/100RICOH/R0000001.JPG"),
+        cam.handle_of("Internal memory/DCIM/../DCIM/100MEDIA/IMG_0001.JPG"),
         None
     );
     assert_eq!(
         cam.handle_of(
             tmp.path()
-                .join("Internal memory/DCIM/100RICOH/R0000001.JPG")
+                .join("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         ),
         None
     );
@@ -303,7 +303,7 @@ fn handle_of_normalises_paths_and_rejects_escapes() {
         "a storage is not an object"
     );
     assert_eq!(
-        cam.handle_of("Internal memory/DCIM/100RICOH/r0000001.jpg"),
+        cam.handle_of("Internal memory/DCIM/100MEDIA/img_0001.jpg"),
         None,
         "names are exact"
     );
@@ -312,7 +312,7 @@ fn handle_of_normalises_paths_and_rejects_escapes() {
         cam.path_of(handle),
         Some(
             tmp.path()
-                .join("Internal memory/DCIM/100RICOH/R0000001.JPG")
+                .join("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         )
     );
     assert_eq!(cam.path_of(9999), None);
@@ -323,7 +323,7 @@ async fn dates_come_from_the_modification_time_in_local_time() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = sample(tmp.path(), MockOptions::default());
     let handle = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     let local = chrono::Local
         .with_ymd_and_hms(2026, 11, 2, 18, 31, 45)
@@ -351,7 +351,7 @@ async fn read_only_files_are_protected() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = sample(tmp.path(), MockOptions::default());
     let handle = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     let path = cam.path_of(handle).unwrap();
     let mut perms = fs::metadata(&path).unwrap().permissions();
@@ -441,7 +441,7 @@ async fn progress_is_reported_for_every_folder() {
         .collect();
     assert_eq!(
         folders,
-        vec!["DCIM", "DCIM/100RICOH", "DCIM/101RICOH", "MISC"]
+        vec!["DCIM", "DCIM/100MEDIA", "DCIM/101MEDIA", "MISC"]
     );
     assert!(events.iter().all(|e| e.storage_id == INTERNAL));
     assert!(events
@@ -461,22 +461,22 @@ async fn progress_is_reported_for_every_folder() {
 async fn summary_and_cache_key_come_from_the_options() {
     let tmp = tempfile::tempdir().unwrap();
     let opts = MockOptions {
-        model: "Test GR".into(),
-        serial: "GR/IV 01".into(),
+        model: "Test Camera".into(),
+        serial: "AB/CD 01".into(),
         ..MockOptions::default()
     };
     let cam = sample(tmp.path(), opts);
     let summary = cam.summary();
     assert_eq!(summary.id, DEMO_CAMERA_ID);
-    assert_eq!(summary.model, "Test GR");
-    assert_eq!(summary.serial.as_deref(), Some("GR/IV 01"));
+    assert_eq!(summary.model, "Test Camera");
+    assert_eq!(summary.serial.as_deref(), Some("AB/CD 01"));
     assert!(summary.is_demo);
     assert_eq!((summary.vendor_id, summary.product_id), (0, 0));
     assert_eq!(summary.usb_speed, None);
     assert!(!summary.slow_link);
     assert_eq!(
         cam.cache_key(),
-        "demo-GR_IV_01",
+        "demo-AB_CD_01",
         "no path separators in cache keys"
     );
     assert_eq!(cam.details().await.unwrap().summary, summary);
@@ -559,7 +559,7 @@ async fn free_space_is_read_again_on_every_call() {
     let free = |details: &openptp_core::model::CameraDetails| details.storages[0].free_bytes;
     let before = free(&cam.details().await.unwrap());
     let dng = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.DNG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.DNG")
         .unwrap();
     cam.delete(dng).await.unwrap();
     assert_eq!(free(&cam.details().await.unwrap()), before + 3000);
@@ -597,16 +597,16 @@ async fn file_helpers_match_the_listing() {
 fn create_only_accepts_paths_inside_a_storage() {
     let tmp = tempfile::tempdir().unwrap();
     for bad in [
-        "R0000001.JPG",
-        "../outside/R0000001.JPG",
-        "/abs/R0000001.JPG",
+        "IMG_0001.JPG",
+        "../outside/IMG_0001.JPG",
+        "/abs/IMG_0001.JPG",
         "SD card/../../R1.JPG",
     ] {
         let err = MockCamera::create(tmp.path(), [(bad, b"x".as_slice())], MockOptions::default())
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::InvalidInput, "{bad}");
     }
-    assert!(!tmp.path().join("R0000001.JPG").exists());
+    assert!(!tmp.path().join("IMG_0001.JPG").exists());
     assert!(!tmp.path().parent().unwrap().join("outside").exists());
 }
 
@@ -615,7 +615,7 @@ async fn closing_makes_every_call_fail_with_not_connected() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = sample(tmp.path(), MockOptions::default());
     let jpeg = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     cam.close().await.unwrap();
     cam.close().await.unwrap();
@@ -650,7 +650,7 @@ async fn closing_makes_every_call_fail_with_not_connected() {
     );
     assert!(
         tmp.path()
-            .join("Internal memory/DCIM/100RICOH/R0000001.JPG")
+            .join("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
             .exists(),
         "nothing was deleted"
     );
@@ -710,7 +710,7 @@ async fn a_simulated_disconnect_fails_calls_until_closed() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = sample(tmp.path(), MockOptions::default());
     let jpeg = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0000001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     cam.simulate_disconnect();
     let err = cam.read_range(jpeg, 0, 4).await.unwrap_err();

@@ -5,19 +5,24 @@
 #
 # TAG+="uaccess" asks systemd-logind to give the active local session access to the device
 # node. 73-seat-late.rules acts on the tag, so this file must sort before 73. It must also sort
-# after 50-udev-default.rules, which imports the usb_id builtin that sets ID_USB_INTERFACES.
+# after 50-udev-default.rules, which imports the usb_id builtin (it sets ID_USB_INTERFACES) and
+# the hardware database (libmtp's 69-libmtp.hwdb sets ID_MTP_DEVICE there).
 #
-# Only USB device nodes (/dev/bus/usb/BBB/DDD) are matched, never interfaces or disks.
+# Only USB device nodes (/dev/bus/usb/BBB/DDD) are matched, never interfaces or disks. Nothing
+# here is for one maker: for a camera that neither rule below matches, the permission error
+# OpenPTP shows includes a rule for that camera's USB vendor id.
 
 ACTION=="remove", GOTO="openptp_camera_end"
 SUBSYSTEM!="usb", GOTO="openptp_camera_end"
 ENV{DEVTYPE}!="usb_device", GOTO="openptp_camera_end"
 
-# Ricoh Imaging (GR III, GR IIIx, GR IV and current Pentax bodies) and older Ricoh devices.
-ATTR{idVendor}=="25fb", TAG+="uaccess"
-ATTR{idVendor}=="05ca", TAG+="uaccess"
-
 # Any device with a Still Image Capture (PTP) interface: class 06, subclass 01, protocol 01.
+# It is the standard camera interface, and many cameras keep it in MTP mode too.
 ENV{ID_USB_INTERFACES}=="*:060101:*", TAG+="uaccess"
+
+# MTP devices without that interface (Android-based cameras and phones, for example) that
+# libmtp's hardware database lists. Devices libmtp only recognises by probing them are flagged
+# in 69-libmtp.rules, after this file has run.
+ENV{ID_MTP_DEVICE}=="1", TAG+="uaccess"
 
 LABEL="openptp_camera_end"

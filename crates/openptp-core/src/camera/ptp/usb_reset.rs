@@ -1,6 +1,7 @@
 //! Last-resort recovery: a real USB port reset, which makes the camera re-enumerate. Used when a
 //! session can't be opened even after `mtp-rs` drained a dead process's leftover data phase and
-//! the camera refused the Still Image class reset (the GR IV answers that with a pipe error).
+//! the camera refused the Still Image class reset (some cameras, such as the Ricoh GR IV, answer
+//! that with a pipe error).
 
 use nusb::MaybeFuture;
 
@@ -139,8 +140,8 @@ mod tests {
     fn cam(location_id: u64, serial: Option<&str>) -> Candidate {
         Candidate {
             location_id,
-            vendor_id: 0x25fb,
-            product_id: 0x2123,
+            vendor_id: 0x1234,
+            product_id: 0x5678,
             serial: serial.map(str::to_string),
         }
     }
@@ -148,8 +149,8 @@ mod tests {
     fn target(location_id: u64, serial: Option<&str>) -> ResetTarget {
         ResetTarget {
             location_id,
-            vendor_id: 0x25fb,
-            product_id: 0x2123,
+            vendor_id: 0x1234,
+            product_id: 0x5678,
             serial: serial.map(str::to_string),
         }
     }

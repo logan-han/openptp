@@ -225,7 +225,7 @@ mod tests {
             handle: 5,
             storage_id: 1,
             parent: 0,
-            folder: "DCIM/100RICOH".into(),
+            folder: "DCIM/100MEDIA".into(),
             filename: name.into(),
             format: FileFormat::from_filename(name),
             size: 10,
@@ -241,22 +241,22 @@ mod tests {
     #[test]
     fn default_names_use_the_suffix() {
         assert_eq!(
-            output_name(&source("R0001234.JPG"), None, "_crop"),
-            "R0001234_crop.jpg"
+            output_name(&source("IMG_1234.JPG"), None, "_crop"),
+            "IMG_1234_crop.jpg"
         );
         assert_eq!(
-            output_name(&source("R0001234.DNG"), Some("  "), "-sq"),
-            "R0001234-sq.jpg"
+            output_name(&source("IMG_1234.DNG"), Some("  "), "-sq"),
+            "IMG_1234-sq.jpg"
         );
         assert_eq!(
-            output_name(&source("R0001234.JPG"), None, ""),
-            "R0001234.jpg"
+            output_name(&source("IMG_1234.JPG"), None, ""),
+            "IMG_1234.jpg"
         );
     }
 
     #[test]
     fn requested_names_are_sanitised_and_end_in_jpg() {
-        let src = source("R0001234.JPG");
+        let src = source("IMG_1234.JPG");
         assert_eq!(output_name(&src, Some("Beach.JPEG"), "_crop"), "Beach.JPEG");
         assert_eq!(output_name(&src, Some("beach"), "_crop"), "beach.jpg");
         assert_eq!(

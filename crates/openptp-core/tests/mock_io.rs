@@ -19,12 +19,12 @@ fn bytes(len: usize, seed: u8) -> Vec<u8> {
         .collect()
 }
 
-const JPEG: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
-const BIG: &str = "Internal memory/DCIM/100RICOH/R0000002.DNG";
-const OTHER_BIG: &str = "Internal memory/DCIM/100RICOH/R0000003.DNG";
-const MOVIE: &str = "Internal memory/DCIM/100RICOH/R0000004.MOV";
-const EMPTY: &str = "Internal memory/DCIM/100RICOH/R0000005.JPG";
-const FOLDER: &str = "Internal memory/DCIM/100RICOH";
+const JPEG: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
+const BIG: &str = "Internal memory/DCIM/100MEDIA/IMG_0002.DNG";
+const OTHER_BIG: &str = "Internal memory/DCIM/100MEDIA/IMG_0003.DNG";
+const MOVIE: &str = "Internal memory/DCIM/100MEDIA/IMG_0004.MOV";
+const EMPTY: &str = "Internal memory/DCIM/100MEDIA/IMG_0005.JPG";
+const FOLDER: &str = "Internal memory/DCIM/100MEDIA";
 
 fn camera(root: &Path, opts: MockOptions) -> MockCamera {
     MockCamera::create(
@@ -483,15 +483,15 @@ async fn camera_thumbnails_come_from_the_embedded_exif_thumbnail() {
     let cam = MockCamera::create(
         tmp.path(),
         [
-            ("SD card/DCIM/R0000001.JPG", &with_thumb),
-            ("SD card/DCIM/R0000002.JPG", &without),
+            ("SD card/DCIM/IMG_0001.JPG", &with_thumb),
+            ("SD card/DCIM/IMG_0002.JPG", &without),
         ],
         MockOptions::default(),
     )
     .unwrap();
 
     let thumb = cam
-        .camera_thumbnail(handle(&cam, "SD card/DCIM/R0000001.JPG"))
+        .camera_thumbnail(handle(&cam, "SD card/DCIM/IMG_0001.JPG"))
         .await
         .unwrap()
         .unwrap();
@@ -502,7 +502,7 @@ async fn camera_thumbnails_come_from_the_embedded_exif_thumbnail() {
     assert!(thumb.starts_with(&[0xFF, 0xD8]));
     assert!(thumb.len() < with_thumb.len());
     assert_eq!(
-        cam.camera_thumbnail(handle(&cam, "SD card/DCIM/R0000002.JPG"))
+        cam.camera_thumbnail(handle(&cam, "SD card/DCIM/IMG_0002.JPG"))
             .await
             .unwrap(),
         None

@@ -22,9 +22,9 @@ use media_support::{
     Probe,
 };
 
-const JPEG: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
-const RAW: &str = "Internal memory/DCIM/100RICOH/R0000001.DNG";
-const MOVIE: &str = "Internal memory/DCIM/100RICOH/R0000002.MOV";
+const JPEG: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
+const RAW: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.DNG";
+const MOVIE: &str = "Internal memory/DCIM/100MEDIA/IMG_0002.MOV";
 const SUFFIX: &str = "_crop";
 
 fn exif(orientation: u16) -> FixtureExif {
@@ -132,13 +132,13 @@ async fn crops_a_rotated_jpeg_into_a_new_file() {
     assert_eq!((result.width, result.height), (320, 240));
     assert_eq!(
         PathBuf::from(&result.path),
-        s.dest.join("R0000001_crop.jpg")
+        s.dest.join("IMG_0001_crop.jpg")
     );
     let saved = fs::read(&result.path).unwrap();
     assert_eq!(decode_rgb(&saved).dimensions(), (320, 240));
     let exif = exif_summary(&saved).expect("EXIF carried over");
     assert_eq!(exif.orientation.unwrap_or(1), 1, "the pixels are upright");
-    assert_eq!(exif.model.as_deref(), Some("RICOH GR IV"));
+    assert_eq!(exif.model.as_deref(), Some("Fixture Camera"));
     assert!(about_the_same(
         mtime_of(Path::new(&result.path)),
         local(2026, 11, 1, 9, 30, 0)
@@ -171,7 +171,7 @@ async fn crops_never_overwrite() {
     let s = setup(MockOptions::default());
     let source = s.cam.file(JPEG);
     fs::create_dir_all(&s.dest).unwrap();
-    fs::write(s.dest.join("R0000001_crop.jpg"), b"an earlier crop").unwrap();
+    fs::write(s.dest.join("IMG_0001_crop.jpg"), b"an earlier crop").unwrap();
     let first = s
         .crop(&source, Vec::new(), s.request(&source, MIDDLE, 0))
         .await
@@ -182,14 +182,14 @@ async fn crops_never_overwrite() {
         .unwrap();
     assert_eq!(
         PathBuf::from(first.path),
-        s.dest.join("R0000001_crop-1.jpg")
+        s.dest.join("IMG_0001_crop-1.jpg")
     );
     assert_eq!(
         PathBuf::from(second.path),
-        s.dest.join("R0000001_crop-2.jpg")
+        s.dest.join("IMG_0001_crop-2.jpg")
     );
     assert_eq!(
-        fs::read(s.dest.join("R0000001_crop.jpg")).unwrap(),
+        fs::read(s.dest.join("IMG_0001_crop.jpg")).unwrap(),
         b"an earlier crop"
     );
     // The original was downloaded once and reused from the cache.
@@ -223,7 +223,7 @@ async fn originals_are_deleted_only_after_the_crop_is_saved() {
     let s = setup(MockOptions::default());
     let source = s.cam.file(JPEG);
     let raw = s.cam.file(RAW);
-    let crop_path = s.dest.join("R0000001_crop.jpg");
+    let crop_path = s.dest.join("IMG_0001_crop.jpg");
     let seen = Arc::new(Mutex::new(Vec::new()));
     {
         let (seen, crop_path) = (seen.clone(), crop_path.clone());
@@ -269,7 +269,7 @@ async fn delete_failures_are_reported_and_the_crop_kept() {
     let failure = &result.delete_failures[0];
     assert_eq!(
         (failure.handle, failure.filename.as_str()),
-        (raw.handle, "R0000001.DNG")
+        (raw.handle, "IMG_0001.DNG")
     );
     assert_eq!(failure.message, "This file is protected on the camera.");
     assert_eq!(failure.kind, openptp_core::ErrorKind::WriteProtected);
@@ -329,12 +329,12 @@ async fn dng_crops_use_the_embedded_preview() {
     assert_eq!((result.width, result.height), (800, 600));
     assert_eq!(
         PathBuf::from(&result.path),
-        s.dest.join("R0000001_crop.jpg")
+        s.dest.join("IMG_0001_crop.jpg")
     );
     let saved = fs::read(&result.path).unwrap();
     assert_eq!(
         exif_summary(&saved).and_then(|e| e.model).as_deref(),
-        Some("RICOH GR IV")
+        Some("Fixture Camera")
     );
     assert_eq!(markers(&decode_rgb(&saved)), expected_markers(1, 0, false));
 }

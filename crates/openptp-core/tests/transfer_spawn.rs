@@ -16,9 +16,9 @@ use openptp_core::CancelToken;
 
 use media_support::{bytes, camera, media, request};
 
-const PHOTO: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
-const SECOND: &str = "Internal memory/DCIM/100RICOH/R0000002.JPG";
-const BIG: &str = "Internal memory/DCIM/100RICOH/R0000003.MOV";
+const PHOTO: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
+const SECOND: &str = "Internal memory/DCIM/100MEDIA/IMG_0002.JPG";
+const BIG: &str = "Internal memory/DCIM/100MEDIA/IMG_0003.MOV";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn every_pipeline_and_job_runs_on_spawned_tasks() {

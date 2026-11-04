@@ -91,7 +91,7 @@ impl CoreError {
         Self::new(ErrorKind::Image, message)
     }
 
-    /// Local filesystem error with context, e.g. `CoreError::io("Couldn't write R0001234.JPG", err)`.
+    /// Local filesystem error with context, e.g. `CoreError::io("Couldn't write IMG_1234.JPG", err)`.
     pub fn io(context: impl Into<String>, err: std::io::Error) -> Self {
         Self::new(ErrorKind::Io, context).with_detail(err.to_string())
     }

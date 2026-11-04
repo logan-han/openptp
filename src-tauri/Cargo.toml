@@ -1,6 +1,6 @@
 [package]
 name = "openptp"
-description = "Move, cull and crop photos straight off your Ricoh GR (PTP/MTP cameras) on macOS and Linux"
+description = "Move, cull and crop photos straight off any PTP/MTP camera over USB, on macOS and Linux"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
