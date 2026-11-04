@@ -115,8 +115,17 @@ export function makeExif(overrides: Partial<ExifSummary> = {}): ExifSummary {
   };
 }
 
-export function makeMetadata(item: PhotoItem, exif: Partial<ExifSummary> | null = {}): ItemMetadata {
-  return { file: item.files[0], exif: exif === null ? null : makeExif(exif) };
+export function makeMetadata(
+  item: PhotoItem,
+  exif: Partial<ExifSummary> | null = {},
+  cropSource: { width: number; height: number } | null = null,
+): ItemMetadata {
+  return {
+    file: item.files[0],
+    exif: exif === null ? null : makeExif(exif),
+    cropSourceWidth: cropSource?.width ?? null,
+    cropSourceHeight: cropSource?.height ?? null,
+  };
 }
 
 export const SETTINGS: Settings = {

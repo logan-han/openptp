@@ -57,7 +57,12 @@ export interface StorageSummary {
   kind: StorageKind;
   capacityBytes: number;
   freeBytes: number;
+  /**
+   * The camera refuses to delete files on this store (PTP ReadOnlyWithoutDeletion). A store
+   * that only refuses new files is not read-only here, so Move and Delete stay available.
+   */
   readOnly: boolean;
+  /** False for non-photo stores such as the GR's "Software License" store. */
   isMedia: boolean;
 }
 
@@ -88,7 +93,13 @@ export type CameraDate = string;
 export interface CameraFile {
   handle: number;
   storageId: number;
+  /**
+   * Parent folder handle, 0 for the storage root. When the camera couldn't describe a parent
+   * folder this keeps its raw handle, and `folder` holds only the part of the path that could
+   * be resolved (possibly empty).
+   */
   parent: number;
+  /** "DCIM/102RICOH" */
   folder: string;
   filename: string;
   format: FileFormat;
@@ -130,8 +141,10 @@ export interface CatalogProgress {
 
 export interface Catalog {
   session: number;
+  /** The files of the storages that were listed, grouped into shots. */
   items: PhotoItem[];
   fileCount: number;
+  /** Every storage on the camera with fresh free space, not only the ones listed. */
   storages: StorageSummary[];
 }
 
@@ -146,14 +159,22 @@ export interface ExifSummary {
   iso: number | null;
   exposureBias: number | null;
   capturedAt: CameraDate | null;
+  /** Stored pixel size, before EXIF orientation: swap for orientations 5 to 8. */
   width: number | null;
   height: number | null;
+  /** EXIF orientation 1..8. */
   orientation: number | null;
 }
 
 export interface ItemMetadata {
   file: CameraFile;
   exif: ExifSummary | null;
+  /**
+   * Size of the picture a crop is cut from, as displayed (after EXIF orientation): the image
+   * itself for JPEG and PNG, the largest embedded preview for DNG. Null when unknown.
+   */
+  cropSourceWidth: number | null;
+  cropSourceHeight: number | null;
 }
 
 export type TransferMode = "copy" | "move";
@@ -171,10 +192,15 @@ export interface TransferRequest {
 
 export type FileStatus = "copied" | "moved" | "skipped" | "copiedNotDeleted" | "failed";
 
+/** A file that a transfer, delete or crop couldn't deal with completely. */
 export interface FileFailure {
   handle: number;
   filename: string;
+  kind: ErrorKind;
+  /** Plain sentence saying what happened. */
   message: string;
+  /** Technical detail (PTP response code, OS error). */
+  detail: string | null;
 }
 
 export interface TransferOutcome {
@@ -188,6 +214,7 @@ export interface TransferOutcome {
   bytesTransferred: number;
   cancelled: boolean;
   destinationDir: string;
+  /** One entry for every failed and every copiedNotDeleted file, saying what happened. */
   failures: FileFailure[];
   /** Gone from the camera: drop from the grid. */
   removedHandles: number[];
@@ -291,5 +318,8 @@ export interface CameraDisconnectedEvent {
   reason: string;
 }
 
-/** Culling marks, kept in the frontend per session. */
+/**
+ * Culling marks. The frontend keeps them in localStorage, keyed by camera serial, storage,
+ * folder and base name, so they survive reconnecting and restarting GRab.
+ */
 export type Mark = "pick" | "reject";

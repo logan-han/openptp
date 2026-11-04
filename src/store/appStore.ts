@@ -97,12 +97,19 @@ export function defaultScope(storages: readonly StorageSummary[]): StorageScope 
   return media.length === 1 ? media[0].id : "all";
 }
 
-/** Human summary of per-file failures for a toast. */
+/** Human summary of per-file failures for a toast: one sentence for protected files, else the first problem. */
 export function failureSummary(failed: readonly FileFailure[]): string {
   if (failed.length === 0) return "";
-  const first = failed[0];
-  const lead = first.message.includes(first.filename) ? first.message : `${first.filename}: ${first.message}`;
-  return failed.length === 1 ? lead : `${lead} (and ${formatNumber(failed.length - 1)} more)`;
+  const [first] = failed;
+  const more = failed.length - 1;
+  if (failed.every((f) => f.kind === "writeProtected")) {
+    const name = first.filename || "This file";
+    return more === 0
+      ? `${name} is protected on the camera.`
+      : `${name} and ${plural(more, "other file")} are protected on the camera.`;
+  }
+  const lead = first.filename ? `${first.filename}: ${first.message}` : first.message;
+  return more === 0 ? lead : `${lead} (and ${formatNumber(more)} more)`;
 }
 
 export function createAppStore(backend: Backend, options: StoreOptions = {}): StoreApi<AppState> {

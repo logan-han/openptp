@@ -109,7 +109,6 @@ async fn demo_camera_through_the_connection() {
     assert!(details.capabilities.can_delete);
 
     let paired = CatalogScope {
-        show_hidden_storages: false,
         pair_raw_jpeg: true,
     };
     let updates = Mutex::new(0_u32);
@@ -144,7 +143,6 @@ async fn demo_camera_through_the_connection() {
     assert_eq!(file.filename, movie.filename);
 
     let unpaired = CatalogScope {
-        show_hidden_storages: false,
         pair_raw_jpeg: false,
     };
     let flat = link
@@ -254,6 +252,16 @@ async fn demo_camera_end_to_end() {
     let metadata = state.item_metadata(first).await.unwrap();
     assert_eq!(metadata.file.handle, first);
     assert!(metadata.exif.is_some());
+    let raw_metadata = state.item_metadata(raw_only.primary).await.unwrap();
+    let (pw, ph) = dimensions(&dng_preview);
+    assert_eq!(
+        raw_metadata
+            .crop_source_width
+            .zip(raw_metadata.crop_source_height)
+            .map(|(w, h)| w > h),
+        Some(pw > ph),
+        "a DNG is cropped from its preview, shown the same way round"
+    );
 
     // Copy two files: they stay on the camera.
     let copy = transfer(
@@ -342,7 +350,20 @@ async fn demo_camera_end_to_end() {
         .unwrap();
     assert!(Path::new(&crop.path).is_file());
     assert!(crop.path.ends_with("_crop.jpg"), "{}", crop.path);
-    assert!(crop.width > 0 && crop.height > 0);
+    // The crop editor's readout comes from the metadata's crop source size.
+    let source_meta = state.item_metadata(source).await.unwrap();
+    let (width, height) = source_meta
+        .crop_source_width
+        .zip(source_meta.crop_source_height)
+        .expect("the size the crop is cut from");
+    let middle_half = |size: u32| {
+        let size = f64::from(size);
+        ((0.75 * size).round() - (0.25 * size).round()) as u32
+    };
+    assert_eq!(
+        (crop.width, crop.height),
+        (middle_half(width), middle_half(height))
+    );
     assert!(crop.deleted.is_empty());
     assert!(state.image(MediaKind::Thumb, session, source).await.is_ok());
 

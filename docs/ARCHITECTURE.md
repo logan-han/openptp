@@ -55,7 +55,12 @@ src/
 - **Commands**: `src-tauri/src/commands.rs`. Tauri maps snake_case args to camelCase in JS. Errors reject with `ApiError` (`{kind, message, detail}`).
 - **Events**: `cameras-changed` (payload `CameraSummary[]`), `camera-disconnected` (`{id, reason}`).
 - **Streaming**: `load_catalog` and `start_transfer` take a Tauri `Channel` for progress.
-- **Media URLs**: `grab://localhost/<session>/thumb/<handle>?v=<size-filename>` and `.../preview/...`. `session` changes on every connect, so the webview never shows a stale image.
+- **Catalogue**: `load_catalog([])` lists every media storage; the UI asks for a hidden storage (the GR's licence store) by id when it is opened. `Catalog.storages` always lists every storage with fresh free space. The app keeps the files of the latest listing of each storage, so commands and media URLs work for every tile the UI shows.
+- **Failures**: `FileFailure` carries `kind`, `message` and `detail` like `CoreError`. `TransferOutcome.failures` explains every `failed` and every `copiedNotDeleted` file.
+- **Media URLs**: `grab://localhost/<session>/thumb/<handle>?v=<cache buster>` and `.../preview/...` (`http://grab.localhost/...` on webviews that need it). Session numbers start from the Unix time in milliseconds and go up on every connect, so URLs never repeat across connects or launches and the webview never shows a stale image. `v` (the UI uses `<size>-<filename>`) is opaque: it is never parsed or validated, and the viewer appends `~retryN` to force a fresh request.
+  - 200 `image/jpeg` with `Cache-Control: max-age=31536000, immutable`.
+  - 404 when there is no picture (the UI shows a placeholder), 409 for an old session, 503 when disconnected, 400 for a path that isn't a media URL, 405 for a method other than GET or HEAD, 500 otherwise.
+  - Failures carry a short plain-text body and `Cache-Control: no-store`, so the webview asks again next time. Every response has `Access-Control-Allow-Origin: *`.
 
 ## Ricoh GR IV facts (from libgphoto2 PRs #1305/#1306 and libmtp #392)
 

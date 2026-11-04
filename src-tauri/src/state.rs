@@ -203,17 +203,15 @@ impl AppState {
     // Catalogue and media
     // -----------------------------------------------------------------------------------------
 
-    /// Catalogue `storage_ids` (every visible storage when empty) with the current pairing
+    /// Catalogue `storage_ids` (every media storage when empty) with the current pairing
     /// setting and remember its files for media URLs and later commands.
     pub async fn load_catalog(
         &self,
         storage_ids: &[u32],
         progress: ProgressFn<'_>,
     ) -> CoreResult<Catalog> {
-        let settings = self.settings();
         let scope = CatalogScope {
-            show_hidden_storages: settings.show_hidden_storages,
-            pair_raw_jpeg: settings.pair_raw_jpeg,
+            pair_raw_jpeg: self.settings().pair_raw_jpeg,
         };
         self.link.load_catalog(storage_ids, scope, progress).await
     }

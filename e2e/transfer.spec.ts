@@ -43,10 +43,13 @@ test("moving a protected photo copies it, keeps it on the camera and says why", 
   await page.getByTestId("move-button").click();
   const panel = page.getByTestId("transfer-panel");
   await expect(page.getByTestId("transfer-summary")).toHaveText("Copied 1 file to ~/Pictures/GRab");
-  await expect(panel).toContainText("1 file copied but not deleted from the camera");
+  await expect(panel).toContainText("1 file copied but not deleted from the camera, because it's protected");
   await panel.getByRole("button", { name: "Show the problem" }).click();
-  await expect(page.getByTestId("failure-list")).toContainText("R0000083.JPG");
-  await expect(page.getByTestId("failure-list")).toContainText("protected");
+  const problem = page.getByTestId("failure-list").locator("li");
+  await expect(problem).toHaveAttribute("data-kind", "writeProtected");
+  await expect(problem).toContainText("R0000083.JPG");
+  await expect(problem).toContainText("Copied, but the camera didn't delete it: This file is protected on the camera.");
+  await expect(problem.locator(".failure-detail")).toContainText("ObjectWriteProtected (0x200D)");
   await expect(tile(page, "R0000083")).toBeVisible();
 });
 

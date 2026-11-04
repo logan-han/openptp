@@ -205,6 +205,14 @@ async fn move_onto_a_same_sized_different_file_keeps_both_and_the_camera_copy() 
     assert!(run.outcome.removed_handles.is_empty());
     assert_eq!(run.outcome.not_deleted, 1);
     assert_eq!(run.outcome.bytes_transferred, SIZE as u64);
+    let kept = &run.outcome.failures;
+    assert_eq!(kept.len(), 1, "listed with why it stayed on the camera");
+    assert_eq!(kept[0].message, message);
+    assert_eq!(kept[0].kind, grab_core::ErrorKind::Io);
+    assert!(kept[0]
+        .detail
+        .as_deref()
+        .is_some_and(|detail| detail.contains("different bytes")));
 
     // Moving again finds the copy saved last time and finishes the move.
     let again = s

@@ -3,7 +3,8 @@
 //! Thumbnail pipeline (cheapest first):
 //! 1. Cache hit.
 //! 2. If the camera can read ranges: read the first 128 KiB of the file once; take EXIF
-//!    orientation + summary from it (store `Meta`), and the embedded EXIF/DNG thumbnail.
+//!    orientation + summary and the crop source size from it (store `Meta`), and the embedded
+//!    EXIF/DNG thumbnail.
 //! 3. Else / no embedded thumbnail: `Camera::camera_thumbnail` (PTP GetThumb).
 //! 4. Else, for previewable formats: the full preview path, downscaled.
 //!
@@ -15,7 +16,8 @@
 //!
 //! Details:
 //! - The head is only read for formats that can carry EXIF (JPEG, DNG and TIFF-based RAW,
-//!   TIFF). When the original is already cached, its head is read from disk instead.
+//!   TIFF), and for PNG metadata (its size). When the original is already cached, its head
+//!   is read from disk instead.
 //! - A DNG preview is found from the first 256 KiB (the IFDs) and only the largest preview's
 //!   bytes are fetched with ranged reads. The whole file is downloaded instead when the camera
 //!   can't read ranges or the located preview doesn't decode.
@@ -40,6 +42,8 @@ use crate::model::{CameraFile, ExifSummary, FileFormat, ItemMetadata};
 
 /// Bytes read from the start of a file for its EXIF, orientation and embedded thumbnail.
 const HEAD_LEN: u32 = 128 * 1024;
+/// A PNG's size is in its IHDR chunk, straight after the signature.
+const PNG_HEAD_LEN: u32 = 64;
 /// Bytes read from the start of a DNG to find its previews; its IFDs come first.
 const DNG_HEAD_LEN: u32 = 256 * 1024;
 const THUMB_QUALITY: u8 = 82;
@@ -170,7 +174,8 @@ impl MediaService {
         )
     }
 
-    /// File info plus EXIF summary (from the cached head/original when possible).
+    /// File info plus EXIF summary and crop source size (from the cached head/original when
+    /// possible).
     ///
     /// Order: the `Meta` entry the thumbnail pipeline stored, else the head of the cached
     /// original, else a ranged read of the head (stored as `Meta`). When none of that works
@@ -183,7 +188,7 @@ impl MediaService {
                 Ok(cached) => {
                     return Ok(ItemMetadata {
                         file: file.clone(),
-                        exif: cached.exif,
+                        ..cached
                     })
                 }
                 Err(err) => {
@@ -191,22 +196,17 @@ impl MediaService {
                 }
             }
         }
-        let file_only = || ItemMetadata {
-            file: file.clone(),
-            exif: None,
-        };
-        if !carries_exif(file.format) {
+        let file_only = || HeadFacts::default().metadata(file);
+        if !carries_exif(file.format) && file.format != FileFormat::Png {
             return Ok(file_only());
         }
-        let Some(head) = self.head(cam, &key, file, HEAD_LEN).await? else {
+        let Some(head) = self.head(cam, &key, file, head_len(file.format)).await? else {
             return Ok(file_only());
         };
-        let exif = blocking(move || imaging::exif_summary(&head)).await?;
-        self.remember_exif(&key, file, exif.clone()).await;
-        Ok(ItemMetadata {
-            file: file.clone(),
-            exif,
-        })
+        let format = file.format;
+        let facts = blocking(move || HeadFacts::read(&head, format)).await?;
+        self.remember(&key, file, &facts).await;
+        Ok(facts.metadata(file))
     }
 
     /// Forget everything cached for a file that is no longer on the camera.
@@ -229,9 +229,10 @@ impl MediaService {
     ) -> CoreResult<Vec<u8>> {
         let mut orientation = None;
         if carries_exif(file.format) {
-            if let Some(head) = self.head(cam, key, file, HEAD_LEN).await? {
-                let probe = blocking(move || probe_head(&head)).await?;
-                self.remember_exif(key, file, probe.exif).await;
+            if let Some(head) = self.head(cam, key, file, head_len(file.format)).await? {
+                let format = file.format;
+                let probe = blocking(move || probe_head(&head, format)).await?;
+                self.remember(key, file, &probe.facts).await;
                 orientation = probe.orientation;
                 if let Some(thumb) = probe.thumbnail {
                     return Ok(thumb);
@@ -417,12 +418,9 @@ impl MediaService {
         read_range_or_none(cam, file, 0, len).await
     }
 
-    /// Store the EXIF found in a head as the file's `Meta` entry.
-    async fn remember_exif(&self, key: &str, file: &CameraFile, exif: Option<ExifSummary>) {
-        let meta = ItemMetadata {
-            file: file.clone(),
-            exif,
-        };
+    /// Store what a head says about a file as its `Meta` entry.
+    async fn remember(&self, key: &str, file: &CameraFile, facts: &HeadFacts) {
+        let meta = facts.clone().metadata(file);
         let stored = match serde_json::to_vec(&meta) {
             Ok(json) => self
                 .cache
@@ -487,16 +485,49 @@ fn carries_exif(format: FileFormat) -> bool {
     )
 }
 
-/// What the head of a file gives: EXIF for the info panel, the orientation, and the embedded
-/// thumbnail rendered for the grid.
-struct HeadProbe {
+/// How much of the start of a file to read for its metadata and embedded thumbnail.
+fn head_len(format: FileFormat) -> u32 {
+    match format {
+        FileFormat::Png => PNG_HEAD_LEN,
+        _ => HEAD_LEN,
+    }
+}
+
+/// What the head of a file says for the info panel and the crop editor.
+#[derive(Debug, Clone, Default)]
+struct HeadFacts {
     exif: Option<ExifSummary>,
+    crop_source: Option<(u32, u32)>,
+}
+
+impl HeadFacts {
+    fn read(head: &[u8], format: FileFormat) -> HeadFacts {
+        HeadFacts {
+            exif: imaging::exif_summary(head),
+            crop_source: imaging::crop_source_size(head, format),
+        }
+    }
+
+    fn metadata(self, file: &CameraFile) -> ItemMetadata {
+        ItemMetadata {
+            file: file.clone(),
+            exif: self.exif,
+            crop_source_width: self.crop_source.map(|(width, _)| width),
+            crop_source_height: self.crop_source.map(|(_, height)| height),
+        }
+    }
+}
+
+/// What the head of a file gives: metadata, the orientation, and the embedded thumbnail
+/// rendered for the grid.
+struct HeadProbe {
+    facts: HeadFacts,
     orientation: Option<u16>,
     thumbnail: Option<Vec<u8>>,
 }
 
-fn probe_head(head: &[u8]) -> HeadProbe {
-    let exif = imaging::exif_summary(head);
+fn probe_head(head: &[u8], format: FileFormat) -> HeadProbe {
+    let facts = HeadFacts::read(head, format);
     let orientation = imaging::orientation_of(head);
     let thumbnail =
         imaging::embedded_thumbnail(head).and_then(|stored| {
@@ -514,7 +545,7 @@ fn probe_head(head: &[u8]) -> HeadProbe {
             }
         });
     HeadProbe {
-        exif,
+        facts,
         orientation,
         thumbnail,
     }

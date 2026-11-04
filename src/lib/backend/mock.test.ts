@@ -172,7 +172,11 @@ describe("mock backend", () => {
     expect(outcome).toMatchObject({ moved: 2, notDeleted: 1, failed: 0, cancelled: false });
     expect(outcome.removedHandles.sort()).toEqual(normal.files.map((f) => f.handle).sort());
     expect(outcome.failures).toHaveLength(1);
-    expect(outcome.failures[0].message).toContain("protected");
+    expect(outcome.failures[0]).toMatchObject({
+      handle: prot.primary,
+      kind: "writeProtected",
+      message: "Copied, but the camera didn't delete it: This file is protected on the camera.",
+    });
     expect(outcome.savedPaths[0]).toBe(`/Users/sam/Pictures/GRab/${normal.capturedAt!.slice(0, 10)}/${normal.files[0].filename}`);
     expect(backend.controls.fileNames()).not.toContain(normal.files[0].filename);
     expect(backend.controls.fileNames()).toContain(prot.files[0].filename);
@@ -231,7 +235,15 @@ describe("mock backend", () => {
     const normal = items.find((i) => !i.protected)!;
     const outcome = await backend.deleteFiles([...prot.files, ...normal.files].map((f) => f.handle));
     expect(outcome.deleted).toEqual(normal.files.map((f) => f.handle));
-    expect(outcome.failed).toEqual([{ handle: prot.primary, filename: prot.files[0].filename, message: `${prot.files[0].filename} is protected on the camera.` }]);
+    expect(outcome.failed).toEqual([
+      {
+        handle: prot.primary,
+        filename: prot.files[0].filename,
+        kind: "writeProtected",
+        message: "This file is protected on the camera.",
+        detail: "DeleteObject (0x100B) answered ObjectWriteProtected (0x200D)",
+      },
+    ]);
 
     const noDelete = make("nodelete");
     const [c2] = await noDelete.listCameras();

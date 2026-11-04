@@ -6,7 +6,7 @@
 //! I/O. A slow download therefore never holds up a disconnect, and the watched camera can drop
 //! a lost connection from inside the call that noticed it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
@@ -38,7 +38,8 @@ struct Connection {
     camera: Arc<dyn Camera>,
     details: CameraDetails,
     session: u64,
-    /// Files of the last catalogue by handle, minus those deleted or moved since.
+    /// Files by handle, from the latest listing of each storage, minus those deleted or moved
+    /// since.
     files: HashMap<u32, CameraFile>,
     closing: CancelToken,
 }
@@ -77,10 +78,9 @@ impl std::fmt::Debug for Connected {
     }
 }
 
-/// Which storages a catalogue covers and how files are grouped (from the settings).
+/// How a catalogue groups files (from the settings).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct CatalogScope {
-    pub show_hidden_storages: bool,
     pub pair_raw_jpeg: bool,
 }
 
@@ -105,7 +105,7 @@ struct Inner {
     jobs: Mutex<HashMap<String, Job>>,
     /// Serialises connecting and disconnecting.
     lifecycle: tokio::sync::Mutex<()>,
-    /// Serialises catalogue loads, so the file index matches the last catalogue returned.
+    /// Serialises catalogue loads, so the file index matches the catalogues returned.
     catalogue: tokio::sync::Mutex<()>,
     /// Serialises hotplug refreshes, so camera lists reach the UI in the order they were read.
     hotplug: tokio::sync::Mutex<()>,
@@ -323,8 +323,10 @@ impl CameraLink {
         }
     }
 
-    /// List the storages chosen by `storage_ids` (every visible storage when empty), group the
-    /// files into items and make them the file index.
+    /// List the storages chosen by `storage_ids` (every media storage when empty) and group
+    /// the files into items. Their files replace those storages' entries in the file index;
+    /// files of storages not listed this time stay, as they do in the UI, unless the storage
+    /// has gone. The catalogue's `storages` are all of the camera's, with fresh free space.
     pub async fn load_catalog(
         &self,
         storage_ids: &[u32],
@@ -336,7 +338,7 @@ impl CameraLink {
         let started = Instant::now();
         let mut details = conn.camera.details().await?;
         details.session = conn.session;
-        let storages = select_storages(&details.storages, storage_ids, scope.show_hidden_storages)?;
+        let storages = select_storages(&details.storages, storage_ids)?;
         let mut files = Vec::new();
         for storage in &storages {
             let listed = conn.camera.list_files(storage.id, progress).await?;
@@ -363,8 +365,15 @@ impl CameraLink {
                     CoreError::not_connected()
                         .with_detail("The connection changed while the catalogue was loading")
                 })?;
-            current.files = files.iter().map(|f| (f.handle, f.clone())).collect();
-            current.details = details;
+            let listed: HashSet<u32> = storages.iter().map(|s| s.id).collect();
+            let present: HashSet<u32> = details.storages.iter().map(|s| s.id).collect();
+            current
+                .files
+                .retain(|_, f| !listed.contains(&f.storage_id) && present.contains(&f.storage_id));
+            current
+                .files
+                .extend(files.iter().map(|f| (f.handle, f.clone())));
+            current.details = details.clone();
         }
         info!(
             session = conn.session,
@@ -378,7 +387,7 @@ impl CameraLink {
             session: conn.session,
             items,
             file_count,
-            storages,
+            storages: details.storages,
         })
     }
 
@@ -549,16 +558,16 @@ impl CameraLink {
 }
 
 /// Which storages a catalogue covers: the requested ones (in camera order), or with none
-/// requested every media storage (every storage when hidden ones are shown).
+/// requested every media storage. The UI asks for a hidden storage by its id when the user
+/// opens it.
 pub(crate) fn select_storages(
     available: &[StorageSummary],
     requested: &[u32],
-    show_hidden: bool,
 ) -> CoreResult<Vec<StorageSummary>> {
     if requested.is_empty() {
         return Ok(available
             .iter()
-            .filter(|storage| show_hidden || storage.is_media)
+            .filter(|storage| storage.is_media)
             .cloned()
             .collect());
     }

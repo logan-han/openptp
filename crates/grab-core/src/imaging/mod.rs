@@ -21,7 +21,7 @@ mod raster;
 mod tiff;
 mod tiff_writer;
 
-pub use crop::{crop_image, CropParams, CroppedImage};
+pub use crop::{crop_image, crop_source_size, CropParams, CroppedImage};
 pub use dng::{dng_preview, locate_dng_previews, DngPreview, PreviewLocation};
 pub use exif_summary::{exif_summary, orientation_of};
 pub use thumb::{embedded_thumbnail, render_jpeg};

@@ -272,6 +272,7 @@ async fn delete_failures_are_reported_and_the_crop_kept() {
         (raw.handle, "R0000001.DNG")
     );
     assert_eq!(failure.message, "This file is protected on the camera.");
+    assert_eq!(failure.kind, grab_core::ErrorKind::WriteProtected);
     assert!(Path::new(&result.path).exists());
     assert!(s.cam.has(RAW));
 }
@@ -311,6 +312,10 @@ async fn only_requested_files_are_deleted() {
     assert!(s.cam.has(RAW));
     assert_eq!(result.delete_failures.len(), 1);
     assert_eq!(result.delete_failures[0].handle, 999);
+    assert_eq!(
+        result.delete_failures[0].kind,
+        grab_core::ErrorKind::NotFound
+    );
 }
 
 #[tokio::test]

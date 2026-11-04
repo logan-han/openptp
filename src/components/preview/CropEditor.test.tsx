@@ -300,7 +300,16 @@ describe("CropEditor", () => {
     const pair = makePairItem(1);
     const dngFirst = { ...pair, primary: 103, files: [pair.files[1], pair.files[0]] };
     renderEditor({ item: dngFirst });
-    expect(screen.getByText(/cropped from the JPEG preview inside the DNG/)).toBeTruthy();
+    expect(screen.getByText(/cropped from the JPEG preview inside the DNG, which can be smaller/)).toBeTruthy();
+  });
+
+  it("reads out the DNG preview's size once the backend knows it", async () => {
+    const pair = makePairItem(1);
+    const dngFirst = { ...pair, primary: 103, files: [pair.files[1], pair.files[0]] };
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(dngFirst, { width: 6192, height: 4128 }, { width: 3000, height: 2000 }));
+    renderEditor({ item: dngFirst });
+    expect(await screen.findByText("3,000 x 2,000 px")).toBeTruthy();
+    expect(screen.getByText("RAW files are cropped from the JPEG preview inside the DNG.")).toBeTruthy();
   });
 
   describe("with layout", () => {

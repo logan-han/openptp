@@ -498,6 +498,37 @@ async fn metadata_reads_the_head_once() {
 }
 
 #[tokio::test]
+async fn metadata_gives_the_size_a_crop_is_cut_from() {
+    let f = fixture(MockOptions::default());
+    let crop_source =
+        |meta: &grab_core::model::ItemMetadata| meta.crop_source_width.zip(meta.crop_source_height);
+    for (path, expected) in [
+        (LANDSCAPE, Some((640, 480))),
+        (PORTRAIT, Some((480, 640))),
+        // The preview inside the DNG, shown portrait by the DNG's orientation 8.
+        (RAW, Some((RAW_PREVIEW.1, RAW_PREVIEW.0))),
+        (GRAPHIC, Some((300, 200))),
+        (MOVIE, None),
+    ] {
+        let meta = f
+            .media
+            .metadata(f.cam.as_ref(), &f.cam.file(path))
+            .await
+            .unwrap();
+        assert_eq!(crop_source(&meta), expected, "{path}");
+    }
+
+    // The thumbnail pipeline stores the same for the info panel.
+    let f = fixture(MockOptions::default());
+    let file = f.cam.file(RAW);
+    f.media.thumbnail(f.cam.as_ref(), &file).await.unwrap();
+    let reads = f.cam.calls.reads();
+    let meta = f.media.metadata(f.cam.as_ref(), &file).await.unwrap();
+    assert_eq!(crop_source(&meta), Some((RAW_PREVIEW.1, RAW_PREVIEW.0)));
+    assert_eq!(f.cam.calls.reads(), reads, "from the cached head facts");
+}
+
+#[tokio::test]
 async fn metadata_uses_a_cached_original_without_asking_the_camera() {
     let f = fixture(MockOptions::default());
     let file = f.cam.file(PORTRAIT);

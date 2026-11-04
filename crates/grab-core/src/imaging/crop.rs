@@ -2,8 +2,8 @@
 
 use image::{DynamicImage, GenericImageView};
 
-use super::dng::dng_preview;
-use super::exif_summary::orientation_of;
+use super::dng::{dng_preview, locate_dng_previews};
+use super::exif_summary::{exif_summary, orientation_of};
 use super::jpeg_meta;
 use super::raster::{self, PixelRect, SourceKind, Transform};
 use super::tiff::{field, tag, Entry, Tiff};
@@ -135,6 +135,54 @@ enum ExifSource<'a> {
     Jpeg(&'a [u8]),
     /// The whole DNG file.
     Dng(&'a [u8]),
+}
+
+/// Size (width, height) of the picture [`crop_image`] cuts from, as displayed (after EXIF
+/// orientation), from the start of the file (`head`, such as the media pipeline's first
+/// 128 or 256 KiB):
+/// - JPEG: the frame size, or EXIF PixelXDimension/PixelYDimension when the frame header
+///   lies beyond `head`, turned by the EXIF orientation.
+/// - DNG: the tagged size of the largest embedded preview, turned by IFD0's orientation. This
+///   can be smaller than the RAW image.
+/// - PNG: the IHDR size.
+///
+/// `None` when `head` doesn't tell, including a DNG preview whose size isn't tagged.
+pub fn crop_source_size(head: &[u8], format: FileFormat) -> Option<(u32, u32)> {
+    let (width, height, orientation) = match format {
+        FileFormat::Jpeg => {
+            if raster::sniff(head) != Some(SourceKind::Jpeg) {
+                return None;
+            }
+            let frame = jpeg_meta::frame_info(head).map(|f| (f.width, f.height));
+            let (width, height) = frame
+                .filter(|(w, h)| *w > 0 && *h > 0)
+                .or_else(|| exif_summary(head).and_then(|e| e.width.zip(e.height)))?;
+            (width, height, orientation_of(head).unwrap_or(1))
+        }
+        FileFormat::Dng => {
+            let (previews, orientation) = locate_dng_previews(head);
+            // Largest first; an untagged one could be the largest, so then the size is unknown.
+            if previews.iter().any(|p| p.width == 0 || p.height == 0) {
+                return None;
+            }
+            let largest = previews.first()?;
+            (largest.width, largest.height, orientation)
+        }
+        FileFormat::Png => {
+            if raster::sniff(head) != Some(SourceKind::Png) || head.get(12..16)? != b"IHDR" {
+                return None;
+            }
+            let be = |at: usize| -> Option<u32> {
+                Some(u32::from_be_bytes(head.get(at..at + 4)?.try_into().ok()?))
+            };
+            (be(16)?, be(20)?, 1)
+        }
+        _ => return None,
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(Transform::from_exif(orientation).output_size(width, height))
 }
 
 /// Applies `transform` and crops to `rect` (in the transformed frame) by cropping the stored

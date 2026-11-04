@@ -58,7 +58,8 @@ const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
 /// A file listed twice is transferred once. `bytes_done` in `Progress` counts every file
 /// dealt with (skipped and failed ones too), so it reaches `bytes_total`; the outcome's
 /// `bytes_transferred` counts only bytes written to new files. A cancelled file gets no
-/// `FileDone`, and neither do the files after it.
+/// `FileDone`, and neither do the files after it. The outcome's `failures` explain every
+/// `Failed` and `CopiedNotDeleted` file, with the same message as its `FileDone`.
 pub async fn run_transfer(
     cam: Arc<dyn Camera>,
     media: Arc<MediaService>,
@@ -151,13 +152,13 @@ pub async fn delete_files(
     let key = cam.cache_key();
     let mut outcome = DeleteOutcome::default();
     let mut seen = HashSet::new();
-    let mut stopped: Option<String> = None;
+    let mut stopped: Option<CoreError> = None;
     for file in files {
         if !seen.insert(file.handle) {
             continue;
         }
         if let Some(reason) = &stopped {
-            outcome.failed.push(failure(file, reason.clone()));
+            outcome.failed.push(failure(file, reason));
             continue;
         }
         match cam.delete(file.handle).await {
@@ -173,24 +174,39 @@ pub async fn delete_files(
             Err(err) => {
                 warn!(file = %file.filename, error = %err, detail = ?err.detail, "couldn't delete from the camera");
                 match err.kind {
-                    ErrorKind::Unsupported => stopped = Some(err.message.clone()),
+                    ErrorKind::Unsupported => stopped = Some(err.clone()),
                     ErrorKind::Disconnected | ErrorKind::NotConnected => {
-                        stopped = Some(DISCONNECTED.to_owned())
+                        stopped = Some(CoreError::new(ErrorKind::Disconnected, DISCONNECTED))
                     }
                     _ => {}
                 }
-                outcome.failed.push(failure(file, err.message));
+                outcome.failed.push(failure(file, &err));
             }
         }
     }
     outcome
 }
 
-fn failure(file: &CameraFile, message: String) -> FileFailure {
+/// `file` failed with `err`: its kind, message and detail.
+fn failure(file: &CameraFile, err: &CoreError) -> FileFailure {
     FileFailure {
         handle: file.handle,
         filename: file.filename.clone(),
-        message,
+        kind: err.kind,
+        message: err.message.clone(),
+        detail: err.detail.clone(),
+    }
+}
+
+/// What a Move reports for a file it copied but couldn't delete from the camera.
+fn not_deleted(reason: &CoreError) -> CoreError {
+    CoreError {
+        kind: reason.kind,
+        message: format!(
+            "Copied, but the camera didn't delete it: {}",
+            reason.message
+        ),
+        detail: reason.detail.clone(),
     }
 }
 
@@ -199,6 +215,8 @@ struct Done {
     status: FileStatus,
     path: Option<PathBuf>,
     message: Option<String>,
+    /// Set for `Failed` and `CopiedNotDeleted` files: why, for the outcome's `failures`.
+    problem: Option<CoreError>,
     /// Bytes written to a new file at the destination.
     written: u64,
     /// The file is no longer on the camera.
@@ -211,7 +229,20 @@ impl Done {
             status: FileStatus::Skipped,
             path: Some(path),
             message,
+            problem: None,
             written: 0,
+            removed: false,
+        }
+    }
+
+    /// Copied but left on the camera, because of `problem`.
+    fn not_deleted(path: PathBuf, problem: CoreError, written: u64) -> Done {
+        Done {
+            status: FileStatus::CopiedNotDeleted,
+            path: Some(path),
+            message: Some(problem.message.clone()),
+            problem: Some(problem),
+            written,
             removed: false,
         }
     }
@@ -220,7 +251,7 @@ impl Done {
 enum Deletion {
     Deleted,
     /// Still on the camera, for this reason.
-    Kept(String),
+    Kept(CoreError),
 }
 
 /// Throttled progress reporting.
@@ -287,7 +318,7 @@ struct Job {
     progress: Progress,
     outcome: TransferOutcome,
     /// Set once deleting is known to be impossible (the camera can't delete over USB).
-    no_deletes: Option<String>,
+    no_deletes: Option<CoreError>,
     /// Set once the camera is gone: the remaining files fail without asking it.
     disconnected: bool,
 }
@@ -354,7 +385,9 @@ impl Job {
         match self.cam.details().await {
             Ok(details) if !details.capabilities.can_delete => {
                 info!("the camera can't delete over USB; moving becomes copying");
-                self.no_deletes = Some(CANT_DELETE.to_owned());
+                self.no_deletes = Some(CoreError::unsupported(CANT_DELETE).with_detail(
+                    "DeleteObject (0x100B) isn't among the camera's supported operations",
+                ));
             }
             Ok(_) => {}
             Err(err) if err.is_disconnect() || err.kind == ErrorKind::NotConnected => {
@@ -392,7 +425,7 @@ impl Job {
             }
             if let Some(reason) = &self.no_deletes {
                 // Nothing will be deleted, so there is no point downloading to compare.
-                let message = format!("This file is already on the computer. {reason}");
+                let message = format!("This file is already on the computer. {}", reason.message);
                 return Ok(Done::skipped(existing.clone(), Some(message)));
             }
         }
@@ -436,6 +469,7 @@ impl Job {
                         status: FileStatus::Copied,
                         path: Some(path),
                         message: None,
+                        problem: None,
                         written: file.size,
                         removed: false,
                     });
@@ -445,15 +479,17 @@ impl Job {
                         .file_name()
                         .map(|n| n.to_string_lossy().into_owned())
                         .unwrap_or_default();
-                    return Ok(Done {
-                        status: FileStatus::CopiedNotDeleted,
-                        path: Some(path),
-                        message: Some(format!(
+                    let problem = CoreError::new(
+                        ErrorKind::Io,
+                        format!(
                             "A different file with the same name and size is already there, so this one was saved as {saved_as} and kept on the camera."
-                        )),
-                        written: file.size,
-                        removed: false,
-                    });
+                        ),
+                    )
+                    .with_detail(format!(
+                        "{}: same name and size as the new file, different bytes",
+                        dir.join(&name).display()
+                    ));
+                    return Ok(Done::not_deleted(path, problem, file.size));
                 }
                 Ok(self.delete_after_copy(file, path, file.size).await)
             }
@@ -548,16 +584,11 @@ impl Job {
                 status: FileStatus::Moved,
                 path: Some(path),
                 message: None,
+                problem: None,
                 written,
                 removed: true,
             },
-            Deletion::Kept(reason) => Done {
-                status: FileStatus::CopiedNotDeleted,
-                path: Some(path),
-                message: Some(reason),
-                written,
-                removed: false,
-            },
+            Deletion::Kept(reason) => Done::not_deleted(path, not_deleted(&reason), written),
         }
     }
 
@@ -579,11 +610,11 @@ impl Job {
             Err(err) => {
                 warn!(file = %file.filename, error = %err, detail = ?err.detail, "copied but not deleted from the camera");
                 match err.kind {
-                    ErrorKind::Unsupported => self.no_deletes = Some(err.message.clone()),
+                    ErrorKind::Unsupported => self.no_deletes = Some(err.clone()),
                     ErrorKind::Disconnected | ErrorKind::NotConnected => self.disconnected = true,
                     _ => {}
                 }
-                Deletion::Kept(err.message)
+                Deletion::Kept(err)
             }
         }
     }
@@ -605,10 +636,8 @@ impl Job {
         if let Some(path) = &path {
             outcome.saved_paths.push(path.clone());
         }
-        if done.status == FileStatus::Failed {
-            outcome
-                .failures
-                .push(failure(file, done.message.clone().unwrap_or_default()));
+        if let Some(problem) = &done.problem {
+            outcome.failures.push(failure(file, problem));
         }
         (self.emit)(TransferEvent::FileDone {
             job_id: outcome.job_id.clone(),
@@ -628,6 +657,7 @@ impl Job {
                 status: FileStatus::Failed,
                 path: None,
                 message: Some(err.message.clone()),
+                problem: Some(err.clone()),
                 written: 0,
                 removed: false,
             },

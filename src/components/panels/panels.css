@@ -129,6 +129,13 @@
   color: var(--text-dim);
 }
 
+.failure-detail {
+  color: var(--text-faint);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  word-break: break-all;
+}
+
 .transfer-actions {
   display: flex;
   justify-content: flex-end;

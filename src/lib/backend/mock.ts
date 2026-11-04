@@ -215,6 +215,9 @@ const CHUNK_BYTES = 4 * MB;
 const CHUNK_MS = 100;
 
 const BROKEN_IMAGE = "data:image/png;base64,iVBORw0KGgo=";
+/** The Rust side's wording, so the UI shows the same sentences against the mock. */
+const CANT_DELETE = "This camera doesn't allow deleting files over USB.";
+const DISCONNECTED = "The camera was disconnected.";
 
 const sanitiseName = (name: string) => name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || "file";
 
@@ -326,17 +329,28 @@ export function createMockBackend(options: MockOptions): MockBackend {
     await sleep(100);
     const c = requireConnected();
     if (!capabilities(c.summary).canDelete) {
-      throw apiError("unsupported", "This camera can't delete files over USB.", "DeleteObject (0x100B) is not in DeviceInfo.OperationsSupported");
+      throw apiError("unsupported", CANT_DELETE, "DeleteObject (0x100B) is not in DeviceInfo.OperationsSupported");
     }
     if (hit.file.protected || hit.storage.summary.readOnly) {
       throw apiError(
         "writeProtected",
-        `${hit.file.filename} is protected on the camera.`,
-        "DeleteObject answered 0x200F Store_Read_Only / Object_WriteProtected",
+        "This file is protected on the camera.",
+        "DeleteObject (0x100B) answered ObjectWriteProtected (0x200D)",
       );
     }
     removeFile(handle);
   };
+
+  const gone = (): ApiError => ({ kind: "disconnected", message: DISCONNECTED, detail: null });
+
+  /** A FileFailure the way the Rust side reports one. */
+  const failureOf = (handle: number, filename: string, e: ApiError): FileFailure => ({
+    handle,
+    filename,
+    kind: e.kind,
+    message: e.message,
+    detail: e.detail,
+  });
 
   /** Pick a free name the way naming::resolve_conflict does for Rename. */
   const freePath = (dir: string, filename: string): string => {
@@ -374,10 +388,12 @@ export function createMockBackend(options: MockOptions): MockBackend {
     emit({ type: "started", jobId, fileCount, bytesTotal });
     let bytesDone = 0;
     const done = (file: CameraFile, status: FileStatus, path: string | null, message: string | null) => {
-      if (message && (status === "failed" || status === "copiedNotDeleted")) {
-        outcome.failures.push({ handle: file.handle, filename: file.filename, message });
-      }
       emit({ type: "fileDone", jobId, handle: file.handle, filename: file.filename, status, path, message });
+    };
+    /** A failed or copiedNotDeleted file: counted in the outcome's failures, as in Rust. */
+    const problem = (file: CameraFile, status: "failed" | "copiedNotDeleted", path: string | null, e: ApiError) => {
+      outcome.failures.push(failureOf(file.handle, file.filename, e));
+      done(file, status, path, e.message);
     };
 
     for (let index = 0; index < files.length; index++) {
@@ -388,7 +404,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
       }
       if (cameraGone()) {
         outcome.failed += 1;
-        done(file, "failed", null, "The camera was disconnected.");
+        problem(file, "failed", null, gone());
         continue;
       }
       const dir = joinPath(req.destinationDir, layoutSubfolder(req.layout, dayOf(file), file.folder));
@@ -421,7 +437,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
       }
       // Download (or, for an identical file before a move, read back to verify) in chunks.
       let fileDone = 0;
-      let failed: string | null = null;
+      let failed: ApiError | null = null;
       emit({
         type: "progress",
         jobId,
@@ -437,7 +453,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         await sleep(CHUNK_MS);
         if (job.cancelled) break;
         if (cameraGone()) {
-          failed = "The camera was disconnected.";
+          failed = gone();
           break;
         }
         const chunk = Math.min(CHUNK_BYTES, file.size - fileDone);
@@ -457,7 +473,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
       }
       if (failed) {
         outcome.failed += 1;
-        done(file, "failed", null, failed);
+        problem(file, "failed", null, failed);
         continue;
       }
       if (fileDone < file.size) {
@@ -481,17 +497,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
         done(file, "moved", target, null);
       } catch (err) {
         const e = err as ApiError;
-        if (e.kind === "disconnected") {
-          outcome.failed += 1;
-          done(file, "failed", target, "Copied, but the camera was disconnected before it could be deleted.");
-        } else {
-          outcome.notDeleted += 1;
-          const reason =
-            e.kind === "writeProtected"
-              ? `Copied, but the camera refused to delete it because it's protected.`
-              : `Copied, but not deleted: ${e.message}`;
-          done(file, "copiedNotDeleted", target, reason);
-        }
+        outcome.notDeleted += 1;
+        problem(file, "copiedNotDeleted", target, { ...e, message: `Copied, but the camera didn't delete it: ${e.message}` });
       }
     }
     jobs.delete(jobId);
@@ -710,7 +717,14 @@ export function createMockBackend(options: MockOptions): MockBackend {
       await sleep(120);
       const hit = findFile(handle);
       if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
-      return { file: hit.file, exif: exifFor(hit.file, shotFor(hit.file)) };
+      // Mock photos are stored upright and their DNGs embed a full-size preview.
+      const croppable = hit.file.format === "jpeg" || hit.file.format === "dng" || hit.file.format === "png";
+      return {
+        file: hit.file,
+        exif: exifFor(hit.file, shotFor(hit.file)),
+        cropSourceWidth: croppable ? hit.file.width : null,
+        cropSourceHeight: croppable ? hit.file.height : null,
+      };
     },
 
     async startTransfer(request, onEvent) {
@@ -738,7 +752,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
     async deleteFiles(handles): Promise<DeleteOutcome> {
       const c = requireConnected();
       if (!capabilities(c.summary).canDelete) {
-        throw apiError("unsupported", "This camera can't delete files over USB.", "DeleteObject (0x100B) is not in DeviceInfo.OperationsSupported");
+        throw apiError("unsupported", CANT_DELETE, "DeleteObject (0x100B) is not in DeviceInfo.OperationsSupported");
       }
       const deleted: number[] = [];
       const failed: FileFailure[] = [];
@@ -749,10 +763,10 @@ export function createMockBackend(options: MockOptions): MockBackend {
           deleted.push(handle);
         } catch (err) {
           const e = err as ApiError;
-          failed.push({ handle, filename, message: e.message });
+          failed.push(failureOf(handle, filename, e));
           if (e.kind === "disconnected") {
             for (const rest of handles.slice(handles.indexOf(handle) + 1)) {
-              failed.push({ handle: rest, filename: findFile(rest)?.file.filename ?? `Object ${rest}`, message: e.message });
+              failed.push(failureOf(rest, findFile(rest)?.file.filename ?? `Object ${rest}`, gone()));
             }
             break;
           }
@@ -789,7 +803,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
           await deleteOne(handle);
           deleted.push(handle);
         } catch (err) {
-          deleteFailures.push({ handle, filename, message: (err as ApiError).message });
+          deleteFailures.push(failureOf(handle, filename, err as ApiError));
         }
       }
       return { path, width, height, deleted, deleteFailures };

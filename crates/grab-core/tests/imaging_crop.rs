@@ -9,7 +9,9 @@ use grab_core::imaging::fixtures::{
     synthetic_dng, synthetic_jpeg, synthetic_jpeg_with, synthetic_png, FixtureExif,
     JpegFixtureOptions,
 };
-use grab_core::imaging::{crop_image, embedded_thumbnail, exif_summary, CropParams};
+use grab_core::imaging::{
+    crop_image, crop_source_size, embedded_thumbnail, exif_summary, CropParams,
+};
 use grab_core::model::{FileFormat, NormRect};
 use image::{DynamicImage, RgbImage};
 use imaging_support::*;
@@ -486,6 +488,49 @@ fn dng_crops_use_the_preview_and_the_dng_orientation() {
     )
     .unwrap();
     assert_eq!((crop.width, crop.height), (200, 160));
+}
+
+#[test]
+fn the_crop_source_size_is_what_a_full_crop_comes_out_as() {
+    for orientation in 1..=8u16 {
+        let exif = FixtureExif {
+            orientation,
+            ..FixtureExif::default()
+        };
+        let jpeg = synthetic_jpeg(96, 64, orientation.into(), &exif);
+        let out = crop_image(&jpeg, FileFormat::Jpeg, &full(0, false)).unwrap();
+        assert_eq!(
+            crop_source_size(&jpeg[..jpeg.len().min(128 * 1024)], FileFormat::Jpeg),
+            Some((out.width, out.height)),
+            "JPEG with orientation {orientation}"
+        );
+
+        let preview = synthetic_jpeg(
+            120,
+            80,
+            9,
+            &FixtureExif {
+                with_thumbnail: false,
+                ..FixtureExif::default()
+            },
+        );
+        let dng = synthetic_dng(&preview, 120, 80, &exif);
+        let out = crop_image(&dng, FileFormat::Dng, &full(0, false)).unwrap();
+        assert_eq!(
+            crop_source_size(&dng[..4096], FileFormat::Dng),
+            Some((out.width, out.height)),
+            "DNG with orientation {orientation}: the IFDs are enough"
+        );
+    }
+
+    let png = synthetic_png(100, 80, 17);
+    assert_eq!(
+        crop_source_size(&png[..64], FileFormat::Png),
+        Some((100, 80))
+    );
+
+    assert_eq!(crop_source_size(b"not a picture", FileFormat::Jpeg), None);
+    assert_eq!(crop_source_size(&png, FileFormat::Video), None);
 }
 
 #[test]

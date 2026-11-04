@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMockBackend, type MockBackend, type MockSwitch } from "../lib/backend/mock";
 import { revealLabel } from "../lib/platform";
 import { SD_STORAGE_ID } from "../lib/backend/mockData";
-import { DEMO_CAMERA_ID } from "../lib/types";
+import { DEMO_CAMERA_ID, type FileFailure } from "../lib/types";
 import { memoryStorage } from "../test/fixtures";
 import { createAppStore, failureSummary } from "./appStore";
 import { MARKS_STORAGE_KEY } from "./logic/marks";
@@ -308,7 +308,7 @@ describe("deleting", () => {
     a().requestDelete([prot.id]);
     await vi.waitFor(() => expect(state().deleting).toBe(false));
     await vi.waitFor(() => expect(state().toasts.at(-1)?.tone).toBe("error"));
-    expect(state().toasts.at(-1)?.description).toContain("protected");
+    expect(state().toasts.at(-1)?.description).toBe(`${prot.files[0].filename} is protected on the camera.`);
     expect(state().catalog.items.some((i) => i.id === prot.id)).toBe(true);
   });
 });
@@ -346,15 +346,28 @@ describe("viewer", () => {
 });
 
 describe("failure summaries", () => {
-  it("leads with the first failure and counts the rest", () => {
-    expect(failureSummary([{ handle: 1, filename: "A.JPG", message: "A.JPG is protected on the camera." }])).toBe(
-      "A.JPG is protected on the camera.",
+  const failure = (handle: number, filename: string, kind: FileFailure["kind"], message: string): FileFailure => ({
+    handle,
+    filename,
+    kind,
+    message,
+    detail: null,
+  });
+
+  it("names protected files by their kind", () => {
+    const protectedFile = failure(1, "A.JPG", "writeProtected", "This file is protected on the camera.");
+    expect(failureSummary([protectedFile])).toBe("A.JPG is protected on the camera.");
+    expect(failureSummary([protectedFile, { ...protectedFile, handle: 2, filename: "B.JPG" }])).toBe(
+      "A.JPG and 1 other file are protected on the camera.",
     );
-    expect(
-      failureSummary([
-        { handle: 1, filename: "A.JPG", message: "Disk full." },
-        { handle: 2, filename: "B.JPG", message: "Disk full." },
-      ]),
-    ).toBe("A.JPG: Disk full. (and 1 more)");
+  });
+
+  it("leads with the first failure and counts the rest", () => {
+    expect(failureSummary([failure(1, "A.JPG", "io", "Disk full."), failure(2, "B.JPG", "writeProtected", "Protected.")])).toBe(
+      "A.JPG: Disk full. (and 1 more)",
+    );
+    expect(failureSummary([failure(9, "", "notFound", "GRab couldn't find this file on the camera.")])).toBe(
+      "GRab couldn't find this file on the camera.",
+    );
   });
 });

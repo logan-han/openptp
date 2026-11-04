@@ -52,7 +52,11 @@ export interface Backend {
   /** Native folder picker; null when cancelled. */
   pickFolder(defaultPath?: string): Promise<string | null>;
 
-  /** `cacheBuster` should change when the file changes (e.g. `${size}-${filename}`). */
+  /**
+   * `cacheBuster` should change when the file changes (e.g. `${size}-${filename}`). It is
+   * opaque: the backend never parses or validates it, so callers may append to it (the viewer
+   * adds "~retryN" to force a fresh request).
+   */
   thumbnailUrl(session: number, handle: number, cacheBuster: string): string;
   previewUrl(session: number, handle: number, cacheBuster: string): string;
 

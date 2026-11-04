@@ -6,6 +6,7 @@ import {
   checkCropFileName,
   clearPreloaded,
   defaultCropFileName,
+  cropSourceSize,
   fullResolutionSize,
   isCroppable,
   isPreloaded,
@@ -130,7 +131,23 @@ describe("fullResolutionSize", () => {
     expect(fullResolutionSize(item, null, null)).toEqual({ width: 6000, height: 4000 });
     expect(fullResolutionSize(makeRawOnlyItem(1), null, null)).toBeNull();
     const noSizes = makeItem(1, { width: 0, height: 0 });
-    expect(fullResolutionSize(noSizes, { file: makeFile({ width: null, height: null }), exif: null }, null)).toBeNull();
+    const bare = { file: makeFile({ width: null, height: null }), exif: null, cropSourceWidth: null, cropSourceHeight: null };
+    expect(fullResolutionSize(noSizes, bare, null)).toBeNull();
+  });
+});
+
+describe("cropSourceSize", () => {
+  it("prefers the size the backend crops from", () => {
+    const item = makeRawOnlyItem(1);
+    // A DNG whose embedded preview is smaller than the RAW, shown portrait.
+    const meta = makeMetadata(item, { width: 6192, height: 4128, orientation: 6 }, { width: 1600, height: 2400 });
+    expect(cropSourceSize(item, meta, { width: 2133, height: 3200 })).toEqual({ width: 1600, height: 2400 });
+  });
+
+  it("falls back to the full-resolution size", () => {
+    const item = makeItem(1);
+    expect(cropSourceSize(item, makeMetadata(item, { width: 6192, height: 4128 }), null)).toEqual({ width: 6192, height: 4128 });
+    expect(cropSourceSize(item, null, null)).toEqual({ width: 6000, height: 4000 });
   });
 });
 

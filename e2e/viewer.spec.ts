@@ -19,6 +19,7 @@ test("the viewer steps through photos, crops one and saves the crop", async ({ p
   await page.keyboard.press("c");
   const editor = page.getByRole("dialog", { name: `Crop ${second}` });
   await expect(editor).toBeVisible();
+  // The readout comes from the size the backend crops from.
   await expect(editor.locator(".pv-crop-size")).toHaveText(/^\d{1,2},\d{3} x \d{1,2},\d{3} px$/);
   await page.keyboard.press("Enter");
   await expect(page.getByTestId("toast").filter({ hasText: `Saved ${second}_crop.jpg` })).toBeVisible();

@@ -42,7 +42,7 @@ import type { AspectPresetId, Handle, Orientation, Rect, RotateDirection, Size }
 import { INITIAL_CROP_STATE, cropReducer, lockedAspect } from "./cropState";
 import { asApiError, formatDimensions, formatMegapixels, listNames } from "./format";
 import { useDelayedFlag, useElementSize, useFrameCallback, useItemMetadata, useLatest, useStableCallback } from "./hooks";
-import { checkCropFileName, defaultCropFileName, fullResolutionSize, primaryFile, previewSrc, thumbnailSrc } from "./media";
+import { checkCropFileName, cropSourceSize, defaultCropFileName, primaryFile, previewSrc, thumbnailSrc } from "./media";
 import { IconButton, Spinner, cx, isActivatableTarget, isEditableTarget } from "./ui";
 import "./crop.css";
 
@@ -126,9 +126,10 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
     };
   }, []);
 
-  // Geometry. Aspect locks and the readout work in full-resolution pixels when known.
+  // Geometry. Aspect locks and the readout work in the pixels the crop is cut from when known.
   const shownSource = previewSize ?? thumbSize;
-  const fullSource = fullResolutionSize(item, metadata.data, shownSource);
+  const fullSource = cropSourceSize(item, metadata.data, shownSource);
+  const exactSource = !!(metadata.data?.cropSourceWidth && metadata.data?.cropSourceHeight);
   const space = rotatedSize(fullSource ?? shownSource ?? FALLBACK_SOURCE, state.turns);
   const displayFrame = rotatedSize(shownSource ?? fullSource ?? FALLBACK_SOURCE, state.turns);
   const display = fitSize(displayFrame, {
@@ -566,8 +567,9 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
             </p>
             {isDng ? (
               <p className="pv-note">
-                RAW files are cropped from the JPEG preview inside the DNG, which can be smaller than the
-                RAW itself.
+                {exactSource
+                  ? "RAW files are cropped from the JPEG preview inside the DNG."
+                  : "RAW files are cropped from the JPEG preview inside the DNG, which can be smaller than the RAW itself."}
               </p>
             ) : null}
           </section>

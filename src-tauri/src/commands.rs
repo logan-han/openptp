@@ -71,8 +71,8 @@ pub async fn release_system_hold() -> CmdResult<ReleaseReport> {
 }
 
 /// Enumerate `storage_ids` (all media storages when empty), build items with the current
-/// pairing setting, remember the file index for media URLs, and stream progress (at most ten
-/// updates a second).
+/// pairing setting, remember the files for media URLs, and stream progress (at most ten
+/// updates a second). `Catalog::storages` lists every storage on the camera.
 #[tauri::command]
 pub async fn load_catalog(
     state: State<'_, AppState>,

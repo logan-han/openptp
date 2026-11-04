@@ -15,7 +15,7 @@ use grab_core::model::{
     TransferRequest,
 };
 use grab_core::transfer::{self, EmitFn};
-use grab_core::CancelToken;
+use grab_core::{CancelToken, ErrorKind};
 use tracing::{error, info};
 
 use crate::panic_guard::catch_panic;
@@ -25,6 +25,8 @@ const NOT_TRANSFERRED: &str =
     "GRab ran into an internal problem and stopped before getting to this file.";
 /// Given to a failed file whose `FileDone` event carried no message.
 const FAILED: &str = "This file couldn't be copied.";
+/// Given to a file copied but left on the camera whose `FileDone` event carried no message.
+const NOT_DELETED: &str = "Copied, but the camera didn't delete it.";
 
 /// Run the transfer and return its outcome. `emit` sees every event, ending with exactly one
 /// `Finished`.
@@ -102,7 +104,7 @@ where
                 // The UI already has its Finished event.
                 return outcome;
             }
-            let outcome = outcome_after_panic(&job, &seen);
+            let outcome = outcome_after_panic(&job, &seen, &message);
             emit(TransferEvent::Finished {
                 job_id: job.job_id,
                 outcome: outcome.clone(),
@@ -165,9 +167,10 @@ impl Recorder {
     }
 }
 
-/// The outcome of a job that died: files it reported keep their status (moved files are gone
-/// from the camera whatever happened next), the rest count as failed.
-fn outcome_after_panic(job: &JobInfo, seen: &Seen) -> TransferOutcome {
+/// The outcome of a job that died with `panic`: files it reported keep their status (moved
+/// files are gone from the camera whatever happened next), the rest count as failed. Events
+/// carry no error kind, so the failures rebuilt from them are `Internal`.
+fn outcome_after_panic(job: &JobInfo, seen: &Seen, panic: &str) -> TransferOutcome {
     let mut outcome = TransferOutcome {
         job_id: job.job_id.clone(),
         mode: job.mode,
@@ -183,16 +186,24 @@ fn outcome_after_panic(job: &JobInfo, seen: &Seen) -> TransferOutcome {
         removed_handles: Vec::new(),
         saved_paths: Vec::new(),
     };
+    let failure = |file: &CameraFile, message: String, detail: Option<String>| FileFailure {
+        handle: file.handle,
+        filename: file.filename.clone(),
+        kind: ErrorKind::Internal,
+        message,
+        detail,
+    };
     for file in &job.files {
         let Some(done) = seen.done.get(&file.handle) else {
             outcome.failed += 1;
-            outcome.failures.push(FileFailure {
-                handle: file.handle,
-                filename: file.filename.clone(),
-                message: NOT_TRANSFERRED.to_string(),
-            });
+            outcome.failures.push(failure(
+                file,
+                NOT_TRANSFERRED.to_string(),
+                Some(format!("The transfer panicked: {panic}")),
+            ));
             continue;
         };
+        let message = |fallback: &str| done.message.clone().unwrap_or_else(|| fallback.into());
         match done.status {
             FileStatus::Copied => outcome.copied += 1,
             FileStatus::Moved => {
@@ -200,14 +211,15 @@ fn outcome_after_panic(job: &JobInfo, seen: &Seen) -> TransferOutcome {
                 outcome.removed_handles.push(file.handle);
             }
             FileStatus::Skipped => outcome.skipped += 1,
-            FileStatus::CopiedNotDeleted => outcome.not_deleted += 1,
+            FileStatus::CopiedNotDeleted => {
+                outcome.not_deleted += 1;
+                outcome
+                    .failures
+                    .push(failure(file, message(NOT_DELETED), None));
+            }
             FileStatus::Failed => {
                 outcome.failed += 1;
-                outcome.failures.push(FileFailure {
-                    handle: file.handle,
-                    filename: file.filename.clone(),
-                    message: done.message.clone().unwrap_or_else(|| FAILED.to_string()),
-                });
+                outcome.failures.push(failure(file, message(FAILED), None));
             }
         }
         if done.status != FileStatus::Failed {
@@ -322,7 +334,7 @@ mod tests {
         let seen = recorder.take();
         assert!(seen.finished.is_none());
 
-        let outcome = outcome_after_panic(&job(TransferMode::Move, 1..=6), &seen);
+        let outcome = outcome_after_panic(&job(TransferMode::Move, 1..=6), &seen, "a bug");
         assert_eq!(
             (
                 outcome.copied,
@@ -355,16 +367,25 @@ mod tests {
         assert_eq!(
             failures,
             [
+                (4, "R0000004.JPG", "This file is protected on the camera."),
                 (5, "R0000005.JPG", FAILED),
                 (6, "R0000006.JPG", NOT_TRANSFERRED)
             ]
+        );
+        assert!(outcome
+            .failures
+            .iter()
+            .all(|f| f.kind == ErrorKind::Internal));
+        assert_eq!(
+            outcome.failures[2].detail.as_deref(),
+            Some("The transfer panicked: a bug")
         );
     }
 
     #[tokio::test]
     async fn a_normal_outcome_passes_through() {
         let (emit, events) = collector();
-        let expected = outcome_after_panic(&job(TransferMode::Copy, []), &Seen::default());
+        let expected = outcome_after_panic(&job(TransferMode::Copy, []), &Seen::default(), "");
         let returned = expected.clone();
         let outcome = supervise(job(TransferMode::Copy, []), emit, |watched| async move {
             watched(TransferEvent::Finished {
@@ -405,7 +426,7 @@ mod tests {
     #[tokio::test]
     async fn a_panic_after_finished_sends_nothing_more() {
         let (emit, events) = collector();
-        let reported = outcome_after_panic(&job(TransferMode::Copy, [1]), &Seen::default());
+        let reported = outcome_after_panic(&job(TransferMode::Copy, [1]), &Seen::default(), "");
         let sent = reported.clone();
         let outcome = supervise(job(TransferMode::Copy, [1]), emit, |watched| async move {
             watched(TransferEvent::Finished {

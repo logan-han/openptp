@@ -27,7 +27,10 @@ pub type ChunkSink<'a> = &'a mut (dyn FnMut(&[u8]) -> CoreResult<()> + Send);
 
 #[async_trait]
 pub trait Camera: Send + Sync {
-    /// Identity from enumeration (cheap, no I/O).
+    /// Identity from enumeration (cheap, no I/O). A `PtpCamera` may return the summary it
+    /// found again after a recovery USB port reset: the id stays the same when the camera
+    /// comes back on the same port, but callers should read `summary()` after connecting
+    /// rather than keep the summary they asked to open.
     fn summary(&self) -> CameraSummary;
 
     /// Stable key for on-disk caches: "<vendor>-<product>-<serial>" when a serial is known,

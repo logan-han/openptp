@@ -61,7 +61,7 @@ export function summariseTransfer(
   }
   if (outcome.mode === "move" && outcome.notDeleted > 0) {
     details.push(
-      `${plural(outcome.notDeleted, "file")} copied but not deleted from the camera`,
+      `${plural(outcome.notDeleted, "file")} copied but not deleted from the camera${keptBecause(outcome)}`,
     );
   }
   if (outcome.failed > 0) details.push(`${plural(outcome.failed, "file")} failed`);
@@ -76,6 +76,20 @@ export function summariseTransfer(
     tone = done + landed + outcome.skipped > 0 || outcome.cancelled ? "warning" : "error";
   }
   return { title, details, tone };
+}
+
+/**
+ * Why the files a move copied stayed on the camera, when their failures share a reason.
+ * `failures` lists failed files too, so this only speaks when none failed.
+ */
+function keptBecause(outcome: TransferOutcome): string {
+  const kept = outcome.failures;
+  if (outcome.failed > 0 || kept.length === 0) return "";
+  if (kept.every((f) => f.kind === "writeProtected")) {
+    return outcome.notDeleted === 1 ? ", because it's protected" : ", because they're protected";
+  }
+  if (kept.every((f) => f.kind === "unsupported")) return ", because the camera can't delete over USB";
+  return "";
 }
 
 /** Bytes per second from recent (time ms, bytes) samples; 0 until there is enough data. */

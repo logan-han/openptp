@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::ErrorKind;
+
 /// The id the app uses for the built-in demo camera.
 pub const DEMO_CAMERA_ID: &str = "demo";
 
@@ -71,6 +73,9 @@ pub struct StorageSummary {
     pub kind: StorageKind,
     pub capacity_bytes: u64,
     pub free_bytes: u64,
+    /// The camera refuses to delete files on this store (PTP AccessCapability
+    /// ReadOnlyWithoutDeletion). A store that only refuses new files (ReadOnlyWithDeletion,
+    /// common on PTP cameras) is not read-only here, so Move and Delete stay available.
     pub read_only: bool,
     /// False for non-photo stores such as the GR's read-only "Software License" store.
     /// Hidden in the UI unless `Settings::show_hidden_storages`.
@@ -163,7 +168,9 @@ pub struct CameraFile {
     pub handle: u32,
     pub storage_id: u32,
     /// Parent folder handle, normalised so the storage root is always 0
-    /// (the GR IV reports 0xFFFFFFFF for root objects).
+    /// (the GR IV reports 0xFFFFFFFF for root objects). When the camera couldn't describe a
+    /// parent folder, this keeps that folder's raw handle and `folder` holds only the part of
+    /// the path that could be resolved (possibly empty).
     pub parent: u32,
     /// Folder path below the storage root, `/`-separated, no leading slash: "DCIM/102RICOH".
     pub folder: String,
@@ -236,8 +243,11 @@ pub struct CatalogProgress {
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
     pub session: u64,
+    /// The files of the storages that were listed, grouped into shots.
     pub items: Vec<PhotoItem>,
     pub file_count: u32,
+    /// Every storage on the camera with fresh free space, not only the ones listed. The UI
+    /// replaces `CameraDetails::storages` with it after each load.
     pub storages: Vec<StorageSummary>,
 }
 
@@ -266,6 +276,9 @@ pub struct ExifSummary {
     pub iso: Option<u32>,
     pub exposure_bias: Option<f32>,
     pub captured_at: Option<String>,
+    /// Stored pixel size, before EXIF orientation: swap width and height for orientations 5
+    /// to 8. For a JPEG this is the frame size when the head of the file reaches it, else
+    /// PixelXDimension/PixelYDimension.
     pub width: Option<u32>,
     pub height: Option<u32>,
     /// EXIF orientation 1..=8.
@@ -277,6 +290,13 @@ pub struct ExifSummary {
 pub struct ItemMetadata {
     pub file: CameraFile,
     pub exif: Option<ExifSummary>,
+    /// Size of the picture `crop_and_save` cuts from, as displayed (after EXIF orientation):
+    /// the image itself for JPEG and PNG, the largest embedded preview for DNG, which can be
+    /// smaller than the RAW. `None` when unknown.
+    #[serde(default)]
+    pub crop_source_width: Option<u32>,
+    #[serde(default)]
+    pub crop_source_height: Option<u32>,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -344,12 +364,19 @@ pub enum FileStatus {
     Failed,
 }
 
+/// A file that a transfer, delete or crop couldn't deal with completely.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FileFailure {
     pub handle: u32,
     pub filename: String,
+    /// What went wrong, like `CoreError::kind`.
+    pub kind: ErrorKind,
+    /// Plain sentence saying what happened, e.g. "Copied, but the camera didn't delete it:
+    /// This file is protected on the camera."
     pub message: String,
+    /// Technical detail (PTP response code, OS error), like `CoreError::detail`.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -365,6 +392,8 @@ pub struct TransferOutcome {
     pub bytes_transferred: u64,
     pub cancelled: bool,
     pub destination_dir: String,
+    /// One entry for every `Failed` and every `CopiedNotDeleted` file, in request order,
+    /// saying what happened.
     pub failures: Vec<FileFailure>,
     /// Handles that no longer exist on the camera (moved). The UI drops them from the grid.
     pub removed_handles: Vec<u32>,

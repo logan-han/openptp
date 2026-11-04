@@ -4,12 +4,16 @@
 //! - `grab://localhost/<session>/thumb/<handle>?v=<cache-buster>`   oriented JPEG thumbnail
 //! - `grab://localhost/<session>/preview/<handle>?v=<cache-buster>` oriented JPEG preview
 //!
+//! The cache-buster `v` is opaque: it is never parsed or validated, so the UI can append to it
+//! (the viewer adds "~retryN" to force a fresh request).
+//!
 //! Responses: 200 image/jpeg with `Cache-Control: max-age=31536000, immutable` (the session
 //! and cache-buster make URLs unique), 404 when there is no image (the UI shows a
 //! placeholder), 409 when `<session>` is not the current connection, 503 when disconnected,
 //! 500 otherwise. A URL that isn't a media URL gets 400, a method other than GET or HEAD 405.
 //! Failures carry a short plain-text body and `Cache-Control: no-store`, so the webview asks
-//! again next time. Requests run on the async runtime, never on the main thread.
+//! again next time. Every response has `Access-Control-Allow-Origin: *`. Requests run on the
+//! async runtime, never on the main thread.
 
 use std::future::Future;
 

@@ -13,7 +13,7 @@ use tracing::{debug, info};
 use crate::cache::fsutil::{self, blocking, LocalOp};
 use crate::camera::Camera;
 use crate::cancel::CancelToken;
-use crate::error::{CoreError, CoreResult};
+use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::imaging::{crop_image, CropParams};
 use crate::media::MediaService;
 use crate::model::{CameraFile, CropRequest, CropResult, FileFailure, FileFormat};
@@ -200,7 +200,9 @@ async fn delete_originals(
             failures.push(FileFailure {
                 handle,
                 filename: String::new(),
+                kind: ErrorKind::NotFound,
                 message: "GRab couldn't find this file on the camera, so it wasn't deleted.".into(),
+                detail: Some(format!("Handle {handle:#010x} isn't in the catalogue")),
             });
         }
     }
@@ -216,7 +218,6 @@ async fn delete_originals(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::error::ErrorKind;
 
     fn source(name: &str) -> CameraFile {
         CameraFile {

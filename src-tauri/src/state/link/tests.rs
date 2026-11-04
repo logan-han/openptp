@@ -138,7 +138,6 @@ async fn connect(link: &CameraLink, camera: Arc<dyn Camera>) -> CameraDetails {
 
 async fn load_all(link: &CameraLink) -> Catalog {
     let scope = CatalogScope {
-        show_hidden_storages: false,
         pair_raw_jpeg: true,
     };
     link.load_catalog(&[], scope, &|_: CatalogProgress| {})
@@ -265,7 +264,6 @@ async fn the_catalogue_becomes_the_file_index() {
 
     let progress = Mutex::new(Vec::new());
     let scope = CatalogScope {
-        show_hidden_storages: false,
         pair_raw_jpeg: true,
     };
     let catalog = link
@@ -312,7 +310,6 @@ async fn the_catalogue_becomes_the_file_index() {
 
     // Unpaired, a storage of its own.
     let scope = CatalogScope {
-        show_hidden_storages: false,
         pair_raw_jpeg: false,
     };
     let card_only = link
@@ -320,12 +317,27 @@ async fn the_catalogue_becomes_the_file_index() {
         .await
         .unwrap();
     assert_eq!(card_only.file_count, 1);
-    assert_eq!(card_only.storages.len(), 1);
+    let ids: Vec<u32> = card_only.storages.iter().map(|s| s.id).collect();
+    assert_eq!(
+        ids,
+        [INTERNAL, SD],
+        "every storage, not only the one listed"
+    );
     assert!(link.file(card).await.is_ok());
     assert!(
-        link.file(jpeg).await.is_err(),
-        "the index is the last catalogue"
+        link.file(jpeg).await.is_ok(),
+        "files of storages not listed again stay in the index"
     );
+
+    // A file gone from a storage that is listed again leaves the index.
+    camera.delete(card).await.unwrap();
+    let card_again = link
+        .load_catalog(&[SD], scope, &|_: CatalogProgress| {})
+        .await
+        .unwrap();
+    assert_eq!(card_again.file_count, 0);
+    assert_eq!(link.file(card).await.unwrap_err().message, UNKNOWN_FILES);
+    assert!(link.file(dng).await.is_ok());
 
     let err = link
         .load_catalog(&[0x0009_0001], scope, &|_: CatalogProgress| {})
@@ -629,17 +641,20 @@ fn storages_to_catalogue() {
     let ids = |picked: CoreResult<Vec<StorageSummary>>| -> Vec<u32> {
         picked.unwrap().iter().map(|s| s.id).collect()
     };
-    assert_eq!(ids(select_storages(&available, &[], false)), [1, 3]);
-    assert_eq!(ids(select_storages(&available, &[], true)), [1, 2, 3]);
     assert_eq!(
-        ids(select_storages(&available, &[3, 2], false)),
+        ids(select_storages(&available, &[])),
+        [1, 3],
+        "media storages only"
+    );
+    assert_eq!(
+        ids(select_storages(&available, &[3, 2])),
         [2, 3],
         "camera order, hidden allowed when asked for"
     );
-    assert_eq!(ids(select_storages(&available, &[3, 3], false)), [3]);
-    let err = select_storages(&available, &[4], false).unwrap_err();
+    assert_eq!(ids(select_storages(&available, &[3, 3])), [3]);
+    let err = select_storages(&available, &[4]).unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
-    assert!(select_storages(&[], &[], false).unwrap().is_empty());
+    assert!(select_storages(&[], &[]).unwrap().is_empty());
 }
 
 #[test]

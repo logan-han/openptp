@@ -53,6 +53,22 @@ describe("summaries", () => {
     expect(s.tone).toBe("warning");
   });
 
+  it("says why copied files stayed on the camera when the kinds agree", () => {
+    const kept = (kind: "writeProtected" | "unsupported" | "disconnected", handle: number) => ({
+      handle,
+      filename: `R000000${handle}.JPG`,
+      kind,
+      message: "Copied, but the camera didn't delete it.",
+      detail: null,
+    });
+    const protectedOnes = summariseTransfer({ ...base, moved: 3, notDeleted: 2, failures: [kept("writeProtected", 1), kept("writeProtected", 2)] }, dest);
+    expect(protectedOnes.details).toEqual(["2 files copied but not deleted from the camera, because they're protected"]);
+    const cantDelete = summariseTransfer({ ...base, notDeleted: 1, failures: [kept("unsupported", 1)] }, dest);
+    expect(cantDelete.details).toEqual(["1 file copied but not deleted from the camera, because the camera can't delete over USB"]);
+    const mixed = summariseTransfer({ ...base, notDeleted: 2, failures: [kept("writeProtected", 1), kept("disconnected", 2)] }, dest);
+    expect(mixed.details).toEqual(["2 files copied but not deleted from the camera"]);
+  });
+
   it("says copied when nothing could be deleted", () => {
     const s = summariseTransfer({ ...base, notDeleted: 1 }, dest);
     expect(s.title).toBe("Copied 1 file to ~/Pictures/GRab");

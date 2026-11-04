@@ -69,7 +69,7 @@ async fn protected_files_are_copied_but_stay_on_the_camera() {
     );
     assert_eq!(
         done[1].3.as_deref(),
-        Some("This file is protected on the camera.")
+        Some("Copied, but the camera didn't delete it: This file is protected on the camera.")
     );
     assert!(cam.has(B) && !cam.has(A) && !cam.has(C));
     assert_eq!(
@@ -80,7 +80,15 @@ async fn protected_files_are_copied_but_stay_on_the_camera() {
     assert_eq!((o.moved, o.not_deleted, o.failed), (2, 1, 0));
     assert_eq!(o.removed_handles, [files[0].handle, files[2].handle]);
     assert_eq!(o.saved_paths.len(), 3);
-    assert!(o.failures.is_empty(), "not deleting isn't a failure");
+    // Not a failed copy, but listed with why the camera kept it.
+    assert_eq!(o.failures.len(), 1);
+    let kept = &o.failures[0];
+    assert_eq!(
+        (kept.handle, kept.filename.as_str(), kept.kind),
+        (files[1].handle, "R0000002.JPG", ErrorKind::WriteProtected)
+    );
+    assert_eq!(kept.message, done[1].3.clone().unwrap());
+    assert!(kept.detail.is_some(), "the technical reason is kept");
 }
 
 #[tokio::test]
@@ -116,9 +124,16 @@ async fn cameras_that_cant_delete_copy_instead() {
         assert_eq!(d.1, FileStatus::CopiedNotDeleted);
         assert_eq!(
             d.3.as_deref(),
-            Some("This camera doesn't allow deleting files over USB.")
+            Some("Copied, but the camera didn't delete it: This camera doesn't allow deleting files over USB.")
         );
     }
+    let failures = &run.outcome.failures;
+    assert_eq!(
+        failures.iter().map(|f| f.handle).collect::<Vec<_>>(),
+        [files[0].handle, files[1].handle],
+        "the skipped file isn't a problem"
+    );
+    assert!(failures.iter().all(|f| f.kind == ErrorKind::Unsupported));
     assert_eq!(done[2].1, FileStatus::Skipped);
     assert!(done[2]
         .3
@@ -235,7 +250,13 @@ async fn a_camera_error_mid_file_fails_only_that_file() {
     assert!(cam.has(B), "a failed copy never deletes");
     assert_eq!(files_under(&dest), ["R0000001.JPG", "R0000003.DNG"]);
     assert_no_temp_files(&dest);
-    assert_eq!(run.outcome.failures[0].filename, "R0000002.JPG");
+    let failure = &run.outcome.failures[0];
+    assert_eq!(failure.filename, "R0000002.JPG");
+    assert_eq!(failure.kind, ErrorKind::Protocol);
+    assert_eq!(
+        failure.detail.as_deref(),
+        Some("GeneralError (0x2002) during GetObject (0x1009)")
+    );
 }
 
 #[tokio::test]
@@ -300,6 +321,7 @@ async fn delete_files_reports_each_failure_and_forgets_the_cache() {
         outcome.failed[0].message,
         "This file is protected on the camera."
     );
+    assert_eq!(outcome.failed[0].kind, ErrorKind::WriteProtected);
     assert!(!cam.has(A) && cam.has(B));
     assert_eq!(cam.calls.deletes(), 3, "each file once");
     let cache = media.cache();
@@ -325,10 +347,9 @@ async fn delete_files_stops_asking_a_camera_that_cant_delete() {
     let outcome = delete_files(cam.as_ref(), &media(&tmp.path().join("cache")), &files).await;
     assert!(outcome.deleted.is_empty());
     assert_eq!(outcome.failed.len(), 3);
-    assert!(outcome
-        .failed
-        .iter()
-        .all(|f| f.message == "This camera doesn't allow deleting files over USB."));
+    assert!(outcome.failed.iter().all(|f| f.message
+        == "This camera doesn't allow deleting files over USB."
+        && f.kind == ErrorKind::Unsupported));
     assert_eq!(cam.calls.deletes(), 1);
 }
 
@@ -343,7 +364,7 @@ async fn delete_files_after_a_disconnect_fails_fast() {
     assert!(outcome
         .failed
         .iter()
-        .all(|f| f.message == "The camera was disconnected."));
+        .all(|f| f.message == "The camera was disconnected." && f.kind == ErrorKind::Disconnected));
     assert_eq!(cam.calls.deletes(), 1);
     assert_eq!(cam.calls.details.load(Ordering::SeqCst), 0);
 }

@@ -102,9 +102,10 @@ function FinishedTransfer({ transfer }: { transfer: TransferState }) {
           {open ? (
             <ul className="failure-list selectable" data-testid="failure-list">
               {outcome.failures.map((f) => (
-                <li key={`${f.handle}-${f.filename}`}>
+                <li key={`${f.handle}-${f.filename}`} data-kind={f.kind}>
                   <span className="failure-name">{f.filename}</span>
                   <span className="failure-message">{f.message}</span>
+                  {f.detail ? <span className="failure-detail">{f.detail}</span> : null}
                 </li>
               ))}
             </ul>

@@ -100,6 +100,22 @@ export function fullResolutionSize(
   return size;
 }
 
+/**
+ * Size of the picture a crop is cut from, as displayed: the backend's crop source size when it
+ * knows it (for a DNG that is the JPEG preview inside it, which can be smaller than the RAW),
+ * else the full-resolution size.
+ */
+export function cropSourceSize(
+  item: PhotoItem,
+  metadata: ItemMetadata | null | undefined,
+  preview: Size | null | undefined,
+): Size | null {
+  const width = metadata?.cropSourceWidth ?? null;
+  const height = metadata?.cropSourceHeight ?? null;
+  if (width && height && width > 0 && height > 0) return { width, height };
+  return fullResolutionSize(item, metadata, preview);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Preloading
 // ---------------------------------------------------------------------------------------------
