@@ -73,7 +73,11 @@ function FinishedTransfer({ transfer }: { transfer: TransferState }) {
   const outcome = transfer.outcome!;
   const [open, setOpen] = useState(false);
   const destination = shortenPath(outcome.destinationDir);
-  const summary = summariseTransfer(outcome, destination, transfer.fileCount);
+  const summary = summariseTransfer(outcome, destination, {
+    fileCount: transfer.fileCount,
+    conflict: transfer.conflict,
+    notes: transfer.notes,
+  });
   const Icon = summary.tone === "success" ? CheckCircle2 : summary.tone === "warning" ? AlertTriangle : XCircle;
   const canReveal = outcome.copied + outcome.moved + outcome.skipped + outcome.notDeleted > 0;
   return (

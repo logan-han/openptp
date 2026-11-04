@@ -2,6 +2,7 @@ import type {
   ApiError,
   CameraDetails,
   CameraSummary,
+  ConflictPolicy,
   CropResult,
   Mark,
   PhotoItem,
@@ -14,6 +15,7 @@ import type { KindFilter, MarkFilter } from "./logic/items";
 import type { NavDirection } from "./logic/layout";
 import type { MarkMap } from "./logic/marks";
 import type { ClickModifiers, SelectionState } from "./logic/selection";
+import type { TransferNote } from "./logic/transfer";
 
 export type { KindFilter, MarkFilter, NavDirection, SelectionState, ClickModifiers, MarkMap };
 
@@ -62,6 +64,10 @@ export interface TransferState {
   samples: { t: number; bytes: number }[];
   /** Live per-status counts from fileDone events. */
   done: { copied: number; moved: number; skipped: number; copiedNotDeleted: number; failed: number };
+  /** The conflict policy the job was started with. */
+  conflict: ConflictPolicy;
+  /** What fileDone events said beyond the counts: numbered names and notes, for the summary. */
+  notes: TransferNote[];
   cancelRequested: boolean;
   outcome: TransferOutcome | null;
   /** The job couldn't start at all. */

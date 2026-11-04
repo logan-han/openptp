@@ -340,8 +340,10 @@ pub enum FolderLayout {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ConflictPolicy {
-    /// Same name and same size: treat as already imported (Copy skips it; Move verifies the
-    /// bytes match before deleting the camera copy). Different size: keep both by renaming.
+    /// Skip a file that is already there: one OpenPTP imported before (same name, size and
+    /// capture time, and the same first and last 64 KiB), or one with the same name and the
+    /// same bytes. Move checks the bytes match before deleting the camera copy. A different
+    /// file with the same name is kept as well, under a numbered name.
     #[default]
     SkipIdentical,
     /// Always keep both: "IMG_1234-1.JPG".
@@ -440,7 +442,13 @@ pub enum TransferEvent {
         handle: u32,
         filename: String,
         status: FileStatus,
+        /// Where the file was saved, or the identical file that was already there.
         path: Option<String>,
+        /// A plain sentence about the file, when there is something to say: why it failed or
+        /// stayed on the camera (as its entry in the outcome's `failures` says), why a Move
+        /// skipped it, or a note on a copy: that it has a numbered name because a different
+        /// file with its name and size was already there, or that the camera gave no size to
+        /// check it against.
         message: Option<String>,
     },
     Finished {

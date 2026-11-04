@@ -13,21 +13,26 @@
 //! hold another photo that had the same handle. Sets the local mtime to the capture time
 //! (camera local time interpreted in the computer's time zone).
 //!
-//! `SkipIdentical`: a same-named, same-sized file that also carries this file's capture time
-//! as its mtime is one OpenPTP saved before, so Copy skips it without downloading (as does a
-//! Move on a camera that can't delete). Any other same-named, same-sized file is downloaded
-//! and compared byte for byte: the same bytes are skipped, different ones are kept as well
-//! under a numbered name. A Move always compares the bytes before deleting the camera copy,
-//! and keeps the camera copy when they differ: the same name and size with different content
-//! needs a person to look at it.
+//! `SkipIdentical`: a same-named, same-sized file that carries this file's capture time as its
+//! mtime, and whose first and last 64 KiB are the camera file's (one or two ranged reads), is
+//! one OpenPTP saved before, so Copy skips it without downloading (as does a Move on a camera
+//! that can't delete). The name, size and time alone aren't enough: two bodies shooting in the
+//! same second with the same file number and a fixed file size give two different photos that
+//! share all three. A camera that can't read part of a file has its file downloaded instead.
+//! Any other same-named, same-sized file is downloaded and compared byte for byte: the same
+//! bytes are skipped, different ones are kept as well under a numbered name, and the file's
+//! `FileDone` message says so. A Move always compares the bytes before deleting the camera
+//! copy, and keeps the camera copy when they differ: the same name and size with different
+//! content needs a person to look at it.
 //!
 //! Files the camera gave no exact size for (ObjectInfo's 0xFFFFFFFF, 4 GiB or more, on a
 //! camera without GetObjectPropValue) are downloaded to the end of the camera's data phase
 //! and kept at the length that arrived. Before such a copy is trusted, a ranged read just
 //! past its end must come back empty; one that returns more data means the copy is short, and
-//! it is discarded. A Move deletes the camera copy only when that read confirmed the end;
-//! when the camera can't read there (no GetPartialObject64), the copy is kept on the computer
-//! and the file stays on the camera, since rule 1 can't be met without a size.
+//! it is discarded. A Copy whose end couldn't be confirmed that way keeps the copy and says so
+//! in its `FileDone` message. A Move deletes the camera copy only when that read confirmed the
+//! end; when the camera can't read there (no GetPartialObject64), the copy is kept on the
+//! computer and the file stays on the camera, since rule 1 can't be met without a size.
 //!
 //! How a file is put in place: a hard link (atomic, never replaces) and removal of the temp
 //! name, or on filesystems without hard links an exclusive placeholder that a rename then
@@ -65,6 +70,19 @@ const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
 const PROTECTED: &str = "This file is protected on the camera.";
 const KEPT_PROTECTED: &str = "Copied, and kept on the camera because it's protected there.";
 const KEPT_NO_SIZE: &str = "Copied, but kept on the camera: the camera didn't report this file's size, so OpenPTP couldn't check that the copy is complete.";
+/// A Copy's note for a file whose end couldn't be confirmed. It names no file, so the summary
+/// can put the files that share it on one line.
+const COPY_NOT_CHECKED: &str =
+    "The camera didn't report the file's size, so OpenPTP couldn't check that the copy is complete.";
+
+/// How much of each end of a camera file is compared with an earlier import before the file is
+/// skipped without downloading: the head holds the EXIF block (camera serial, capture time,
+/// embedded preview), the tail the end of the picture data.
+const END_CHECK_BYTES: u64 = 64 * 1024;
+
+/// Ranged reads stop at the 4 GiB mark, as download windows do: GetPartialObject's 32-bit
+/// offset can't name what lies past it.
+const OFFSET32_END: u64 = 1 << 32;
 
 /// Run a transfer to completion. `files` are the catalogue entries for `req.handles` (same
 /// order; unknown handles were already rejected by the caller). Emits `Started`, periodic
@@ -237,6 +255,30 @@ fn not_deleted(reason: &CoreError) -> CoreError {
 /// What a Move on a camera that can't delete says about a file the computer already has.
 fn already_here(reason: &CoreError) -> String {
     format!("This file is already on the computer. {}", reason.message)
+}
+
+/// How much the ranged read at `at` asks for when `left` bytes are still wanted: never past the
+/// 4 GiB mark ([`OFFSET32_END`]), and no more than one read can ask for.
+fn read_len(at: u64, left: u64) -> u32 {
+    let left = match OFFSET32_END.checked_sub(at) {
+        Some(to_mark) if to_mark > 0 => left.min(to_mark),
+        _ => left,
+    };
+    u32::try_from(left).unwrap_or(u32::MAX)
+}
+
+/// What a Copy says about a file it saved as `saved_as`: that its end couldn't be checked,
+/// which matters most, else that it has a numbered name because a different file with its
+/// name and size was already there. The numbered name shows in the saved path either way.
+fn copy_note(end: &EndCheck, passed_differing: bool, saved_as: &str) -> Option<String> {
+    if matches!(end, EndCheck::Unconfirmed(_)) {
+        return Some(COPY_NOT_CHECKED.to_string());
+    }
+    passed_differing.then(|| {
+        format!(
+            "A different file with the same name and size is already there, so this one was saved as {saved_as}."
+        )
+    })
 }
 
 /// Why a protected file isn't deleted: the catalogue says so, so the camera isn't asked.
@@ -514,11 +556,10 @@ impl Job {
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 if self.mode == TransferMode::Copy {
-                    let message = passed_differing.then(|| {
-                        format!(
-                            "A different file with the same name and size is already there, so this one was saved as {saved_as}."
-                        )
-                    });
+                    if let EndCheck::Unconfirmed(why) = &end {
+                        warn!(file = %file.filename, why = %why, "copied, but the end couldn't be checked");
+                    }
+                    let message = copy_note(&end, passed_differing, &saved_as);
                     return Ok(Done {
                         status: FileStatus::Copied,
                         path: Some(path),
@@ -546,8 +587,11 @@ impl Job {
         }
     }
 
-    /// The copy of `file` an earlier import saved in `dir` (see `local::find_imported`), for
-    /// `SkipIdentical` and a camera that reported the file's exact size.
+    /// The copy of `file` an earlier import saved in `dir`, for `SkipIdentical` and a camera
+    /// that reported the file's exact size: a same-named file of that size with the capture
+    /// time as its mtime (`local::earlier_imports`) that also starts and ends with the camera
+    /// file's bytes (`camera_ends`). `None` has the file downloaded and compared whole, which
+    /// is also what a camera that can't read part of a file gets.
     async fn imported_before(
         &self,
         file: &CameraFile,
@@ -561,10 +605,70 @@ impl Job {
             return Ok(None);
         };
         let capture = fsutil::capture_time(file);
-        let (in_dir, named) = (dir.to_path_buf(), name.to_owned());
-        blocking(move || local::find_imported(&in_dir, &named, size, capture))
+        let candidates = {
+            let (in_dir, named) = (dir.to_path_buf(), name.to_owned());
+            blocking(move || local::earlier_imports(&in_dir, &named, size, capture))
+                .await?
+                .map_err(|err| fsutil::local_error(LocalOp::Write, dir, &err))?
+        };
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        let Some(ends) = self.camera_ends(file, size).await? else {
+            return Ok(None);
+        };
+        let found = blocking(move || local::matching_import(&candidates, &ends))
             .await?
-            .map_err(|err| fsutil::local_error(LocalOp::Write, dir, &err))
+            .map_err(|err| fsutil::local_error(LocalOp::Read, dir, &err))?;
+        if found.is_none() {
+            debug!(file = %file.filename, "an earlier import with this name, size and time holds another photo");
+        }
+        Ok(found)
+    }
+
+    /// The first and last `END_CHECK_BYTES` of `file` (all of it, when it is that short), read
+    /// from the camera. `None` when the camera can't read part of a file or doesn't give those
+    /// bytes, so the file is downloaded and compared whole.
+    async fn camera_ends(&self, file: &CameraFile, size: u64) -> CoreResult<Option<local::Ends>> {
+        let head_len = size.min(END_CHECK_BYTES);
+        let tail_len = (size - head_len).min(END_CHECK_BYTES);
+        let Some(head) = self.read_exactly(file, 0, head_len).await? else {
+            return Ok(None);
+        };
+        let Some(tail) = self.read_exactly(file, size - tail_len, tail_len).await? else {
+            return Ok(None);
+        };
+        Ok(Some(local::Ends { size, head, tail }))
+    }
+
+    /// `len` bytes of `file` from `offset`, in as many ranged reads as the camera needs, since
+    /// it may answer with less than was asked. `None` when it has fewer bytes there or fails a
+    /// read (it can't read part of a file, say); a disconnect is an error.
+    async fn read_exactly(
+        &self,
+        file: &CameraFile,
+        offset: u64,
+        len: u64,
+    ) -> CoreResult<Option<Vec<u8>>> {
+        let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        while (bytes.len() as u64) < len {
+            let at = offset + bytes.len() as u64;
+            let want = read_len(at, len - bytes.len() as u64);
+            match self.cam.read_range(file.handle, at, want).await {
+                Ok(chunk) if chunk.is_empty() => return Ok(None),
+                Ok(chunk) => bytes.extend_from_slice(&chunk[..chunk.len().min(want as usize)]),
+                Err(err)
+                    if matches!(err.kind, ErrorKind::Disconnected | ErrorKind::NotConnected) =>
+                {
+                    return Err(err)
+                }
+                Err(err) => {
+                    debug!(file = %file.filename, error = %err, detail = ?err.detail, "couldn't read part of the file to compare it; downloading it");
+                    return Ok(None);
+                }
+            }
+        }
+        Ok(Some(bytes))
     }
 
     /// For a file the camera gave no size for, whether the `len` bytes that arrived are all of
@@ -833,4 +937,40 @@ fn size_mismatch(file: &CameraFile, on_disk: u64, expected: u64) -> CoreError {
         "{}: {on_disk} bytes on disk, expected {expected}",
         file.filename
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ranged_reads_never_cross_the_4_gib_mark() {
+        let mark = OFFSET32_END;
+        assert_eq!(read_len(0, 65_536), 65_536);
+        // A file just over 4 GiB: its last 64 KiB are read up to the mark, then past it.
+        assert_eq!(read_len(mark - 100, 65_536), 100);
+        assert_eq!(read_len(mark, 65_436), 65_436);
+        assert_eq!(read_len(mark + 1, 10), 10);
+        assert_eq!(read_len(mark - 65_536, 65_536), 65_536);
+        assert_eq!(read_len(5 * mark, u64::MAX), u32::MAX);
+    }
+
+    #[test]
+    fn a_copys_note() {
+        let unconfirmed = EndCheck::Unconfirmed("MVI_0001.MOV: no size".into());
+        assert_eq!(copy_note(&EndCheck::Sized, false, "A.JPG"), None);
+        assert_eq!(copy_note(&EndCheck::Confirmed, false, "A.JPG"), None);
+        let renamed = copy_note(&EndCheck::Sized, true, "A-1.JPG").unwrap();
+        assert!(renamed.ends_with("saved as A-1.JPG."), "{renamed}");
+        // An unchecked end matters more; the numbered name shows in the path.
+        for passed_differing in [false, true] {
+            assert_eq!(
+                copy_note(&unconfirmed, passed_differing, "A-1.JPG").as_deref(),
+                Some(COPY_NOT_CHECKED)
+            );
+        }
+        for note in [COPY_NOT_CHECKED, KEPT_NO_SIZE, renamed.as_str()] {
+            assert!(!note.contains('\u{2014}'), "{note}");
+        }
+    }
 }

@@ -69,6 +69,38 @@ async fn copy_keeps_what_the_camera_sent() {
     assert_eq!(fs::read(&saved).unwrap(), bytes(LEN, 4));
     assert_eq!(run.outcome.bytes_transferred, LEN as u64);
     assert!(run.outcome.failures.is_empty());
+    assert_eq!(run.done()[0].3, None, "the read past the end confirmed it");
+}
+
+#[tokio::test]
+async fn a_copy_whose_end_cant_be_checked_says_so() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(
+        tmp.path(),
+        MockOptions {
+            can_partial_read: false,
+            ..MockOptions::default()
+        },
+    );
+    let copied = run(&cam, tmp.path(), without_size(&cam), TransferMode::Copy).await;
+    let done = copied.done();
+    assert_eq!(copied.statuses(), [FileStatus::Copied], "{done:?}");
+    let note = done[0].3.as_deref().expect("a note");
+    assert!(note.contains("didn't report the file's size"), "{note}");
+    assert!(note.contains("couldn't check"), "{note}");
+    assert!(!note.contains("MVI_0001"), "it names no file: {note}");
+    let saved = tmp.path().join("Pictures").join("MVI_0001.MOV");
+    assert_eq!(fs::read(&saved).unwrap(), bytes(LEN, 4), "the copy is kept");
+    assert!(copied.outcome.failures.is_empty(), "a copy isn't a failure");
+    assert_eq!(copied.outcome.copied, 1);
+
+    // That note matters more than why the file has a number, which its path shows anyway.
+    fs::write(&saved, bytes(LEN, 9)).unwrap();
+    let again = run(&cam, tmp.path(), without_size(&cam), TransferMode::Copy).await;
+    let (_, status, path, note) = again.done().remove(0);
+    assert_eq!(status, FileStatus::Copied);
+    assert!(path.unwrap().ends_with("MVI_0001-1.MOV"));
+    assert!(note.unwrap().contains("didn't report the file's size"));
 }
 
 #[tokio::test]

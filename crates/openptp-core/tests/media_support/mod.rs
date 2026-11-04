@@ -66,6 +66,8 @@ pub struct Probe {
     read_error: Mutex<Option<CoreError>>,
     /// Downloads end after this many bytes, as if the camera stopped early but said OK.
     cut_downloads: Mutex<Option<u64>>,
+    /// Ranged reads answer with at most this many bytes, as some cameras do mid-file.
+    short_reads: Mutex<Option<u32>>,
 }
 
 impl Probe {
@@ -77,7 +79,16 @@ impl Probe {
             on_chunk: Mutex::new(None),
             read_error: Mutex::new(None),
             cut_downloads: Mutex::new(None),
+            short_reads: Mutex::new(None),
         })
+    }
+
+    /// From now on every ranged read answers with at most `len` bytes.
+    pub fn answer_reads_short(&self, len: u32) {
+        *self
+            .short_reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(len);
     }
 
     /// From now on every download ends, successfully, after `len` bytes.
@@ -164,6 +175,11 @@ impl Camera for Probe {
         if let Some(err) = injected {
             return Err(err);
         }
+        let short = *self
+            .short_reads
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let len = short.map_or(len, |most| len.min(most));
         let bytes = self.mock.read_range(handle, offset, len).await?;
         self.calls
             .read_bytes
