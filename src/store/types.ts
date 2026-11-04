@@ -1,3 +1,4 @@
+import type { AppInfo, AvailableUpdate } from "../lib/backend/types";
 import type {
   ApiError,
   CameraDetails,
@@ -103,6 +104,30 @@ export interface FocusRequest {
   seq: number;
 }
 
+/** Checking for updates: "upToDate" and "failed" only follow a check from Settings. */
+export type UpdateCheckStatus = "idle" | "checking" | "upToDate" | "failed";
+
+/** Installing the update a check found. "installed" means it's in place but the restart failed. */
+export type UpdateInstallStatus = "idle" | "downloading" | "installing" | "restarting" | "installed" | "failed";
+
+export interface UpdateState {
+  /** The version and whether this copy updates itself; null until the backend has said. */
+  info: AppInfo | null;
+  check: UpdateCheckStatus;
+  /** Why the last check from Settings failed. The daily check keeps its problems to the log. */
+  checkError: ApiError | null;
+  /** The newer version the last check found. */
+  available: AvailableUpdate | null;
+  install: UpdateInstallStatus;
+  /** Bytes of the update downloaded so far, and its size when the server gave it. */
+  downloaded: number;
+  total: number | null;
+  /** Why installing or restarting failed. */
+  installError: ApiError | null;
+  /** The update prompt shows over the app (the daily check found a newer version, or it's installing). */
+  prompt: boolean;
+}
+
 export interface AppState {
   settings: Settings;
   settingsLoaded: boolean;
@@ -136,6 +161,8 @@ export interface AppState {
   viewer: ViewerState | null;
   dialog: DialogName | null;
   toasts: Toast[];
+
+  update: UpdateState;
 
   actions: AppActions;
 }
@@ -201,4 +228,16 @@ export interface AppActions {
   toast(toast: NewToast): number;
   dismissToast(id: number): void;
   revealPath(path: string): Promise<void>;
+
+  /**
+   * Ask whether there's a newer version. A check from Settings (`manual`) reports "up to date"
+   * and its problems; the daily check at launch only ever shows a newer version.
+   */
+  checkForUpdates(manual: boolean): Promise<void>;
+  /** Download and install the newer version, then restart. Waits for no transfer: refused while one runs. */
+  installUpdate(): Promise<void>;
+  /** Restart into an update that is installed (after the automatic restart failed). */
+  restartForUpdate(): Promise<void>;
+  /** "Later": hide the update prompt. */
+  dismissUpdate(): void;
 }

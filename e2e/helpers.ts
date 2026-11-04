@@ -58,6 +58,9 @@ export async function focusedElement(page: Page): Promise<string> {
   });
 }
 
-export async function mockState<T>(page: Page, read: "fileNames" | "savedPaths" | "revealedPaths"): Promise<T> {
+export async function mockState<T>(
+  page: Page,
+  read: "fileNames" | "savedPaths" | "revealedPaths" | "updateChecks" | "relaunchCount" | "loggedUpdateProblems",
+): Promise<T> {
   return page.evaluate((r) => window.__openptpMock![r]() as unknown, read) as Promise<T>;
 }

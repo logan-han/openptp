@@ -1,8 +1,9 @@
 //! The OpenPTP desktop app: a thin Tauri shell over `openptp-core`.
 //!
 //! [`run`] wires up logging, the shared [`state::AppState`], the USB hotplug watcher, the
-//! `openptp://` media protocol and the commands, and closes the camera cleanly when the app quits.
-//! With `OPENPTP_SELFTEST` set it also runs the end-to-end self-test ([`selftest`]).
+//! `openptp://` media protocol, in-app updates ([`updates`]) and the commands, and closes the
+//! camera cleanly when the app quits. With `OPENPTP_SELFTEST` set it also runs the end-to-end
+//! self-test ([`selftest`]).
 
 mod commands;
 pub mod events;
@@ -13,6 +14,7 @@ pub mod selftest;
 pub mod state;
 mod system;
 mod throttle;
+pub mod updates;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -27,6 +29,7 @@ use tracing::{debug, error, info, warn};
 use crate::events::EventSink;
 use crate::selftest::SelfTestState;
 use crate::state::{AppPaths, AppState};
+use crate::updates::Updates;
 
 /// Upper bound on stopping transfers and closing the camera when the app quits.
 const SHUTDOWN_LIMIT: Duration = Duration::from_secs(8);
@@ -36,11 +39,18 @@ pub fn run() {
     // First, while this is the only thread: on Linux it points the webview's storage into the
     // self-test's folder through the environment.
     let selftest = SelfTestState::from_env();
-    let app = tauri::Builder::default()
+    let updates = Updates::detect(selftest.get().is_some());
+    let mut builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_process::init());
+    if updates.enabled() {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build());
+    }
+    let app = builder
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::handle)
         .manage(selftest)
+        .manage(updates)
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::list_cameras,
@@ -58,6 +68,8 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::diagnostics,
+            updates::app_info,
+            updates::log_update_problem,
             selftest::selftest_config,
             selftest::selftest_progress,
             selftest::selftest_files,
@@ -88,6 +100,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         arch = std::env::consts::ARCH,
         "OpenPTP is starting"
     );
+    app.state::<Updates>().log();
     selftest.begin();
     debug!(
         config = %paths.config_dir.display(),

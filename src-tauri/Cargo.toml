@@ -19,6 +19,10 @@ openptp-core = { path = "../crates/openptp-core" }
 tauri = { version = "2.12", features = [] }
 tauri-plugin-dialog = "2.8"
 tauri-plugin-opener = "2.7"
+# In-app updates from GitHub Releases, and the restart that follows one. Keep each at the same
+# minor version as its JavaScript package (@tauri-apps/plugin-updater, @tauri-apps/plugin-process).
+tauri-plugin-updater = "2.14.1"
+tauri-plugin-process = "2.4.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "process"] }

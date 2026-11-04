@@ -37,6 +37,16 @@ sudo udevadm control --reload-rules
 sudo udevadm trigger --action=change --subsystem-match=usb
 ```
 
+### SteamOS
+
+SteamOS usually needs no rule: its systemd already gives the person signed in access to any camera with a Still Image (PTP) interface. Check with `getfacl` as below first. If you do add the rule, SteamOS updates reset `/etc` unless a file in `/etc/atomic-update.conf.d/` lists what to keep, so keep it with:
+
+```sh
+echo /etc/udev/rules.d/60-openptp-camera.rules | sudo tee /etc/atomic-update.conf.d/openptp.conf
+```
+
+`sudo` needs a password; set one with `passwd` in Konsole if you haven't.
+
 ## Check that it worked
 
 With the camera plugged in and switched on:

@@ -39,7 +39,7 @@ crates/openptp-core/src/
   settings.rs         Settings (JSON in the app config dir)
   demo.rs             generated demo photos
 src-tauri/src/
-  lib.rs              builder: logging, state, hotplug, openptp:// protocol, commands
+  lib.rs              builder: logging, state, hotplug, openptp:// protocol, plugins, commands
   commands.rs         #[tauri::command]s (the UI contract)
   protocol.rs         openptp://localhost/<session>/{thumb,preview}/<handle>
   state.rs            AppState: settings, media cache and the logic behind each command
@@ -51,7 +51,9 @@ src-tauri/src/
   throttle.rs         progress limited to ten updates a second
   panic_guard.rs      a panicking command rejects instead of hanging
   selftest.rs         OPENPTP_SELFTEST: temporary folders, the report, the watchdog
+  updates.rs          whether this copy updates itself, app_info, log_update_problem
 src-tauri/tauri.linux.conf.json   Linux package and program name `openptp`
+src-tauri/tauri.updater.conf.json signed updater bundles, for release builds only
 src/
   lib/types.ts        TS mirror of model.rs/settings.rs
   lib/backend/        Backend interface; tauri.ts (real) and mock.ts (in-browser fake)
@@ -72,7 +74,8 @@ e2e/                  Playwright tests against the mock backend
 - **Rust <-> UI types**: `model.rs` + `settings.rs` are the source of truth, `src/lib/types.ts` mirrors them (camelCase via serde).
 - **Commands**: `src-tauri/src/commands.rs`. Tauri maps snake_case args to camelCase in JS. Errors reject with `ApiError` (`{kind, message, detail}`). `open_original(handle, reveal)` resolves with `{path, revealed}`: the cached original opens in the default app only when the camera's file name and the cached copy's both name a photo, RAW or video format, and anything else (or anything with `reveal`) is shown in Finder or the file manager.
 - **Events**: `cameras-changed` (payload `CameraSummary[]`), `camera-disconnected` (`{id, reason}`, where `reason` is `unplugged` when the camera left the USB bus and otherwise the message of the error that showed it was gone).
-- **Permissions**: `src-tauri/capabilities/default.json` gives the main window only what the UI uses of Tauri's own: listening to events, dragging and maximising the window from its drag regions, and the folder picker. OpenPTP's commands and channels need no permission, and opening and revealing files happens in Rust commands.
+- **Permissions**: `src-tauri/capabilities/default.json` gives the main window only what the UI uses of Tauri's own: listening to events, dragging and maximising the window from its drag regions, the folder picker, the updater (`updater:default`) and restarting into an update (`process:allow-restart`, not `exit`). OpenPTP's commands and channels need no permission, and opening and revealing files happens in Rust commands.
+- **Updates**: `app_info` resolves with `{version, package, updatesOff}`: `package` is the release package this copy runs from (`app`, `appimage`, `deb`, `rpm`, or null for a build from source) and `updatesOff` why it doesn't update itself (`selfTest`, `development`, `flatpak`, `unpackaged`, or null). Only when it is null is `tauri-plugin-updater` registered; the UI then uses its `check` and `downloadAndInstall` and restarts with `tauri-plugin-process`. `log_update_problem(stage, problem)` writes what went wrong to the log. See [Updates](#updates).
 - **Streaming**: `load_catalog` and `start_transfer` take a Tauri `Channel` for progress.
 - **Catalogue**: `load_catalog([])` lists every media storage; the UI asks for a hidden storage (one that holds no photos, such as a read-only licence store) by id when it is opened. `Catalog.storages` always lists every storage with fresh free space. The app keeps the files of the latest listing of each storage, so commands and media URLs work for every tile the UI shows.
 - **Failures**: `FileFailure` carries `kind`, `message` and `detail` like `CoreError`. `TransferOutcome.failures` explains every `failed` and every `copiedNotDeleted` file.
@@ -126,6 +129,10 @@ The camera OpenPTP was developed against, from libgphoto2 PRs #1305/#1306 and li
 10. SkipIdentical skips without downloading only a same-named, same-sized file whose modification time is the file's capture time, as OpenPTP sets it on every import. Any other same-named, same-sized file is downloaded and compared byte for byte, and when they differ both are kept, the new one under a numbered name.
 11. A file without an exact size is kept at the length that arrived, and deleted from the camera only after a ranged read just past its end comes back empty. When the camera can't read there, the copy stays on the computer and the file stays on the camera.
 
+## Updates
+
+OpenPTP updates itself from GitHub Releases. The UI checks `latest.json` (`plugins.updater.endpoints` in `tauri.conf.json`) at launch, at most once a day (the last check is kept in localStorage), and whenever Settings asks. Problems with the daily check go only to the log. **Update** downloads the update, which the updater verifies against `plugins.updater.pubkey` (and, with `requireSignedVersion`, against the version `latest.json` announced), installs it and restarts OpenPTP, which closes the camera cleanly on the way. No update installs while a transfer or a delete runs, and none starts while an update installs. The updater isn't registered at all in the self-test, in development builds, in a Flatpak or in a copy that doesn't run from a release package (`src-tauri/src/updates.rs`). Release builds, the signing key and `latest.json` are in [RELEASING.md](RELEASING.md).
+
 ## Concurrency
 
 PTP is one transaction at a time. Every transaction on a camera waits for its turn on a FIFO lock (`PtpCamera::transact`), because `mtp-rs` serialises operations too but its lock isn't fair. Downloads use GetPartialObject windows (when supported) and take a turn per window, so the thumbnails, previews and deletes queued meanwhile go between windows, and cancellation never interrupts a data phase. A GetObject stream, for cameras without partial reads, keeps its turn for its one data phase. A DeviceBusy answer is retried, queueing again each time. The UI limits concurrent thumbnail requests and prioritises visible tiles.
@@ -139,6 +146,6 @@ PTP is one transaction at a time. Every transaction on a camera waits for its tu
 ## Testing without a camera
 
 - `MockCamera` + `demo.rs` give a realistic fake camera for Rust tests and the in-app demo camera, "OpenPTP Demo Camera", with neutral sample photos.
-- `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives.
+- `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives. Its fake update server (`mockUpdater.ts`) has nothing newer unless the page asks for an update, a failing check or a failing install.
 - `OPENPTP_SELFTEST=<report.json>` runs the real app (backend, webview, IPC, `openptp://`, CSP) through the demo camera in temporary folders and quits with the result; `scripts/linux-selftest.sh` does it on Linux in Docker. See "Self-test" in `docs/DEVELOPMENT.md`.
 - `cargo run -p openptp-core --example probe` is the first thing to run against real hardware.

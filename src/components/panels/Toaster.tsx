@@ -3,8 +3,12 @@ import { useEffect, useRef, useState } from "react";
 
 import { actions, useApp } from "../../store";
 import type { Toast } from "../../store/types";
+import { UpdatePrompt } from "./UpdatePrompt";
 
-/** Transient messages, bottom-centre. Hovering or focusing one pauses its timer. */
+/**
+ * Transient messages, bottom-centre. Hovering or focusing one pauses its timer. The update
+ * prompt sits below them and stays until it is answered.
+ */
 export function Toaster() {
   const toasts = useApp((s) => s.toasts);
   const overViewer = useApp((s) => s.viewer !== null);
@@ -15,6 +19,7 @@ export function Toaster() {
       aria-relevant="additions"
       data-testid="toaster"
     >
+      <UpdatePrompt />
       {toasts.map((t) => (
         <ToastView key={t.id} toast={t} />
       ))}

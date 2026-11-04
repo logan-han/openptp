@@ -247,3 +247,57 @@
   width: var(--control-height-sm);
   height: var(--control-height-sm);
 }
+
+/* ------------------------------------------------------------------------------------------ */
+/* Update prompt: a toast that waits for an answer                                            */
+/* ------------------------------------------------------------------------------------------ */
+
+.update-prompt {
+  align-items: flex-start;
+  width: 100%;
+  padding: var(--space-3);
+}
+
+.update-prompt .toast-icon {
+  margin-top: var(--space-half);
+  color: var(--accent);
+}
+
+.update-prompt.tone-error .toast-icon {
+  color: var(--danger);
+}
+
+.update-prompt-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.update-notes {
+  max-height: 140px;
+  overflow-y: auto;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  align-self: stretch;
+}
+
+.update-meta {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.update-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}

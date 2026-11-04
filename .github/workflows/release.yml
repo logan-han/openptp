@@ -1,8 +1,14 @@
-# Builds OpenPTP for macOS and Linux and attaches the bundles to a draft GitHub release.
+# Builds OpenPTP for macOS and Linux, signs the in-app updates, attaches everything to a draft
+# GitHub release and checks the draft's latest.json. The release stays a draft: check it on the
+# Releases page, then publish it. docs/RELEASING.md has the whole process.
 #
-# Push a tag (git tag v0.1.0 && git push origin v0.1.0) or run the workflow by hand. The tag
-# must match the version in src-tauri/tauri.conf.json, package.json and Cargo.toml. Review the
-# draft on the Releases page, then publish it.
+# Push a tag (git tag v0.2.0 && git push origin v0.2.0) or run the workflow by hand. The tag must
+# match the version in src-tauri/tauri.conf.json, package.json and Cargo.toml, and CHANGELOG.md
+# needs a "## <version>" section: it starts the release notes and is what the update prompt shows.
+#
+# Repository secrets:
+#   TAURI_SIGNING_PRIVATE_KEY           The updater key (the contents of ~/.tauri/openptp.key)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  Its password (~/.tauri/openptp.key.password)
 #
 # macOS builds are ad-hoc signed unless the optional Apple secrets below are set:
 #   Signing:       APPLE_CERTIFICATE (base64 .p12, one line), APPLE_CERTIFICATE_PASSWORD,
@@ -32,6 +38,8 @@ jobs:
     outputs:
       release_id: ${{ steps.release.outputs.id }}
       tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+      notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@v7
 
@@ -50,21 +58,58 @@ jobs:
             echo "::error::Tag $GITHUB_REF_NAME doesn't match the app version $app (expected v$app)."
             exit 1
           fi
-          echo "tag=v$app" >> "$GITHUB_OUTPUT"
+          {
+            echo "tag=v$app"
+            echo "version=$app"
+          } >> "$GITHUB_OUTPUT"
+
+      # Without the key the builds fail after many minutes; say so straight away.
+      - name: Check the updater signing key is set
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD repository secrets (see docs/RELEASING.md). The in-app updates can't be signed without them."
+            exit 1
+          fi
+
+      - name: Read the release notes from CHANGELOG.md
+        id: notes
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          notes=$(python3 - "$VERSION" <<'EOF'
+          import re, sys
+          version = re.escape(sys.argv[1])
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          section = re.search(rf"^## +v?{version}(?=[ \t(]|$)[^\n]*\n(.*?)(?=^## |\Z)", text, re.M | re.S)
+          print(section.group(1).strip() if section else "")
+          EOF
+          )
+          if [ -z "$notes" ]; then
+            echo "::error::CHANGELOG.md has no notes under '## $VERSION'. Add them: they start the release notes and the update prompt shows them."
+            exit 1
+          fi
+          {
+            echo "notes<<OPENPTP_NOTES_END"
+            printf '%s\n' "$notes"
+            echo "OPENPTP_NOTES_END"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Create or reuse the draft release
         id: release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES: ${{ steps.notes.outputs.notes }}
         run: |
           # A tag that already exists must point at this commit, or the release would describe
           # different code from the bundles built here.
-          if tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha 2>/dev/null); then
-            if [ "$tagged" != "$GITHUB_SHA" ]; then
-              echo "::error::Tag $TAG already points at $tagged, not $GITHUB_SHA. Bump the version or build from the tag."
-              exit 1
-            fi
+          tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha 2>/dev/null) || tagged=""
+          if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+            echo "::error::Tag $TAG already points at $tagged, not $GITHUB_SHA. Bump the version or build from the tag."
+            exit 1
           fi
 
           id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
@@ -74,17 +119,22 @@ jobs:
               echo "::error::Release $TAG is already published. Bump the version to release again."
               exit 1
             fi
+            # Its notes may have been edited by hand, so they stay. Without a tag yet, the tag
+            # it creates on publishing must point at the commit built now.
+            if [ -z "$tagged" ]; then
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/releases/$id" -f target_commitish="$GITHUB_SHA" > /dev/null
+            fi
             echo "Reusing draft release $TAG ($id)"
           else
-            notes=$(sed -e "s|VERSION|${TAG#v}|g" \
+            install=$(sed -e "s|VERSION|$VERSION|g" \
               -e "s|REPO_URL|$GITHUB_SERVER_URL/$GITHUB_REPOSITORY|g" .github/release-notes.md)
             id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="OpenPTP ${TAG#v}" \
+              -f name="OpenPTP $VERSION" \
               -F draft=true \
               -F prerelease=false \
-              -f body="$notes" \
+              -f body="$(printf '%s\n\n%s\n' "$NOTES" "$install")" \
               --jq .id)
             echo "Created draft release $TAG ($id)"
           fi
@@ -190,12 +240,62 @@ jobs:
             echo "::warning::Signing without notarisation. Add APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID (or an App Store Connect API key) to notarise."
           fi
 
+      # tauri.updater.conf.json turns on the updater bundles (.app.tar.gz on macOS; the AppImage,
+      # .deb and .rpm themselves on Linux) and their .sig files. Every matrix job adds its
+      # platforms to the draft's latest.json; the notes in it are what the update prompt shows.
       - name: Build and upload to the draft release
         uses: tauri-apps/tauri-action@v1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           releaseId: ${{ needs.draft.outputs.release_id }}
-          args: --ci ${{ matrix.args }}
-          uploadUpdaterJson: false
-          retryAttempts: 1
+          releaseBody: ${{ needs.draft.outputs.notes }}
+          args: --ci ${{ matrix.args }} --config src-tauri/tauri.updater.conf.json
+          uploadUpdaterJson: true
+          # The three jobs each rewrite latest.json; a collision fails the upload, which retries.
+          retryAttempts: 3
+
+  verify:
+    name: Check the draft
+    needs: [draft, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends minisign
+
+      - name: Download the draft's files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ needs.draft.outputs.release_id }}
+        run: |
+          dir="$RUNNER_TEMP/release"
+          mkdir -p "$dir"
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID/assets" \
+            --jq '.[] | {id, name}' | jq -s . > "$dir/assets.json"
+          jq -r '.[] | "\(.id)\t\(.name)"' "$dir/assets.json" | while IFS=$'\t' read -r id name; do
+            echo "Downloading $name"
+            curl -fsSL --retry 3 -o "$dir/$name" \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/octet-stream" \
+              "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/assets/$id"
+          done
+
+      # Every platform must be in latest.json, point at this release's file and carry a
+      # signature the updater's public key accepts. The release stays a draft either way.
+      - name: Check latest.json and the signatures
+        env:
+          VERSION: ${{ needs.draft.outputs.version }}
+        run: |
+          scripts/check-release.py --version "$VERSION" --repo "$GITHUB_REPOSITORY" \
+            --dir "$RUNNER_TEMP/release" --config src-tauri/tauri.conf.json
+          {
+            echo "### OpenPTP $VERSION is ready to publish"
+            echo
+            echo "latest.json lists every platform and each signature checks out. Publish the draft on the [Releases page]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases)."
+          } >> "$GITHUB_STEP_SUMMARY"

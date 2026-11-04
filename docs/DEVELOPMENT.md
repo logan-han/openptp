@@ -77,6 +77,12 @@ OpenPTP has a built-in demo camera, "OpenPTP Demo Camera". It's a `MockCamera` (
 | `/?mock=slow` | Every request about ten times slower |
 | `/?mock=slowlink` | A camera on a USB 1.1 link (the slow-connection warning) |
 | `/?mock=big` | About 3,000 photos |
+| `/?mock=update` | A newer version: the update prompt, then its download, install and restart |
+| `/?mock=updateerror` | Checking for updates fails (quiet at launch, explained in Settings) |
+| `/?mock=installerror` | A newer version that fails to install |
+| `/?mock=flatpak` | A copy that Flatpak updates, so OpenPTP doesn't check itself |
+
+Without an update switch the fake update server has nothing newer. The daily check remembers its last run in the page's localStorage, so it runs once a day in a browser profile too.
 
 ### Playwright
 
@@ -116,7 +122,8 @@ Build with the Tauri CLI, which embeds the frontend: a plain `cargo build` makes
 With `OPENPTP_SELFTEST` set:
 
 - OpenPTP keeps its settings, cache, demo camera and logs in a new temporary folder with a random name that only your user can open, never in yours. On Linux the webview's own storage goes there too; on macOS WebKit keeps its storage where it always does, and the self-test stores nothing in it. The folder is deleted after a passing run and kept after a failing one, and the report names it (`tempDir`).
-- About 1.5 s after the UI has rendered, `src/selftest.ts` drives the same `api` object the UI uses. It checks that no camera is listed and that the window can't use Tauri's own commands beyond what `src-tauri/capabilities/default.json` grants (`capabilities`), subscribes to the backend's events, checks the page can use localStorage (where culling marks live), connects the demo camera, checks another camera is refused while the demo connection carries on (`other-cameras-refused`), loads the catalogue through its progress channel, then reads a JPEG's metadata. It loads thumbnails and previews into `<img>` elements (a landscape JPEG, the portrait shot and the RAW-only DNG) and checks their sizes, and fetches a thumbnail (status, content type, CORS) and a missing one (404, with the sentence the viewer shows for it). It copies two shots, copies everything into folders with very long names (so the finished event is big enough to reach the page by a fetch rather than a script), moves a shot, deletes a file and checks a protected one can't be deleted, each time after checking it is still on the demo connection. Then it crops and saves with a quarter turn, round-trips the settings, reads the diagnostics (the log and cache must be in the temporary folder), cancels a transfer part-way (no `.openptp-part` file may be left) and disconnects, after which media URLs answer 503.
+- OpenPTP never checks for updates or installs one: the updater isn't started.
+- About 1.5 s after the UI has rendered, `src/selftest.ts` drives the same `api` object the UI uses. It checks that no camera is listed and that the window can't use Tauri's own commands beyond what `src-tauri/capabilities/default.json` grants (`capabilities`), that updates are off and the updater isn't even running (`updates-off`), subscribes to the backend's events, checks the page can use localStorage (where culling marks live), connects the demo camera, checks another camera is refused while the demo connection carries on (`other-cameras-refused`), loads the catalogue through its progress channel, then reads a JPEG's metadata. It loads thumbnails and previews into `<img>` elements (a landscape JPEG, the portrait shot and the RAW-only DNG) and checks their sizes, and fetches a thumbnail (status, content type, CORS) and a missing one (404, with the sentence the viewer shows for it). It copies two shots, copies everything into folders with very long names (so the finished event is big enough to reach the page by a fetch rather than a script), moves a shot, deletes a file and checks a protected one can't be deleted, each time after checking it is still on the demo connection. Then it crops and saves with a quarter turn, round-trips the settings, reads the diagnostics (the log and cache must be in the temporary folder), cancels a transfer part-way (no `.openptp-part` file may be left) and disconnects, after which media URLs answer 503.
 - Then it goes through the UI itself: it clicks "Try the demo camera", waits for the grid's thumbnails (only the video may go without one), opens a photo in the viewer and waits for its preview, and disconnects.
 - Script errors, unhandled promise rejections, CSP violations and `console.error` calls fail the run.
 - `src-tauri/src/selftest.rs` writes the report as pretty JSON: every step with `ok`, `error`, `durationMs` and what it saw, the page's errors and console warnings, and, after a failure, the end of the log. A watchdog ends a stuck run after 180 s with a report of the steps done so far.
@@ -159,14 +166,15 @@ On an Apple silicon Mac with 10 cores (arm64 container, OrbStack), a cold run to
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every push and pull request to `main`, on Ubuntu only:
+`.github/workflows/ci.yml` runs on every push and pull request to `main`:
 
 - **Rust**: `cargo fmt --check`, clippy with warnings as errors, and the tests.
 - **Frontend**: type check, unit tests, build and the Playwright tests. The Playwright report is uploaded when they fail.
+- **macOS app**: a release build of the app and the disk image for Apple silicon, uploaded as a workflow artefact.
 - **Linux bundles** (pushes to `main` and manual runs): .deb, .rpm and AppImage, uploaded as a workflow artefact.
 - **Self-test** (pushes to `main` and manual runs): `scripts/linux-selftest.sh --here` builds a debug app and runs the [self-test](#self-test) on Xvfb. The report and the app's output are uploaded as a workflow artefact.
 
-macOS runners cost ten times as much on a private repository, so the macOS build only runs when started by hand, from the Actions tab or with:
+Started by hand, it can build the macOS app for Intel or as a universal app instead, or leave macOS out:
 
 ```sh
 gh workflow run ci.yml -f macos=true -f macos_target=universal-apple-darwin
@@ -174,38 +182,4 @@ gh workflow run ci.yml -f macos=true -f macos_target=universal-apple-darwin
 
 ## Releasing
 
-1. Set the new version in `src-tauri/tauri.conf.json`, `package.json` and `Cargo.toml` (`[workspace.package]`), then run `cargo check` so `Cargo.lock` follows.
-2. Commit, then tag and push:
-
-   ```sh
-   git tag v0.1.0
-   git push origin v0.1.0
-   ```
-
-3. `.github/workflows/release.yml` checks the three versions match the tag, creates a draft release, and builds:
-   - macOS universal (Apple silicon and Intel): `.dmg` and `.app.tar.gz`
-   - Linux x86_64 on Ubuntu 22.04, so the bundles need only glibc 2.35: `.deb`, `.rpm` and `.AppImage`
-   - Linux aarch64 on Ubuntu 24.04 (glibc 2.39): `.deb`, `.rpm` and `.AppImage`
-
-   It also attaches `60-openptp-camera.rules` for AppImage users.
-4. Check the draft on the Releases page, edit the notes and publish it.
-
-Running the workflow by hand from the Actions tab does the same for the version currently in the files.
-
-### macOS signing (optional)
-
-Without signing secrets, the macOS app is ad-hoc signed (`bundle.macOS.signingIdentity` is `-`) and not notarised, and users open it as described in the [README](../README.md#opening-openptp-for-the-first-time-macos). To sign and notarise, add these repository secrets:
-
-| Secret | Value |
-|---|---|
-| `APPLE_CERTIFICATE` | Your Developer ID Application certificate exported as .p12, base64 on one line: `openssl base64 -A -in cert.p12` |
-| `APPLE_CERTIFICATE_PASSWORD` | The .p12 export password |
-| `APPLE_SIGNING_IDENTITY` | Optional. Defaults to the certificate's "Developer ID Application" identity |
-| `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID` | Notarisation with an Apple ID and an app-specific password |
-| `APPLE_API_ISSUER`, `APPLE_API_KEY`, `APPLE_API_KEY_P8` | Or notarisation with an App Store Connect API key: issuer ID, key ID and the contents of the .p8 file |
-
-The release workflow only passes these to the build when `APPLE_CERTIFICATE` is set.
-
-### Runner images
-
-GitHub retires the Ubuntu 22.04 runners on 17 April 2027. Before then, move the x86_64 release build to `ubuntu-24.04` with an `ubuntu:22.04` container (to keep the older glibc), or accept glibc 2.39 as the minimum.
+[RELEASING.md](RELEASING.md) covers making a release, the updater key, how in-app updates work and the Homebrew tap. In short: write the notes in `CHANGELOG.md`, set the version in `src-tauri/tauri.conf.json`, `package.json` and `Cargo.toml`, push a `v<version>` tag, check the draft release the workflow makes, and publish it.

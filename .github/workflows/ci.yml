@@ -1,5 +1,6 @@
-# Checks every push and pull request to main. Linux runners do the everyday work; the macOS
-# build (10x the minutes on a private repo) only runs when started by hand.
+# Checks every push and pull request to main: the Rust and frontend checks and a macOS build.
+# Pushes to main and runs started by hand also build the Linux bundles and run the Linux
+# self-test. A run started by hand picks the macOS target, or leaves macOS out.
 name: CI
 
 on:
@@ -10,7 +11,7 @@ on:
   workflow_dispatch:
     inputs:
       macos:
-        description: Also build the macOS app (macOS minutes cost 10x)
+        description: Also build the macOS app
         type: boolean
         default: true
       macos_target:
@@ -226,22 +227,26 @@ jobs:
           retention-days: 14
           if-no-files-found: ignore
 
+  # Pushes and pull requests build for Apple silicon; a run started by hand picks the target.
   macos:
     name: macOS app
-    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    if: github.event_name != 'workflow_dispatch' || inputs.macos
     needs: [rust, frontend]
     runs-on: macos-latest
     timeout-minutes: 45
+    env:
+      MACOS_TARGET: ${{ inputs.macos_target || 'aarch64-apple-darwin' }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ inputs.macos_target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || inputs.macos_target }}
+          targets: ${{ env.MACOS_TARGET == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || env.MACOS_TARGET }}
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-${{ inputs.macos_target }}
+          key: macos-${{ env.MACOS_TARGET }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: pnpm/action-setup@v6
         with:
@@ -256,14 +261,12 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Build app and disk image
-        env:
-          TARGET: ${{ inputs.macos_target }}
-        run: pnpm tauri build --ci --target "$TARGET" --bundles app,dmg
+        run: pnpm tauri build --ci --target "$MACOS_TARGET" --bundles app,dmg
 
       - name: Upload disk image
         uses: actions/upload-artifact@v7
         with:
-          name: openptp-macos-${{ inputs.macos_target }}-${{ github.sha }}
-          path: target/${{ inputs.macos_target }}/release/bundle/dmg/*.dmg
+          name: openptp-macos-${{ env.MACOS_TARGET }}-${{ github.sha }}
+          path: target/${{ env.MACOS_TARGET }}/release/bundle/dmg/*.dmg
           retention-days: 14
           if-no-files-found: error

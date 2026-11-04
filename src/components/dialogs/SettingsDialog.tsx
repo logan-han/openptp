@@ -9,6 +9,7 @@ import type { ConflictPolicy, FolderLayout, Settings, Theme } from "../../lib/ty
 import { actions, useApp } from "../../store";
 import { Dialog } from "../common/Dialog";
 import { Segmented, Select } from "../common/controls";
+import { AboutSection } from "./AboutSection";
 
 const LAYOUTS: FolderLayout[] = ["byDate", "byYearThenDate", "cameraFolders", "flat"];
 
@@ -308,6 +309,8 @@ export function SettingsDialog() {
             </div>
           </Row>
         </Section>
+
+        <AboutSection />
         <button type="submit" hidden />
       </form>
     </Dialog>

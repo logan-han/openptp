@@ -1,6 +1,6 @@
 import { createStore, type StoreApi } from "zustand/vanilla";
 
-import type { Backend } from "../lib/backend/types";
+import type { AppInfo, Backend, UpdateStage } from "../lib/backend/types";
 import { asApiError } from "../lib/errors";
 import { formatNumber, plural } from "../lib/format";
 import { baseName, dirName, shortenPath } from "../lib/paths";
@@ -40,6 +40,7 @@ import {
   toggleOne,
   type SelectionState,
 } from "./logic/selection";
+import { lastUpdateCheck, rememberUpdateCheck, updateCheckDue } from "./logic/updates";
 import type {
   AppActions,
   AppState,
@@ -48,6 +49,7 @@ import type {
   StorageScope,
   Toast,
   TransferState,
+  UpdateState,
 } from "./types";
 import { mediaStorageIds, selectView, selectedVisible } from "./view";
 
@@ -78,8 +80,24 @@ const EMPTY_CATALOG: CatalogState = {
   loadedOnce: false,
 };
 
+const EMPTY_UPDATE: UpdateState = {
+  info: null,
+  check: "idle",
+  checkError: null,
+  available: null,
+  install: "idle",
+  downloaded: 0,
+  total: null,
+  installError: null,
+  prompt: false,
+};
+
 const MAX_TOASTS = 3;
 const SPEED_WINDOW_MS = 3000;
+/** How long after launch the daily check for updates waits, so it never competes with startup. */
+const UPDATE_CHECK_DELAY_MS = 2000;
+/** Why a transfer or a delete can't start while an update installs. */
+export const UPDATING_MESSAGE = "OpenPTP is installing an update and restarts in a moment. Try again after that.";
 
 /** `camera-disconnected` reason when the camera left the USB bus (`REASON_UNPLUGGED` in Rust). */
 export const REASON_UNPLUGGED = "unplugged";
@@ -95,11 +113,25 @@ export interface StoreOptions {
   storage?: KeyValueStorage | null;
   /** Debounce for the thumbnail size slider, in ms. */
   settingsDebounceMs?: number;
+  /** How long the daily check for updates waits after launch, in ms. */
+  updateCheckDelayMs?: number;
   now?: () => number;
 }
 
 export function isTransferRunning(t: TransferState | null): boolean {
   return t !== null && (t.status === "starting" || t.status === "running" || t.status === "cancelling");
+}
+
+/** An update is downloading, installing or restarting OpenPTP: no transfer or delete may start. */
+export function isUpdating(u: UpdateState): boolean {
+  return u.install === "downloading" || u.install === "installing" || u.install === "restarting";
+}
+
+/** What has to finish before an update may install or OpenPTP restart into one, or null when nothing does. */
+export function updateBlocker(s: Pick<AppState, "transfer" | "deleting">): "transfer" | "delete" | null {
+  if (isTransferRunning(s.transfer)) return "transfer";
+  if (s.deleting) return "delete";
+  return null;
 }
 
 export function defaultScope(storages: readonly StorageSummary[]): StorageScope {
@@ -125,6 +157,7 @@ export function failureSummary(failed: readonly FileFailure[]): string {
 export function createAppStore(backend: Backend, options: StoreOptions = {}): StoreApi<AppState> {
   const storage = options.storage === undefined ? browserStorage() : options.storage;
   const debounceMs = options.settingsDebounceMs ?? 400;
+  const updateDelayMs = options.updateCheckDelayMs ?? UPDATE_CHECK_DELAY_MS;
   const now = options.now ?? (() => Date.now());
 
   let initStarted = false;
@@ -333,10 +366,48 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       }
     };
 
+    const setUpdate = (partial: Partial<UpdateState>) => set({ update: { ...get().update, ...partial } });
+
+    /** Update problems go to the log; only the ones the user asked about also show. */
+    const logUpdateProblem = (stage: UpdateStage, e: ApiError) => {
+      const problem = e.detail ? `${e.message} ${e.detail}` : e.message;
+      backend.logUpdateProblem(stage, problem).catch(() => undefined);
+    };
+
+    /** Learn the version and, once a day, check quietly for a newer one. */
+    const startUpdates = async () => {
+      let info: AppInfo;
+      try {
+        info = await backend.appInfo();
+      } catch {
+        // Without it there's no version to show and no updater to ask.
+        return;
+      }
+      setUpdate({ info });
+      if (info.updatesOff !== null || !updateCheckDue(lastUpdateCheck(storage), now())) return;
+      if (updateDelayMs > 0) await new Promise((resolve) => setTimeout(resolve, updateDelayMs));
+      const u = get().update;
+      // A check from Settings got there first.
+      if (u.check !== "idle" || u.available) return;
+      await get().actions.checkForUpdates(false);
+    };
+
+    const relaunchForUpdate = async () => {
+      setUpdate({ install: "restarting", installError: null, prompt: true });
+      try {
+        await backend.relaunch();
+      } catch (err) {
+        const e = asApiError(err);
+        logUpdateProblem("restart", e);
+        setUpdate({ install: "installed", installError: e, prompt: true });
+      }
+    };
+
     const actions: AppActions = {
       async init() {
         if (initStarted) return;
         initStarted = true;
+        void startUpdates();
         const versionAtStart = camerasVersion;
         const [settingsResult, camerasResult, existingResult] = await Promise.allSettled([
           backend.getSettings(),
@@ -697,6 +768,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           actions.toast({ message: "A transfer is already running. Wait for it to finish first." });
           return;
         }
+        if (isUpdating(s.update)) {
+          actions.toast({ message: UPDATING_MESSAGE });
+          return;
+        }
         if (s.deleting) return;
         if (mode === "move" && !s.camera.capabilities.canDelete) {
           actions.toast({ message: "This camera can't delete files over USB, so photos can only be copied." });
@@ -780,6 +855,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           return;
         }
         if (s.deleting || isTransferRunning(s.transfer)) return;
+        if (isUpdating(s.update)) {
+          actions.toast({ message: UPDATING_MESSAGE });
+          return;
+        }
         const items = resolveItems(itemIds);
         if (items.length === 0) return;
         if (s.settings.confirmDelete) {
@@ -799,6 +878,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         if (!pending) return;
         set({ pendingDelete: null });
         if (dontAskAgain) void actions.updateSettings({ confirmDelete: false });
+        if (isUpdating(get().update)) {
+          actions.toast({ message: UPDATING_MESSAGE });
+          return;
+        }
         await performDelete(pending.itemIds);
       },
 
@@ -923,6 +1006,80 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           actions.toast({ tone: "error", message: "Couldn't open that folder.", description: e.detail ?? e.message });
         }
       },
+
+      async checkForUpdates(manual) {
+        const u = get().update;
+        if (!u.info || u.info.updatesOff !== null) return;
+        if (u.check === "checking" || isUpdating(u) || u.install === "installed") return;
+        setUpdate({ check: "checking", checkError: null });
+        rememberUpdateCheck(storage, now());
+        try {
+          const found = await backend.checkForUpdate();
+          if (!found) {
+            setUpdate({ check: manual ? "upToDate" : "idle", available: null, install: "idle", installError: null, prompt: false });
+            return;
+          }
+          setUpdate({
+            check: "idle",
+            available: found,
+            install: "idle",
+            installError: null,
+            downloaded: 0,
+            total: null,
+            // Settings shows what it found itself; the daily check brings up the prompt.
+            prompt: manual ? get().update.prompt : true,
+          });
+        } catch (err) {
+          const e = asApiError(err);
+          logUpdateProblem("check", e);
+          setUpdate(manual ? { check: "failed", checkError: e } : { check: "idle" });
+        }
+      },
+
+      async installUpdate() {
+        const u = get().update;
+        if (!u.available || u.check === "checking" || isUpdating(u) || u.install === "installed") return;
+        const busy = updateBlocker(get());
+        if (busy) {
+          actions.toast({ message: `Wait for the ${busy} to finish, then update.` });
+          return;
+        }
+        setUpdate({ install: "downloading", downloaded: 0, total: null, installError: null, prompt: true });
+        try {
+          await backend.installUpdate((e) => {
+            const cur = get().update;
+            if (cur.install !== "downloading") return;
+            if (e.event === "started") {
+              setUpdate({ total: e.contentLength !== null && e.contentLength > 0 ? e.contentLength : null });
+            } else if (e.event === "progress") {
+              setUpdate({ downloaded: cur.downloaded + e.chunkLength });
+            } else {
+              setUpdate({ install: "installing" });
+            }
+          });
+        } catch (err) {
+          const e = asApiError(err);
+          logUpdateProblem("install", e);
+          setUpdate({ install: "failed", installError: e, prompt: true });
+          return;
+        }
+        await relaunchForUpdate();
+      },
+
+      async restartForUpdate() {
+        if (get().update.install !== "installed") return;
+        const busy = updateBlocker(get());
+        if (busy) {
+          actions.toast({ message: `Wait for the ${busy} to finish, then restart.` });
+          return;
+        }
+        await relaunchForUpdate();
+      },
+
+      dismissUpdate() {
+        const u = get().update;
+        if (u.prompt && !isUpdating(u)) setUpdate({ prompt: false });
+      },
     };
 
     const performDelete = async (itemIds: string[]) => {
@@ -976,6 +1133,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       viewer: null,
       dialog: null,
       toasts: [],
+      update: EMPTY_UPDATE,
       actions,
     };
   });

@@ -1,0 +1,123 @@
+# Keeps Casks/openptp.rb on the newest published OpenPTP release: every 6 hours (and when run by
+# hand) it reads logan-han/openptp's latest release through the GitHub API, and when its version
+# or the disk image's SHA-256 differs from the cask's, it rewrites both and commits.
+#
+# Drafts and pre-releases never count: GitHub's "latest release" is the newest published one.
+# GitHub pauses scheduled workflows in a public repository after 60 days without activity; run
+# this by hand (Actions tab, or `gh workflow run update-cask.yml -R logan-han/homebrew-tap`) to
+# start it again.
+name: Update cask
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-cask
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: logan-han/openptp
+  CASK: Casks/openptp.rb
+
+jobs:
+  update:
+    name: Update the OpenPTP cask
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the latest release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh api "repos/$SOURCE_REPO/releases/latest" > "$RUNNER_TEMP/release.json" 2> "$RUNNER_TEMP/error.txt"; then
+            if grep -q "HTTP 404" "$RUNNER_TEMP/error.txt"; then
+              echo "::notice::$SOURCE_REPO has no published release yet."
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/error.txt"
+            exit 1
+          fi
+          tag=$(jq -r .tag_name "$RUNNER_TEMP/release.json")
+          version=${tag#v}
+          dmg="OpenPTP_${version}_universal.dmg"
+          url=$(jq -r --arg name "$dmg" '.assets[] | select(.name == $name) | .browser_download_url' "$RUNNER_TEMP/release.json")
+          if [ -z "$url" ]; then
+            echo "::error::Release $tag of $SOURCE_REPO has no $dmg."
+            exit 1
+          fi
+          # GitHub gives each asset's SHA-256 as "sha256:<hex>"; older assets may have none.
+          digest=$(jq -r --arg name "$dmg" '.assets[] | select(.name == $name) | .digest // ""' "$RUNNER_TEMP/release.json")
+          {
+            echo "version=$version"
+            echo "url=$url"
+            echo "digest=${digest#sha256:}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Compare with the cask
+        id: compare
+        if: steps.release.outputs.version != ''
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+        run: |
+          current_version=$(sed -n -E 's/^  version "([^"]*)"$/\1/p' "$CASK")
+          current_sha=$(sed -n -E 's/^  sha256 "([^"]*)"$/\1/p' "$CASK")
+          if [ -z "$current_version" ] || [ -z "$current_sha" ]; then
+            echo "::error::Couldn't find the version and sha256 lines in $CASK."
+            exit 1
+          fi
+          echo "Cask: $current_version ($current_sha). Latest release: $VERSION (${DIGEST:-no digest})."
+          # Only download the disk image when something may have changed, so this check doesn't
+          # count as a download of the release four times a day.
+          if [ "$current_version" = "$VERSION" ] && [ -n "$DIGEST" ] && [ "$current_sha" = "$DIGEST" ]; then
+            echo "The cask is up to date."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=maybe" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the disk image and update the cask
+        id: update
+        if: steps.compare.outputs.changed == 'maybe'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+          URL: ${{ steps.release.outputs.url }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+        run: |
+          dmg="$RUNNER_TEMP/OpenPTP.dmg"
+          curl -fsSL --retry 3 -o "$dmg" "$URL"
+          sha=$(sha256sum "$dmg" | cut -d ' ' -f 1)
+          if [ -n "$DIGEST" ] && [ "$sha" != "$DIGEST" ]; then
+            echo "::error::The disk image's SHA-256 ($sha) isn't the one GitHub lists ($DIGEST)."
+            exit 1
+          fi
+          sed -i -E \
+            -e "s/^  version \"[^\"]*\"$/  version \"$VERSION\"/" \
+            -e "s/^  sha256 \"[^\"]*\"$/  sha256 \"$sha\"/" \
+            "$CASK"
+          ruby -c "$CASK"
+          if git diff --quiet -- "$CASK"; then
+            echo "The cask already has OpenPTP $VERSION ($sha)."
+          else
+            git diff -- "$CASK"
+            echo "commit=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Commit
+        if: steps.update.outputs.commit == 'true'
+        env:
+          VERSION: ${{ steps.release.outputs.version }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$CASK"
+          git commit -m "Update OpenPTP to $VERSION"
+          git push
