@@ -1,0 +1,453 @@
+//! A scripted GR IV on the far side of a fake USB transport, so `PtpCamera` is tested end to
+//! end: real PTP containers go through `mtp-rs`'s session and this answers them the way the
+//! camera does (flat listing for parent 0, DCIM's parent reported as 0xFFFFFFFF).
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use async_trait::async_trait;
+use mtp_rs::ptp::PtpError;
+use mtp_rs::transport::Transport;
+
+pub(crate) const SD_CARD: u32 = 0x0001_0001;
+pub(crate) const INTERNAL: u32 = 0x0008_0001;
+pub(crate) const LICENCE: u32 = 0x0003_0001;
+pub(crate) const DCIM: u32 = 0x0100_0001;
+pub(crate) const RICOH_102: u32 = 0x0100_0002;
+pub(crate) const JPG: u32 = 0x0200_0001;
+pub(crate) const DNG: u32 = 0x0200_0002;
+pub(crate) const PROTECTED: u32 = 0x0200_0003;
+pub(crate) const LICENCE_FILE: u32 = 0x0300_0001;
+
+const ROOT_SENTINEL: u32 = 0xFFFF_FFFF;
+
+const OK: u16 = 0x2001;
+const GENERAL_ERROR: u16 = 0x2002;
+const OPERATION_NOT_SUPPORTED: u16 = 0x2005;
+const INVALID_STORAGE_ID: u16 = 0x2008;
+const INVALID_OBJECT_HANDLE: u16 = 0x2009;
+const OBJECT_WRITE_PROTECTED: u16 = 0x200D;
+const NO_THUMBNAIL_PRESENT: u16 = 0x2010;
+const DEVICE_PROP_NOT_SUPPORTED: u16 = 0x200A;
+
+#[derive(Debug, Clone)]
+pub(crate) struct FakeObject {
+    pub storage: u32,
+    /// As the camera reports it: 0xFFFFFFFF for objects in the root.
+    pub parent: u32,
+    pub name: String,
+    pub folder: bool,
+    pub data: Vec<u8>,
+    pub thumb: Option<Vec<u8>>,
+    pub protected: bool,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FakeStorage {
+    pub id: u32,
+    pub storage_type: u16,
+    pub filesystem: u16,
+    pub access: u16,
+    pub description: String,
+}
+
+#[derive(Debug)]
+pub(crate) struct State {
+    pub operations: Vec<u16>,
+    pub battery: Option<u8>,
+    pub storages: Vec<FakeStorage>,
+    pub objects: BTreeMap<u32, FakeObject>,
+    /// Objects whose GetObjectInfo answers GeneralError.
+    pub undescribable: Vec<u32>,
+    /// Every USB transfer fails as if the cable was pulled.
+    pub unplugged: bool,
+    /// Operation codes received, in order.
+    pub log: Vec<u16>,
+    /// Transfers cancelled with the Still Image class request.
+    pub cancels: u32,
+    queue: VecDeque<Vec<u8>>,
+}
+
+pub(crate) fn pattern(len: usize, seed: u8) -> Vec<u8> {
+    (0..len)
+        .map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed))
+        .collect()
+}
+
+impl State {
+    /// A GR IV with a card in: internal memory with DCIM/102RICOH, the SD card empty, and the
+    /// read-only "Software License" store.
+    pub fn gr_iv() -> State {
+        let mut objects = BTreeMap::new();
+        let folder = |parent: u32, name: &str| FakeObject {
+            storage: INTERNAL,
+            parent,
+            name: name.into(),
+            folder: true,
+            data: Vec::new(),
+            thumb: None,
+            protected: false,
+        };
+        objects.insert(DCIM, folder(ROOT_SENTINEL, "DCIM"));
+        objects.insert(RICOH_102, folder(DCIM, "102RICOH"));
+        let file = |name: &str, len: usize, seed: u8| FakeObject {
+            storage: INTERNAL,
+            parent: RICOH_102,
+            name: name.into(),
+            folder: false,
+            data: pattern(len, seed),
+            thumb: Some(vec![0xFF, 0xD8, 0xFF, 0xDB, seed]),
+            protected: false,
+        };
+        objects.insert(JPG, file("R0000001.JPG", 150_000, 1));
+        let mut dng = file("R0000001.DNG", 90_000, 2);
+        dng.thumb = None;
+        objects.insert(DNG, dng);
+        let mut protected = file("R0000002.JPG", 1_000, 3);
+        protected.protected = true;
+        objects.insert(PROTECTED, protected);
+        objects.insert(
+            LICENCE_FILE,
+            FakeObject {
+                storage: LICENCE,
+                parent: ROOT_SENTINEL,
+                name: "LICENSE.TXT".into(),
+                folder: false,
+                data: b"licence".to_vec(),
+                thumb: None,
+                protected: true,
+            },
+        );
+        State {
+            operations: vec![
+                0x1001, 0x1002, 0x1003, 0x1004, 0x1005, 0x1007, 0x1008, 0x1009, 0x100A, 0x100B,
+                0x1014, 0x101B,
+            ],
+            battery: Some(76),
+            storages: vec![
+                FakeStorage {
+                    id: SD_CARD,
+                    storage_type: 4,
+                    filesystem: 3,
+                    access: 0,
+                    description: "SD".into(),
+                },
+                FakeStorage {
+                    id: INTERNAL,
+                    storage_type: 3,
+                    filesystem: 3,
+                    access: 0,
+                    description: "Internal Memory".into(),
+                },
+                FakeStorage {
+                    id: LICENCE,
+                    storage_type: 1,
+                    filesystem: 2,
+                    access: 1,
+                    description: "Software License".into(),
+                },
+            ],
+            objects,
+            undescribable: Vec::new(),
+            unplugged: false,
+            log: Vec::new(),
+            cancels: 0,
+            queue: VecDeque::new(),
+        }
+    }
+
+    pub fn without_operation(mut self, code: u16) -> State {
+        self.operations.retain(|op| *op != code);
+        self
+    }
+
+    fn supports(&self, code: u16) -> bool {
+        self.operations.contains(&code)
+    }
+
+    /// Answer one command: an optional data phase, a response code and response parameters.
+    fn answer(&mut self, code: u16, params: &[u32]) -> (Option<Vec<u8>>, u16, Vec<u32>) {
+        let param = |i: usize| params.get(i).copied().unwrap_or(0);
+        if !self.supports(code) {
+            return (None, OPERATION_NOT_SUPPORTED, Vec::new());
+        }
+        match code {
+            // GetDeviceInfo
+            0x1001 => (Some(self.device_info()), OK, Vec::new()),
+            // OpenSession, CloseSession
+            0x1002 | 0x1003 => (None, OK, Vec::new()),
+            // GetStorageIDs
+            0x1004 => {
+                let ids: Vec<u32> = self.storages.iter().map(|s| s.id).collect();
+                (Some(u32_array(&ids)), OK, Vec::new())
+            }
+            // GetStorageInfo
+            0x1005 => match self.storages.iter().find(|s| s.id == param(0)) {
+                Some(storage) => (Some(storage_info(storage)), OK, Vec::new()),
+                None => (None, INVALID_STORAGE_ID, Vec::new()),
+            },
+            // GetObjectHandles(storage, format, parent)
+            0x1007 => {
+                let (storage, parent) = (param(0), param(2));
+                if !self.storages.iter().any(|s| s.id == storage) {
+                    return (None, INVALID_STORAGE_ID, Vec::new());
+                }
+                if parent != 0 && parent != ROOT_SENTINEL && !self.objects.contains_key(&parent) {
+                    return (None, INVALID_OBJECT_HANDLE, Vec::new());
+                }
+                let handles: Vec<u32> = self
+                    .objects
+                    .iter()
+                    .filter(|(_, o)| o.storage == storage)
+                    // The GR IV reads parent 0 as "everything in the store", per the PTP spec.
+                    .filter(|(_, o)| parent == 0 || o.parent == parent)
+                    .map(|(h, _)| *h)
+                    .collect();
+                (Some(u32_array(&handles)), OK, Vec::new())
+            }
+            // GetObjectInfo
+            0x1008 => {
+                if self.undescribable.contains(&param(0)) {
+                    return (None, GENERAL_ERROR, Vec::new());
+                }
+                match self.objects.get(&param(0)) {
+                    Some(object) => (Some(object_info(object)), OK, Vec::new()),
+                    None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
+                }
+            }
+            // GetObject
+            0x1009 => match self.objects.get(&param(0)) {
+                Some(object) => (Some(object.data.clone()), OK, Vec::new()),
+                None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
+            },
+            // GetThumb
+            0x100A => match self.objects.get(&param(0)) {
+                Some(FakeObject {
+                    thumb: Some(thumb), ..
+                }) => (Some(thumb.clone()), OK, Vec::new()),
+                Some(_) => (None, NO_THUMBNAIL_PRESENT, Vec::new()),
+                None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
+            },
+            // DeleteObject
+            0x100B => match self.objects.get(&param(0)) {
+                Some(object) if object.protected => (None, OBJECT_WRITE_PROTECTED, Vec::new()),
+                Some(_) => {
+                    self.objects.remove(&param(0));
+                    (None, OK, Vec::new())
+                }
+                None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
+            },
+            // GetDevicePropDesc
+            0x1014 => match (param(0), self.battery) {
+                (0x5001, Some(level)) => (Some(battery_desc(level)), OK, Vec::new()),
+                _ => (None, DEVICE_PROP_NOT_SUPPORTED, Vec::new()),
+            },
+            // GetPartialObject(handle, offset, max)
+            0x101B => match self.objects.get(&param(0)) {
+                Some(object) => {
+                    let start = (param(1) as usize).min(object.data.len());
+                    let end = start
+                        .saturating_add(param(2) as usize)
+                        .min(object.data.len());
+                    let slice = object.data[start..end].to_vec();
+                    let sent = slice.len() as u32;
+                    (Some(slice), OK, vec![sent])
+                }
+                None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
+            },
+            _ => (None, OPERATION_NOT_SUPPORTED, Vec::new()),
+        }
+    }
+
+    fn device_info(&self) -> Vec<u8> {
+        let mut buf = Vec::new();
+        buf.extend(100u16.to_le_bytes());
+        buf.extend(6u32.to_le_bytes());
+        buf.extend(100u16.to_le_bytes());
+        buf.extend(ptp_string("microsoft.com: 1.0;"));
+        buf.extend(0u16.to_le_bytes());
+        buf.extend(u16_array(&self.operations));
+        buf.extend(u16_array(&[0x4002, 0x4003]));
+        let props: &[u16] = if self.battery.is_some() {
+            &[0x5001]
+        } else {
+            &[]
+        };
+        buf.extend(u16_array(props));
+        buf.extend(u16_array(&[0x3801, 0x3811]));
+        buf.extend(u16_array(&[0x3001, 0x3801, 0x3811, 0x300D]));
+        buf.extend(ptp_string("RICOH IMAGING COMPANY, LTD."));
+        buf.extend(ptp_string("RICOH GR IV"));
+        buf.extend(ptp_string("1.11"));
+        buf.extend(ptp_string("00123456"));
+        buf
+    }
+}
+
+fn ptp_string(text: &str) -> Vec<u8> {
+    if text.is_empty() {
+        return vec![0];
+    }
+    let units: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = vec![units.len() as u8];
+    for unit in units {
+        buf.extend(unit.to_le_bytes());
+    }
+    buf
+}
+
+fn u16_array(values: &[u16]) -> Vec<u8> {
+    let mut buf = (values.len() as u32).to_le_bytes().to_vec();
+    for value in values {
+        buf.extend(value.to_le_bytes());
+    }
+    buf
+}
+
+fn u32_array(values: &[u32]) -> Vec<u8> {
+    let mut buf = (values.len() as u32).to_le_bytes().to_vec();
+    for value in values {
+        buf.extend(value.to_le_bytes());
+    }
+    buf
+}
+
+fn storage_info(storage: &FakeStorage) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend(storage.storage_type.to_le_bytes());
+    buf.extend(storage.filesystem.to_le_bytes());
+    buf.extend(storage.access.to_le_bytes());
+    buf.extend(64_000_000_000u64.to_le_bytes());
+    buf.extend(48_000_000_000u64.to_le_bytes());
+    buf.extend(u32::MAX.to_le_bytes());
+    buf.extend(ptp_string(&storage.description));
+    buf.extend(ptp_string(""));
+    buf
+}
+
+fn object_info(object: &FakeObject) -> Vec<u8> {
+    let format: u16 = if object.folder {
+        0x3001
+    } else if object.name.ends_with(".JPG") {
+        0x3801
+    } else {
+        0x3000
+    };
+    let thumb_len = object.thumb.as_ref().map_or(0, |t| t.len() as u32);
+    let mut buf = Vec::new();
+    buf.extend(object.storage.to_le_bytes());
+    buf.extend(format.to_le_bytes());
+    buf.extend(u16::from(object.protected).to_le_bytes());
+    buf.extend((object.data.len() as u32).to_le_bytes());
+    buf.extend(if thumb_len > 0 { 0x3801u16 } else { 0 }.to_le_bytes());
+    buf.extend(thumb_len.to_le_bytes());
+    buf.extend(160u32.to_le_bytes());
+    buf.extend(120u32.to_le_bytes());
+    let (width, height) = if object.folder {
+        (0u32, 0u32)
+    } else {
+        (7_008, 4_672)
+    };
+    buf.extend(width.to_le_bytes());
+    buf.extend(height.to_le_bytes());
+    buf.extend(24u32.to_le_bytes());
+    buf.extend(object.parent.to_le_bytes());
+    buf.extend(u16::from(object.folder).to_le_bytes());
+    buf.extend(0u32.to_le_bytes());
+    buf.extend(0u32.to_le_bytes());
+    buf.extend(ptp_string(&object.name));
+    buf.extend(ptp_string("20261104T101530"));
+    buf.extend(ptp_string("20261104T101531"));
+    buf.extend(ptp_string(""));
+    buf
+}
+
+fn battery_desc(level: u8) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend(0x5001u16.to_le_bytes());
+    buf.extend(0x0002u16.to_le_bytes());
+    buf.extend([0u8, 100, level, 0x01, 0, 100, 1]);
+    buf
+}
+
+fn container(kind: u16, code: u16, tx_id: u32, payload: &[u8]) -> Vec<u8> {
+    let mut buf = ((12 + payload.len()) as u32).to_le_bytes().to_vec();
+    buf.extend(kind.to_le_bytes());
+    buf.extend(code.to_le_bytes());
+    buf.extend(tx_id.to_le_bytes());
+    buf.extend(payload);
+    buf
+}
+
+/// The USB side of the fake camera. Clone the state handle to inspect or change the camera.
+pub(crate) struct FakeTransport(pub Arc<Mutex<State>>);
+
+impl FakeTransport {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap()
+    }
+}
+
+#[async_trait]
+impl Transport for FakeTransport {
+    async fn send_bulk(&self, data: &[u8]) -> Result<(), PtpError> {
+        let mut state = self.state();
+        if state.unplugged {
+            return Err(PtpError::Disconnected);
+        }
+        let word = |at: usize| u16::from_le_bytes([data[at], data[at + 1]]);
+        if data.len() < 12 || word(4) != 1 {
+            return Err(PtpError::invalid_data(
+                "the fake camera only takes command containers",
+            ));
+        }
+        let code = word(6);
+        let tx_id = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
+        let params: Vec<u32> = data[12..]
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .collect();
+        state.log.push(code);
+        let (payload, response, response_params) = state.answer(code, &params);
+        if let Some(payload) = payload {
+            state.queue.push_back(container(2, code, tx_id, &payload));
+        }
+        let response_payload: Vec<u8> = response_params
+            .iter()
+            .flat_map(|p| p.to_le_bytes())
+            .collect();
+        state
+            .queue
+            .push_back(container(3, response, tx_id, &response_payload));
+        Ok(())
+    }
+
+    async fn receive_bulk(&self, max_size: usize) -> Result<Vec<u8>, PtpError> {
+        let mut state = self.state();
+        if state.unplugged {
+            return Err(PtpError::Disconnected);
+        }
+        match state.queue.pop_front() {
+            Some(mut packet) => {
+                if packet.len() > max_size {
+                    let rest = packet.split_off(max_size);
+                    state.queue.push_front(rest);
+                }
+                Ok(packet)
+            }
+            None => Err(PtpError::Timeout),
+        }
+    }
+
+    async fn receive_interrupt(&self) -> Result<Vec<u8>, PtpError> {
+        futures::future::pending().await
+    }
+
+    async fn cancel_transfer(&self, _transaction_id: u32, _idle: Duration) -> Result<(), PtpError> {
+        let mut state = self.state();
+        state.cancels += 1;
+        state.queue.clear();
+        Ok(())
+    }
+}

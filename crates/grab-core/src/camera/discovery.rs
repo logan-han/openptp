@@ -1,10 +1,20 @@
 //! Finding cameras and opening them.
 
+use std::collections::BTreeSet;
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
+use futures::{Stream, StreamExt};
+use mtp_rs::ptp::PtpDevice;
+use mtp_rs::{MtpDeviceInfo, UsbSpeed};
+use tracing::{debug, warn};
+
+use crate::camera::mock::MockCamera;
+use crate::camera::ptp::PtpCamera;
 use crate::camera::{Camera, OpenOptions};
-use crate::error::CoreResult;
-use crate::model::CameraSummary;
+use crate::error::{CoreError, CoreResult, ErrorKind};
+use crate::model::{CameraSummary, DEMO_CAMERA_ID};
 
 /// USB vendor id of Ricoh Imaging (GR III, GR IIIx, GR IV, Pentax bodies).
 pub const RICOH_IMAGING_VID: u16 = 0x25fb;
@@ -15,33 +25,526 @@ pub const KNOWN_MODELS: &[(u16, u16, &str)] = &[
     (0x25fb, 0x2123, "RICOH GR IV"),
 ];
 
+/// Quiet time after a hotplug event before telling the app, so one plug-in (which can arrive as
+/// several USB events) becomes one refresh.
+const HOTPLUG_DEBOUNCE: Duration = Duration::from_millis(300);
+/// How often to enumerate when the OS can't deliver hotplug events.
+const POLL_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Connected PTP/MTP devices (USB enumeration only, no session). Never includes the demo
 /// camera. Never fails because one device can't be inspected; it is skipped instead.
 pub fn list_cameras() -> CoreResult<Vec<CameraSummary>> {
-    todo!("camera-ptp agent")
+    let devices = PtpDevice::list_devices().map_err(|err| {
+        let mut core = CoreError::from(err);
+        core.message = "Couldn't look for connected cameras.".to_string();
+        core
+    })?;
+    let mut cameras: Vec<CameraSummary> = devices
+        .iter()
+        .map(|info| summary_for(&UsbListing::from(info)))
+        .collect();
+    sort_known_first(&mut cameras);
+    Ok(cameras)
 }
 
 /// Summary for the built-in demo camera.
 pub fn demo_summary() -> CameraSummary {
-    todo!("camera-ptp agent")
+    CameraSummary {
+        id: DEMO_CAMERA_ID.to_string(),
+        manufacturer: None,
+        model: "GRab Demo Camera".to_string(),
+        serial: None,
+        vendor_id: 0,
+        product_id: 0,
+        usb_speed: None,
+        slow_link: false,
+        is_demo: true,
+        known_model: false,
+    }
 }
 
 /// Open a camera by `CameraSummary::id`. `"demo"` opens a `MockCamera` over
 /// `opts.demo_dir` (filling it with generated demo photos first if empty).
 pub async fn open_camera(id: &str, opts: &OpenOptions) -> CoreResult<Arc<dyn Camera>> {
-    let _ = (id, opts);
-    todo!("camera-ptp agent")
+    if id == DEMO_CAMERA_ID {
+        let dir = opts.demo_dir.clone().ok_or_else(|| {
+            CoreError::invalid_input("The demo camera needs a folder for its photos.")
+        })?;
+        let camera = run_blocking(move || MockCamera::open_demo(&dir)).await??;
+        return Ok(Arc::new(camera));
+    }
+    let cameras = run_blocking(list_cameras).await??;
+    let summary = find_camera(&cameras, id)?;
+    let camera = PtpCamera::open(summary, opts).await?;
+    Ok(Arc::new(camera))
 }
 
 /// Keeps the hotplug watcher alive; dropping it stops watching.
 pub struct HotplugHandle {
-    _private: (),
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for HotplugHandle {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
 }
 
 /// Call `on_change` (from a background thread/task) whenever a PTP/MTP device arrives or
 /// leaves. Uses `mtp_rs::mtp::watch_devices()` and falls back to polling `list_cameras`
 /// every 2 s when watching isn't available. Must be called inside a tokio runtime.
 pub fn watch_cameras(on_change: Arc<dyn Fn() + Send + Sync>) -> CoreResult<HotplugHandle> {
-    let _ = on_change;
-    todo!("camera-ptp agent")
+    let runtime = tokio::runtime::Handle::try_current().map_err(|err| {
+        CoreError::internal("Couldn't start watching for cameras.").with_detail(err.to_string())
+    })?;
+    let task = runtime.spawn(async move {
+        match mtp_rs::mtp::watch_devices() {
+            Ok(watch) => {
+                debug!("watching USB hotplug events for cameras");
+                notify_on_events(watch.map(|_| ()), HOTPLUG_DEBOUNCE, on_change.as_ref()).await;
+                warn!("the USB hotplug stream ended; polling for cameras instead");
+            }
+            Err(err) => {
+                warn!(error = %err, "USB hotplug events aren't available; polling instead");
+            }
+        }
+        poll_for_changes(listed_ids, POLL_INTERVAL, on_change.as_ref()).await;
+    });
+    Ok(HotplugHandle { task })
+}
+
+/// Run blocking work (USB enumeration, external tools, file generation) off the async runtime.
+pub(crate) async fn run_blocking<T, F>(work: F) -> CoreResult<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tokio::task::spawn_blocking(work).await.map_err(|err| {
+        CoreError::internal("A background task failed.").with_detail(err.to_string())
+    })
+}
+
+/// The camera `original` again after it re-enumerated: same serial when it has one, otherwise
+/// the same vendor and product ids (preferring the same id).
+pub(crate) fn find_same_camera(
+    cameras: &[CameraSummary],
+    original: &CameraSummary,
+) -> Option<CameraSummary> {
+    let same_model = |c: &&CameraSummary| {
+        c.vendor_id == original.vendor_id && c.product_id == original.product_id
+    };
+    if let Some(serial) = original.serial.as_deref() {
+        if let Some(found) = cameras
+            .iter()
+            .filter(same_model)
+            .find(|c| c.serial.as_deref() == Some(serial))
+        {
+            return Some(found.clone());
+        }
+    }
+    cameras
+        .iter()
+        .filter(same_model)
+        .find(|c| c.id == original.id)
+        .or_else(|| cameras.iter().find(same_model))
+        .cloned()
+}
+
+/// The listed camera with `id`.
+fn find_camera(cameras: &[CameraSummary], id: &str) -> CoreResult<CameraSummary> {
+    cameras.iter().find(|c| c.id == id).cloned().ok_or_else(|| {
+        CoreError::new(ErrorKind::NotFound, "The camera was disconnected.")
+            .with_detail(format!("No USB camera with id {id} is connected"))
+    })
+}
+
+/// The `usb-<hex>` id parsed back to the `mtp-rs` location id.
+pub(crate) fn location_from_id(id: &str) -> Option<u64> {
+    let hex = id.strip_prefix("usb-")?;
+    if hex.is_empty() || hex.len() > 16 {
+        return None;
+    }
+    u64::from_str_radix(hex, 16).ok()
+}
+
+/// What enumeration says about one device. `MtpDeviceInfo` can't be built outside `mtp-rs`, so
+/// the summary is built from this copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct UsbListing {
+    vendor_id: u16,
+    product_id: u16,
+    manufacturer: Option<String>,
+    product: Option<String>,
+    serial: Option<String>,
+    location_id: u64,
+    speed: Option<UsbSpeed>,
+}
+
+impl From<&MtpDeviceInfo> for UsbListing {
+    fn from(info: &MtpDeviceInfo) -> Self {
+        Self {
+            vendor_id: info.vendor_id,
+            product_id: info.product_id,
+            manufacturer: info.manufacturer.clone(),
+            product: info.product.clone(),
+            serial: info.serial_number.clone(),
+            location_id: info.location_id,
+            speed: info.speed,
+        }
+    }
+}
+
+fn known_model(vendor_id: u16, product_id: u16) -> Option<&'static str> {
+    KNOWN_MODELS
+        .iter()
+        .find(|(v, p, _)| *v == vendor_id && *p == product_id)
+        .map(|(_, _, name)| *name)
+}
+
+/// Human description of a negotiated link, and whether it is slow enough to warn about.
+fn speed_label(speed: UsbSpeed) -> Option<(&'static str, bool)> {
+    match speed {
+        UsbSpeed::Low => Some(("USB 1.0 (1.5 Mbit/s)", true)),
+        UsbSpeed::Full => Some(("USB 1.1 (12 Mbit/s)", true)),
+        UsbSpeed::High => Some(("USB 2.0 (480 Mbit/s)", false)),
+        UsbSpeed::Super => Some(("USB 3.2 Gen 1 (5 Gbit/s)", false)),
+        UsbSpeed::SuperPlus => Some(("USB 3.2 Gen 2 (10 Gbit/s)", false)),
+        _ => None,
+    }
+}
+
+fn summary_for(listing: &UsbListing) -> CameraSummary {
+    let text = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+    };
+    let known = known_model(listing.vendor_id, listing.product_id);
+    let model = text(&listing.product)
+        .or_else(|| known.map(str::to_string))
+        .unwrap_or_else(|| {
+            format!(
+                "Camera ({:04x}:{:04x})",
+                listing.vendor_id, listing.product_id
+            )
+        });
+    let speed = listing.speed.and_then(speed_label);
+    CameraSummary {
+        id: format!("usb-{:x}", listing.location_id),
+        manufacturer: text(&listing.manufacturer),
+        model,
+        serial: text(&listing.serial),
+        vendor_id: listing.vendor_id,
+        product_id: listing.product_id,
+        usb_speed: speed.map(|(label, _)| label.to_string()),
+        slow_link: speed.is_some_and(|(_, slow)| slow),
+        is_demo: false,
+        known_model: known.is_some(),
+    }
+}
+
+/// Known cameras first, otherwise in enumeration order.
+fn sort_known_first(cameras: &mut [CameraSummary]) {
+    cameras.sort_by_key(|camera| !camera.known_model);
+}
+
+async fn listed_ids() -> Option<BTreeSet<String>> {
+    match run_blocking(list_cameras).await {
+        Ok(Ok(cameras)) => Some(cameras.into_iter().map(|c| c.id).collect()),
+        Ok(Err(err)) => {
+            debug!(error = %err, detail = ?err.detail, "camera poll failed");
+            None
+        }
+        Err(err) => {
+            debug!(error = %err, "camera poll task failed");
+            None
+        }
+    }
+}
+
+/// Call `on_change` once per burst of events, after `quiet` without another one.
+async fn notify_on_events<S>(mut events: S, quiet: Duration, on_change: &(dyn Fn() + Send + Sync))
+where
+    S: Stream<Item = ()> + Unpin,
+{
+    while events.next().await.is_some() {
+        loop {
+            match tokio::time::timeout(quiet, events.next()).await {
+                Ok(Some(())) => continue,
+                Ok(None) => {
+                    on_change();
+                    return;
+                }
+                Err(_) => break,
+            }
+        }
+        on_change();
+    }
+}
+
+/// Enumerate every `interval` and call `on_change` when the set of camera ids changes. A failed
+/// enumeration keeps the last known set rather than reporting every camera as gone.
+async fn poll_for_changes<F, Fut>(
+    mut list: F,
+    interval: Duration,
+    on_change: &(dyn Fn() + Send + Sync),
+) where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<BTreeSet<String>>>,
+{
+    let mut known = list().await.unwrap_or_default();
+    let mut ticker = tokio::time::interval(interval);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await;
+    loop {
+        ticker.tick().await;
+        let Some(now) = list().await else {
+            continue;
+        };
+        if now != known {
+            known = now;
+            on_change();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Mutex;
+
+    use futures::channel::mpsc;
+
+    use super::*;
+
+    fn listing(vendor_id: u16, product_id: u16, product: Option<&str>) -> UsbListing {
+        UsbListing {
+            vendor_id,
+            product_id,
+            manufacturer: Some(" RICOH IMAGING ".into()),
+            product: product.map(str::to_string),
+            serial: Some("00123456".into()),
+            location_id: 0x0014_2000_ABCD,
+            speed: Some(UsbSpeed::High),
+        }
+    }
+
+    #[test]
+    fn summaries_from_enumeration() {
+        let gr = summary_for(&listing(0x25fb, 0x2123, Some("RICOH GR IV")));
+        assert_eq!(gr.id, "usb-142000abcd");
+        assert_eq!(gr.model, "RICOH GR IV");
+        assert_eq!(gr.manufacturer.as_deref(), Some("RICOH IMAGING"));
+        assert_eq!(gr.serial.as_deref(), Some("00123456"));
+        assert_eq!(gr.usb_speed.as_deref(), Some("USB 2.0 (480 Mbit/s)"));
+        assert!(!gr.slow_link);
+        assert!(gr.known_model);
+        assert!(!gr.is_demo);
+
+        let unnamed = summary_for(&listing(0x25fb, 0x210f, Some("  ")));
+        assert_eq!(unnamed.model, "RICOH GR III");
+
+        let mut phone = listing(0x18d1, 0x4ee1, None);
+        phone.speed = Some(UsbSpeed::Full);
+        phone.serial = None;
+        let phone = summary_for(&phone);
+        assert_eq!(phone.model, "Camera (18d1:4ee1)");
+        assert!(!phone.known_model);
+        assert!(phone.slow_link);
+        assert_eq!(phone.usb_speed.as_deref(), Some("USB 1.1 (12 Mbit/s)"));
+        assert_eq!(phone.serial, None);
+
+        let mut unknown_speed = listing(0x25fb, 0x2123, None);
+        unknown_speed.speed = None;
+        let unknown_speed = summary_for(&unknown_speed);
+        assert_eq!(unknown_speed.usb_speed, None);
+        assert!(!unknown_speed.slow_link);
+    }
+
+    #[test]
+    fn speed_labels() {
+        assert_eq!(
+            speed_label(UsbSpeed::Low),
+            Some(("USB 1.0 (1.5 Mbit/s)", true))
+        );
+        assert_eq!(
+            speed_label(UsbSpeed::Super),
+            Some(("USB 3.2 Gen 1 (5 Gbit/s)", false))
+        );
+        assert_eq!(
+            speed_label(UsbSpeed::SuperPlus),
+            Some(("USB 3.2 Gen 2 (10 Gbit/s)", false))
+        );
+    }
+
+    #[test]
+    fn known_cameras_come_first() {
+        let mut cameras = vec![
+            summary_for(&listing(0x18d1, 0x4ee1, Some("Pixel"))),
+            summary_for(&listing(0x25fb, 0x2123, Some("RICOH GR IV"))),
+            summary_for(&listing(0x04b0, 0x0442, Some("Nikon"))),
+        ];
+        sort_known_first(&mut cameras);
+        let models: Vec<&str> = cameras.iter().map(|c| c.model.as_str()).collect();
+        assert_eq!(models, vec!["RICOH GR IV", "Pixel", "Nikon"]);
+    }
+
+    #[test]
+    fn demo_camera_summary() {
+        let demo = demo_summary();
+        assert_eq!(demo.id, "demo");
+        assert_eq!(demo.model, "GRab Demo Camera");
+        assert!(demo.is_demo);
+        assert!(!demo.known_model);
+        assert_eq!((demo.vendor_id, demo.product_id), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn demo_needs_a_folder() {
+        let err = open_camera("demo", &OpenOptions::default())
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn ids_round_trip() {
+        let summary = summary_for(&listing(0x25fb, 0x2123, None));
+        assert_eq!(location_from_id(&summary.id), Some(0x0014_2000_ABCD));
+        assert_eq!(location_from_id("usb-ffffffffffffffff"), Some(u64::MAX));
+        assert_eq!(location_from_id("demo"), None);
+        assert_eq!(location_from_id("usb-"), None);
+        assert_eq!(location_from_id("usb-xyz"), None);
+        assert_eq!(location_from_id("usb-10000000000000000"), None);
+    }
+
+    #[test]
+    fn finding_a_camera() {
+        let cameras = vec![summary_for(&listing(0x25fb, 0x2123, None))];
+        assert_eq!(
+            find_camera(&cameras, "usb-142000abcd").unwrap().model,
+            "RICOH GR IV"
+        );
+        let err = find_camera(&cameras, "usb-1").unwrap_err();
+        assert_eq!(err.kind, ErrorKind::NotFound);
+        assert_eq!(err.message, "The camera was disconnected.");
+    }
+
+    #[test]
+    fn refinding_after_reenumeration() {
+        let original = summary_for(&listing(0x25fb, 0x2123, None));
+        let mut moved = listing(0x25fb, 0x2123, None);
+        moved.location_id = 0x99;
+        let mut other = listing(0x25fb, 0x2123, None);
+        other.location_id = 0x55;
+        other.serial = Some("OTHER".into());
+        let cameras = vec![summary_for(&other), summary_for(&moved)];
+        // Same serial wins even on a different port.
+        assert_eq!(find_same_camera(&cameras, &original).unwrap().id, "usb-99");
+
+        let mut no_serial = original.clone();
+        no_serial.serial = None;
+        let same_port = vec![summary_for(&other), original.clone()];
+        assert_eq!(
+            find_same_camera(&same_port, &no_serial).unwrap().id,
+            original.id
+        );
+        assert_eq!(find_same_camera(&cameras, &no_serial).unwrap().id, "usb-55");
+
+        let phone = vec![summary_for(&listing(0x18d1, 0x4ee1, None))];
+        assert_eq!(find_same_camera(&phone, &original), None);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn hotplug_bursts_are_debounced() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let on_change = move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        };
+        let (tx, rx) = mpsc::unbounded::<()>();
+        let task = tokio::spawn(async move {
+            notify_on_events(rx, HOTPLUG_DEBOUNCE, &on_change).await;
+        });
+
+        // Three events close together: one notification.
+        for _ in 0..3 {
+            tx.unbounded_send(()).unwrap();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // A later event is its own burst.
+        tx.unbounded_send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+        // The stream ending mid-burst still reports the change, then stops.
+        tx.unbounded_send(()).unwrap();
+        drop(tx);
+        task.await.unwrap();
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn polling_reports_changes_only() {
+        let set = |ids: &[&str]| Some(ids.iter().map(|s| s.to_string()).collect::<BTreeSet<_>>());
+        let answers = Arc::new(Mutex::new(VecDeque::from(vec![
+            set(&["usb-1"]),
+            set(&["usb-1"]),
+            None,
+            set(&["usb-1", "usb-2"]),
+            set(&["usb-1", "usb-2"]),
+            set(&[]),
+        ])));
+        let calls = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&calls);
+        let on_change = move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+        };
+        let source = Arc::clone(&answers);
+        let task = tokio::spawn(async move {
+            let list = move || {
+                let next = source
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(|| set(&[]));
+                async move { next }
+            };
+            poll_for_changes(list, POLL_INTERVAL, &on_change).await;
+        });
+        tokio::time::sleep(POLL_INTERVAL * 6 + Duration::from_millis(100)).await;
+        task.abort();
+        // usb-2 arriving, then everything leaving. The failed poll changes nothing.
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(answers.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn dropping_the_handle_stops_the_watcher() {
+        let handle = HotplugHandle {
+            task: tokio::spawn(std::future::pending::<()>()),
+        };
+        let abort = handle.task.abort_handle();
+        drop(handle);
+        for _ in 0..100 {
+            if abort.is_finished() {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(abort.is_finished());
+    }
+
+    #[test]
+    fn watching_needs_a_runtime() {
+        let err = watch_cameras(Arc::new(|| {})).err().unwrap();
+        assert_eq!(err.kind, ErrorKind::Internal);
+    }
 }

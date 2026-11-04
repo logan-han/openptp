@@ -25,5 +25,8 @@ dirs = "6"
 filetime = "0.2"
 
 [dev-dependencies]
+# `unstable-raw` lets tests run a PtpSession over a scripted transport (camera/ptp/fake.rs).
+mtp-rs = { version = "0.37", features = ["tracing", "unstable-raw"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "time", "test-util"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
