@@ -2,7 +2,15 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 
 import App from "./App";
+import { applyTheme } from "./hooks/useTheme";
+import { platform } from "./lib/platform";
 import "./styles/tokens.css";
+import "./styles/base.css";
+
+// Before the first paint: platform tweaks (traffic-light inset) and the OS theme until the
+// saved setting arrives, so nothing flashes.
+document.documentElement.dataset.platform = platform;
+applyTheme("system");
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

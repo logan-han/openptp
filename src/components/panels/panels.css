@@ -1,0 +1,226 @@
+/* Floating panels: the transfer card and toasts. They sit above the viewer overlay. */
+
+.transfer-panel {
+  position: fixed;
+  right: var(--space-4);
+  bottom: calc(var(--actionbar-height) + var(--space-3));
+  z-index: var(--z-panel);
+  width: 360px;
+  max-width: calc(100vw - 2 * var(--space-4));
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  animation: panel-in var(--dur) var(--ease);
+}
+
+.transfer-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+}
+
+.transfer-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.transfer-icon {
+  flex: none;
+  color: var(--accent);
+}
+
+.transfer-icon.tone-success {
+  color: var(--success);
+}
+
+.transfer-icon.tone-warning {
+  color: var(--warning);
+}
+
+.transfer-icon.tone-error {
+  color: var(--danger);
+}
+
+.transfer-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.transfer-close {
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+  margin-right: calc(-1 * var(--space-2));
+}
+
+.progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev-2);
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left center;
+  transition: transform var(--dur) linear;
+}
+
+.transfer-meta {
+  display: flex;
+  gap: var(--space-3);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.transfer-meta span + span::before {
+  content: "· ";
+  color: var(--text-faint);
+}
+
+.transfer-details {
+  margin: 0;
+  padding: 0 0 0 var(--space-5);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.transfer-failures {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.failure-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 180px;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg);
+  list-style: none;
+  font-size: var(--text-sm);
+}
+
+.failure-list li {
+  display: flex;
+  flex-direction: column;
+}
+
+.failure-name {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.failure-message {
+  color: var(--text-dim);
+}
+
+.transfer-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+
+.transfer-error {
+  color: var(--text-dim);
+}
+
+.transfer-error-detail {
+  max-height: 140px;
+  overflow: auto;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Toasts                                                                                     */
+/* ------------------------------------------------------------------------------------------ */
+
+.toaster {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--actionbar-height) + var(--space-4));
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column-reverse;
+  align-items: center;
+  gap: var(--space-2);
+  width: min(520px, calc(100vw - 2 * var(--space-4)));
+  transform: translateX(-50%);
+  pointer-events: none;
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: 100%;
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+  box-shadow: var(--shadow);
+  pointer-events: auto;
+  animation: panel-in var(--dur) var(--ease);
+}
+
+.toast-icon {
+  flex: none;
+  color: var(--info);
+}
+
+.toast.tone-success .toast-icon {
+  color: var(--success);
+}
+
+.toast.tone-error .toast-icon {
+  color: var(--danger);
+}
+
+.toast-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.toast-message {
+  font-weight: 500;
+}
+
+.toast-description {
+  overflow-wrap: anywhere;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.toast-action {
+  flex: none;
+  color: var(--accent);
+}
+
+.toast-close {
+  flex: none;
+  width: var(--control-height-sm);
+  height: var(--control-height-sm);
+}

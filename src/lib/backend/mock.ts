@@ -1,10 +1,883 @@
-import type { Backend } from "./types";
+import { apiError } from "../errors";
+import { joinPath, layoutSubfolder } from "../paths";
+import { detectPlatform, type Platform } from "../platform";
+import {
+  DEMO_CAMERA_ID,
+  type ApiError,
+  type CameraDetails,
+  type CameraDisconnectedEvent,
+  type CameraFile,
+  type CameraSummary,
+  type Capabilities,
+  type Catalog,
+  type CatalogProgress,
+  type CropRequest,
+  type CropResult,
+  type DeleteOutcome,
+  type Diagnostics,
+  type FileFailure,
+  type FileStatus,
+  type ItemMetadata,
+  type ReleaseReport,
+  type Settings,
+  type TransferEvent,
+  type TransferOutcome,
+  type TransferRequest,
+} from "../types";
+import { buildDataset, buildItems, shotKey, type DatasetVariant, type MockDataset, type MockShot } from "./mockData";
+import { prng, sceneSvg, svgDataUrl } from "./mockScene";
+import type { Backend, Unlisten } from "./types";
 
 /**
- * In-browser fake backend (owned by the frontend-shell agent). Simulates a GR IV with two
- * storages, ~150 items (RAW+JPEG pairs, a portrait, a protected file, a video), realistic
- * latency, transfer progress and failures. Behaviour switches via URL query parameters for
- * Playwright, e.g. `?mock=exclusive` (first connect fails with exclusiveAccess),
- * `?mock=permission`, `?mock=empty`, `?mock=nodelete`, `?mock=nocamera`.
+ * In-browser fake backend for `pnpm dev` in a normal browser, unit tests and Playwright.
+ * Simulates a GR IV with internal memory and an SD card, 150 items (JPEG-only, RAW+JPEG
+ * pairs, RAW-only, portraits, 2 protected files, 3 videos) plus the hidden licence store,
+ * realistic latency (catalogue about 1 s, transfers about 40 MB/s, deletes about 100 ms per
+ * file), transfer progress and the camera's refusals. Media URLs are generated SVG scenes.
+ *
+ * Behaviour switches via URL query parameters, combinable with commas (`?mock=nodelete,slow`):
+ * `exclusive` (the system holds the camera: connecting without releaseSystemHold fails with
+ * exclusiveAccess until it has been released once, as with macOS's ptpcamerad),
+ * `permission`, `nocamera`, `empty`, `nodelete` (no DeleteObject), `slow` (10x latency),
+ * `big` (about 3,000 items) and `slowlink` (USB 1.1 link). In dev builds
+ * `window.__grabMock` (see {@link MockControls}) lets tests plug and unplug the camera.
  */
-export const mockBackend: Backend = undefined as unknown as Backend;
+
+export type MockSwitch = "exclusive" | "permission" | "nocamera" | "empty" | "nodelete" | "slow" | "big" | "slowlink";
+
+const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
+  "exclusive",
+  "permission",
+  "nocamera",
+  "empty",
+  "nodelete",
+  "slow",
+  "big",
+  "slowlink",
+]);
+
+/** Switches from a query string: `?mock=a,b` or `?mock=a&mock=b`. Unknown names are ignored. */
+export function parseMockSwitches(search: string): Set<MockSwitch> {
+  const out = new Set<MockSwitch>();
+  const params = new URLSearchParams(search);
+  for (const value of params.getAll("mock")) {
+    for (const part of value.split(",")) {
+      const name = part.trim().toLowerCase();
+      if (SWITCHES.has(name)) out.add(name as MockSwitch);
+    }
+  }
+  return out;
+}
+
+export interface MockOptions {
+  switches: Iterable<MockSwitch>;
+  /** Multiplies every simulated delay: 1 normal, 10 slow, 0 instant (unit tests). */
+  latencyScale?: number;
+  platform?: Platform;
+}
+
+/** Test hooks, exposed as `window.__grabMock` in dev builds. */
+export interface MockControls {
+  /** Plug the GR IV in (or a second, unknown camera with `"other"`). */
+  plug(which?: "gr" | "other"): void;
+  /** Unplug a camera; when it was connected, the app gets `camera-disconnected`. */
+  unplug(which?: "gr" | "other"): void;
+  /** The connected camera drops off the bus without being unplugged (cable glitch). */
+  dropConnection(reason?: string): void;
+  /** What the fake camera holds right now, for assertions. */
+  fileNames(storageId?: number): string[];
+  isConnected(): boolean;
+  /** Paths "written" on the fake computer. */
+  savedPaths(): string[];
+  revealedPaths(): string[];
+}
+
+export type MockBackend = Backend & { readonly controls: MockControls };
+
+const GR_ID = "usb-14200000";
+const OTHER_ID = "usb-14300000";
+
+const GR_SUMMARY: CameraSummary = {
+  id: GR_ID,
+  manufacturer: "RICOH IMAGING COMPANY, LTD.",
+  model: "RICOH GR IV",
+  serial: "0128763",
+  vendorId: 0x25fb,
+  productId: 0x2123,
+  usbSpeed: "USB 2.0 (480 Mbit/s)",
+  slowLink: false,
+  isDemo: false,
+  knownModel: true,
+};
+
+const OTHER_SUMMARY: CameraSummary = {
+  id: OTHER_ID,
+  manufacturer: null,
+  model: "Camera (1d6b:0104)",
+  serial: null,
+  vendorId: 0x1d6b,
+  productId: 0x0104,
+  usbSpeed: "USB 2.0 (480 Mbit/s)",
+  slowLink: false,
+  isDemo: false,
+  knownModel: false,
+};
+
+const DEMO_SUMMARY: CameraSummary = {
+  id: DEMO_CAMERA_ID,
+  manufacturer: "GRab",
+  model: "Demo camera",
+  serial: null,
+  vendorId: 0,
+  productId: 0,
+  usbSpeed: null,
+  slowLink: false,
+  isDemo: true,
+  knownModel: true,
+};
+
+const BASE_OPERATIONS = [
+  "0x1001",
+  "0x1002",
+  "0x1003",
+  "0x1004",
+  "0x1005",
+  "0x1006",
+  "0x1007",
+  "0x1008",
+  "0x1009",
+  "0x100A",
+  "0x100B",
+  "0x1014",
+  "0x1015",
+  "0x1016",
+  "0x101B",
+  "0x9801",
+  "0x9802",
+  "0x9803",
+  "0x9805",
+];
+
+/** Settings::default() from crates/grab-core/src/settings.rs. */
+export function defaultMockSettings(platform: Platform): Settings {
+  return {
+    destinationDir: `${homeFor(platform)}/Pictures/GRab`,
+    folderLayout: "byDate",
+    conflictPolicy: "skipIdentical",
+    pairRawJpeg: true,
+    confirmDelete: true,
+    cropQuality: 92,
+    cropSuffix: "_crop",
+    showHiddenStorages: false,
+    thumbnailSize: 168,
+    sortOrder: "newestFirst",
+    theme: "system",
+    autoReleaseSystemHold: false,
+    cacheLimitMb: 2048,
+  };
+}
+
+function homeFor(platform: Platform): string {
+  return platform === "macos" ? "/Users/sam" : "/home/sam";
+}
+
+/** Settings::save() validation, mirrored. */
+function clampSettings(s: Settings, fallback: Settings): Settings {
+  const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(Number.isFinite(n) ? n : lo)));
+  return {
+    ...s,
+    destinationDir: s.destinationDir.trim() || fallback.destinationDir,
+    cropQuality: clamp(s.cropQuality, 1, 100),
+    cropSuffix: s.cropSuffix.trim() || fallback.cropSuffix,
+    thumbnailSize: clamp(s.thumbnailSize, 96, 400),
+    cacheLimitMb: Math.max(256, Math.round(Number.isFinite(s.cacheLimitMb) ? s.cacheLimitMb : 256)),
+  };
+}
+
+function createEmitter<T>() {
+  const listeners = new Set<(value: T) => void>();
+  return {
+    on(cb: (value: T) => void): Unlisten {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    emit(value: T) {
+      for (const cb of [...listeners]) cb(value);
+    },
+  };
+}
+
+const MB = 1_000_000;
+/** ~40 MB/s, the GR IV's real-world USB 2.0 rate. */
+const CHUNK_BYTES = 4 * MB;
+const CHUNK_MS = 100;
+
+const BROKEN_IMAGE = "data:image/png;base64,iVBORw0KGgo=";
+
+const sanitiseName = (name: string) => name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || "file";
+
+export function createMockBackend(options: MockOptions): MockBackend {
+  const switches = new Set(options.switches);
+  const platform = options.platform ?? detectPlatform();
+  const scale = options.latencyScale ?? (switches.has("slow") ? 10 : 1);
+  const canDelete = !switches.has("nodelete");
+  const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms * scale));
+
+  const camerasChanged = createEmitter<CameraSummary[]>();
+  const disconnected = createEmitter<CameraDisconnectedEvent>();
+
+  const grSummary: CameraSummary = switches.has("slowlink")
+    ? { ...GR_SUMMARY, usbSpeed: "USB 1.1 (12 Mbit/s)", slowLink: true }
+    : GR_SUMMARY;
+
+  const plugged = new Set<string>(switches.has("nocamera") ? [] : [GR_ID]);
+  let exclusiveArmed = switches.has("exclusive");
+  let session = 0;
+  let connected: { id: string; summary: CameraSummary; dataset: MockDataset } | null = null;
+  let settings = defaultMockSettings(platform);
+  const defaults = defaultMockSettings(platform);
+
+  // The camera's contents live as long as the page, so a refresh after a move shows the move.
+  const datasets = new Map<string, MockDataset>();
+  const datasetFor = (id: string): MockDataset => {
+    let ds = datasets.get(id);
+    if (!ds) {
+      const variant: DatasetVariant =
+        id === DEMO_CAMERA_ID ? "demo" : switches.has("empty") ? "empty" : switches.has("big") ? "big" : "standard";
+      ds = buildDataset(variant);
+      datasets.set(id, ds);
+    }
+    return ds;
+  };
+
+  const disk = new Map<string, number>();
+  const saved: string[] = [];
+  const revealed: string[] = [];
+  const jobs = new Map<string, { cancelled: boolean }>();
+  let jobCounter = 0;
+  const thumbCache = new Map<number, string>();
+  const previewCache = new Map<number, string>();
+
+  const summaries = (): CameraSummary[] =>
+    [...plugged].map((id) => (id === GR_ID ? grSummary : OTHER_SUMMARY)).sort((a, b) => a.id.localeCompare(b.id));
+
+  const requireConnected = () => {
+    if (!connected) throw apiError("notConnected", "No camera is connected.");
+    if (!connected.summary.isDemo && !plugged.has(connected.id)) {
+      throw apiError("disconnected", "The camera was disconnected.", "USB device is gone (LIBUSB_ERROR_NO_DEVICE)");
+    }
+    return connected;
+  };
+
+  const capabilities = (summary: CameraSummary): Capabilities => {
+    const ops = canDelete || summary.isDemo ? BASE_OPERATIONS : BASE_OPERATIONS.filter((op) => op !== "0x100B");
+    return {
+      canDelete: canDelete || summary.isDemo,
+      canPartialRead: true,
+      canThumbnail: true,
+      canUpload: false,
+      supportedOperations: ops,
+      vendorExtension: summary.isDemo ? null : "microsoft.com: 1.0",
+    };
+  };
+
+  const details = (): CameraDetails => {
+    const c = requireConnected();
+    return {
+      summary: c.summary,
+      firmware: c.summary.isDemo ? "1.0" : "1.11",
+      batteryPercent: c.summary.isDemo ? null : 76,
+      capabilities: capabilities(c.summary),
+      storages: c.dataset.storages.map((s) => ({ ...s.summary })),
+      session,
+    };
+  };
+
+  const findFile = (handle: number): { file: CameraFile; storage: MockDataset["storages"][number] } | null => {
+    if (!connected) return null;
+    for (const storage of connected.dataset.storages) {
+      const file = storage.files.find((f) => f.handle === handle);
+      if (file) return { file, storage };
+    }
+    return null;
+  };
+
+  const shotFor = (file: CameraFile): MockShot | undefined => {
+    if (!connected) return undefined;
+    const stem = file.filename.replace(/\.[^.]+$/, "");
+    return connected.dataset.shots.get(shotKey(file.storageId, stem));
+  };
+
+  const removeFile = (handle: number) => {
+    const hit = findFile(handle);
+    if (!hit) return;
+    hit.storage.files = hit.storage.files.filter((f) => f.handle !== handle);
+    hit.storage.summary = { ...hit.storage.summary, freeBytes: hit.storage.summary.freeBytes + hit.file.size };
+  };
+
+  const cameraGone = () => connected !== null && !connected.summary.isDemo && !plugged.has(connected.id);
+
+  /** Delete one file the way the camera would, throwing ApiErrors like the Rust side. */
+  const deleteOne = async (handle: number) => {
+    const hit = findFile(handle);
+    if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
+    await sleep(100);
+    const c = requireConnected();
+    if (!capabilities(c.summary).canDelete) {
+      throw apiError("unsupported", "This camera can't delete files over USB.", "DeleteObject (0x100B) is not in DeviceInfo.OperationsSupported");
+    }
+    if (hit.file.protected || hit.storage.summary.readOnly) {
+      throw apiError(
+        "writeProtected",
+        `${hit.file.filename} is protected on the camera.`,
+        "DeleteObject answered 0x200F Store_Read_Only / Object_WriteProtected",
+      );
+    }
+    removeFile(handle);
+  };
+
+  /** Pick a free name the way naming::resolve_conflict does for Rename. */
+  const freePath = (dir: string, filename: string): string => {
+    const dot = filename.lastIndexOf(".");
+    const stem = dot > 0 ? filename.slice(0, dot) : filename;
+    const ext = dot > 0 ? filename.slice(dot) : "";
+    for (let n = 1; ; n++) {
+      const candidate = joinPath(dir, `${stem}-${n}${ext}`);
+      if (!disk.has(candidate)) return candidate;
+    }
+  };
+
+  const dayOf = (file: CameraFile) => (file.capturedAt ?? file.modifiedAt ?? "2026-11-04").slice(0, 10);
+
+  const runTransfer = async (jobId: string, files: CameraFile[], req: TransferRequest, emit: (e: TransferEvent) => void) => {
+    const job = jobs.get(jobId)!;
+    const bytesTotal = files.reduce((n, f) => n + f.size, 0);
+    const fileCount = files.length;
+    const outcome: TransferOutcome = {
+      jobId,
+      mode: req.mode,
+      copied: 0,
+      moved: 0,
+      skipped: 0,
+      notDeleted: 0,
+      failed: 0,
+      bytesTransferred: 0,
+      cancelled: false,
+      destinationDir: req.destinationDir,
+      failures: [],
+      removedHandles: [],
+      savedPaths: [],
+    };
+    await sleep(40);
+    emit({ type: "started", jobId, fileCount, bytesTotal });
+    let bytesDone = 0;
+    const done = (file: CameraFile, status: FileStatus, path: string | null, message: string | null) => {
+      if (message && (status === "failed" || status === "copiedNotDeleted")) {
+        outcome.failures.push({ handle: file.handle, filename: file.filename, message });
+      }
+      emit({ type: "fileDone", jobId, handle: file.handle, filename: file.filename, status, path, message });
+    };
+
+    for (let index = 0; index < files.length; index++) {
+      const file = files[index];
+      if (job.cancelled) {
+        outcome.cancelled = true;
+        break;
+      }
+      if (cameraGone()) {
+        outcome.failed += 1;
+        done(file, "failed", null, "The camera was disconnected.");
+        continue;
+      }
+      const dir = joinPath(req.destinationDir, layoutSubfolder(req.layout, dayOf(file), file.folder));
+      const name = sanitiseName(file.filename);
+      let target = joinPath(dir, name);
+      let identical = false;
+      const existing = disk.get(target);
+      if (existing !== undefined) {
+        if (req.conflict === "overwrite") identical = false;
+        else if (req.conflict === "skipIdentical" && existing === file.size) identical = true;
+        else target = freePath(dir, name);
+      }
+      if (identical && req.mode === "copy") {
+        outcome.skipped += 1;
+        outcome.savedPaths.push(target);
+        bytesDone += file.size;
+        emit({
+          type: "progress",
+          jobId,
+          fileIndex: index,
+          fileCount,
+          currentFile: file.filename,
+          bytesDone,
+          bytesTotal,
+          fileBytesDone: file.size,
+          fileBytesTotal: file.size,
+        });
+        done(file, "skipped", target, "Already in the destination folder.");
+        continue;
+      }
+      // Download (or, for an identical file before a move, read back to verify) in chunks.
+      let fileDone = 0;
+      let failed: string | null = null;
+      emit({
+        type: "progress",
+        jobId,
+        fileIndex: index,
+        fileCount,
+        currentFile: file.filename,
+        bytesDone,
+        bytesTotal,
+        fileBytesDone: 0,
+        fileBytesTotal: file.size,
+      });
+      while (fileDone < file.size) {
+        await sleep(CHUNK_MS);
+        if (job.cancelled) break;
+        if (cameraGone()) {
+          failed = "The camera was disconnected.";
+          break;
+        }
+        const chunk = Math.min(CHUNK_BYTES, file.size - fileDone);
+        fileDone += chunk;
+        bytesDone += chunk;
+        emit({
+          type: "progress",
+          jobId,
+          fileIndex: index,
+          fileCount,
+          currentFile: file.filename,
+          bytesDone,
+          bytesTotal,
+          fileBytesDone: fileDone,
+          fileBytesTotal: file.size,
+        });
+      }
+      if (failed) {
+        outcome.failed += 1;
+        done(file, "failed", null, failed);
+        continue;
+      }
+      if (fileDone < file.size) {
+        // Cancelled mid-file: the partial download is thrown away.
+        outcome.cancelled = true;
+        break;
+      }
+      disk.set(target, file.size);
+      saved.push(target);
+      outcome.savedPaths.push(target);
+      outcome.bytesTransferred += file.size;
+      if (req.mode === "copy") {
+        outcome.copied += 1;
+        done(file, "copied", target, null);
+        continue;
+      }
+      try {
+        await deleteOne(file.handle);
+        outcome.moved += 1;
+        outcome.removedHandles.push(file.handle);
+        done(file, "moved", target, null);
+      } catch (err) {
+        const e = err as ApiError;
+        if (e.kind === "disconnected") {
+          outcome.failed += 1;
+          done(file, "failed", target, "Copied, but the camera was disconnected before it could be deleted.");
+        } else {
+          outcome.notDeleted += 1;
+          const reason =
+            e.kind === "writeProtected"
+              ? `Copied, but the camera refused to delete it because it's protected.`
+              : `Copied, but not deleted: ${e.message}`;
+          done(file, "copiedNotDeleted", target, reason);
+        }
+      }
+    }
+    jobs.delete(jobId);
+    emit({ type: "finished", jobId, outcome });
+  };
+
+  const exifFor = (file: CameraFile, shot: MockShot | undefined): ItemMetadata["exif"] => {
+    if (file.format === "video" || file.format === "other") return null;
+    const r = prng(shot?.seed ?? file.handle);
+    const apertures = [2.8, 3.5, 4, 5.6, 8, 11];
+    const shutters = ["1/4000", "1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60", "1/30", "1/15"];
+    const isos = [200, 400, 800, 1600, 3200, 6400];
+    const night = shot ? shot.hour < 6 || shot.hour >= 20 : false;
+    return {
+      make: "RICOH IMAGING COMPANY, LTD.",
+      model: "RICOH GR IV",
+      lens: "GR LENS 18.3mm F2.8",
+      focalLengthMm: 18.3,
+      focalLength35mm: 28,
+      fNumber: apertures[Math.floor(r() * apertures.length)],
+      exposureTime: shutters[Math.floor(r() * (night ? 3 : shutters.length)) + (night ? 6 : 0)] ?? "1/125",
+      iso: isos[Math.floor(r() * (night ? 2 : 3)) + (night ? 4 : 0)] ?? 400,
+      exposureBias: [-1, -0.7, -0.3, 0, 0, 0, 0.3, 0.7][Math.floor(r() * 8)],
+      capturedAt: file.capturedAt,
+      width: file.width,
+      height: file.height,
+      orientation: 1,
+    };
+  };
+
+  const mediaUrl = (handle: number, size: "thumb" | "preview"): string => {
+    const cache = size === "thumb" ? thumbCache : previewCache;
+    const cached = cache.get(handle);
+    if (cached) return cached;
+    const hit = findFile(handle);
+    if (!hit || (size === "thumb" && !hit.file.hasThumbnail) || hit.file.format === "other" || hit.file.format === "audio") {
+      return BROKEN_IMAGE;
+    }
+    const shot = shotFor(hit.file);
+    const portrait = shot?.portrait ?? false;
+    const [w, h] = size === "thumb" ? (portrait ? [213, 320] : [320, 213]) : portrait ? [2000, 3000] : [3000, 2000];
+    const url = svgDataUrl(
+      sceneSvg({
+        label: shot?.baseName ?? hit.file.filename,
+        seed: shot?.seed ?? hit.file.handle,
+        hour: shot?.hour ?? 12,
+        portrait,
+        width: w,
+        height: h,
+        video: hit.file.format === "video",
+      }),
+    );
+    cache.set(handle, url);
+    return url;
+  };
+
+  const controls: MockControls = {
+    plug(which = "gr") {
+      const id = which === "gr" ? GR_ID : OTHER_ID;
+      if (plugged.has(id)) return;
+      plugged.add(id);
+      camerasChanged.emit(summaries());
+    },
+    unplug(which = "gr") {
+      const id = which === "gr" ? GR_ID : OTHER_ID;
+      if (!plugged.delete(id)) return;
+      camerasChanged.emit(summaries());
+      if (connected?.id === id) {
+        connected = null;
+        disconnected.emit({ id, reason: "The camera was unplugged." });
+      }
+    },
+    dropConnection(reason = "The camera stopped responding.") {
+      if (!connected) return;
+      const id = connected.id;
+      connected = null;
+      disconnected.emit({ id, reason });
+    },
+    fileNames(storageId) {
+      if (!connected) return [];
+      return connected.dataset.storages
+        .filter((s) => storageId === undefined || s.summary.id === storageId)
+        .flatMap((s) => s.files.map((f) => f.filename))
+        .sort();
+    },
+    isConnected: () => connected !== null,
+    savedPaths: () => [...saved],
+    revealedPaths: () => [...revealed],
+  };
+
+  const backend: MockBackend = {
+    kind: "mock",
+    controls,
+
+    async listCameras() {
+      await sleep(60);
+      return summaries();
+    },
+
+    async connectCamera(id, releaseSystemHold) {
+      await sleep(350);
+      if (id === DEMO_CAMERA_ID) {
+        session += 1;
+        thumbCache.clear();
+        previewCache.clear();
+        connected = { id, summary: DEMO_SUMMARY, dataset: datasetFor(id) };
+        return details();
+      }
+      if (!plugged.has(id)) {
+        throw apiError("notFound", "That camera isn't plugged in any more.", `No USB device with id ${id}`);
+      }
+      const summary = id === GR_ID ? grSummary : OTHER_SUMMARY;
+      if (switches.has("permission")) {
+        throw apiError(
+          "permissionDenied",
+          "GRab doesn't have permission to use the camera.",
+          [
+            "echo 'SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"25fb\", TAG+=\"uaccess\"' | sudo tee /etc/udev/rules.d/60-grab-camera.rules",
+            "sudo udevadm control --reload-rules && sudo udevadm trigger",
+          ].join("\n"),
+        );
+      }
+      if (exclusiveArmed) {
+        if (!releaseSystemHold) {
+          throw apiError(
+            "exclusiveAccess",
+            "Another app is using the camera.",
+            platform === "linux"
+              ? "LIBUSB_ERROR_BUSY: interface 0 claimed by gvfsd-gphoto2 (pid 2231)"
+              : "kIOReturnExclusiveAccess (0xe00002c5): UsbExclusiveOwner = ptpcamerad (pid 523)",
+          );
+        }
+        await sleep(800);
+        exclusiveArmed = false;
+      }
+      session += 1;
+      thumbCache.clear();
+      previewCache.clear();
+      connected = { id, summary, dataset: datasetFor(id) };
+      return details();
+    },
+
+    async disconnectCamera() {
+      await sleep(80);
+      connected = null;
+    },
+
+    async cameraDetails() {
+      await sleep(60);
+      if (!connected) return null;
+      return details();
+    },
+
+    async releaseSystemHold(): Promise<ReleaseReport> {
+      await sleep(500);
+      const released = exclusiveArmed;
+      exclusiveArmed = false;
+      if (!released) return { actions: [], released: false };
+      return {
+        actions: [platform === "linux" ? "Unmounted the camera from gvfs (gvfsd-gphoto2)" : "Stopped ptpcamerad (pid 523)"],
+        released: true,
+      };
+    },
+
+    async loadCatalog(storageIds, onProgress): Promise<Catalog> {
+      const c = requireConnected();
+      const sessionAtStart = session;
+      const targets =
+        storageIds.length === 0
+          ? c.dataset.storages.filter((s) => s.summary.isMedia)
+          : storageIds.map((id) => {
+              const s = c.dataset.storages.find((st) => st.summary.id === id);
+              if (!s) throw apiError("notFound", "That storage isn't on the camera any more.", `StorageID 0x${id.toString(16).padStart(8, "0")}`);
+              return s;
+            });
+      // About a second in total, spread over the storages by size.
+      const totalObjects = targets.reduce((n, s) => n + s.files.length + 4, 0);
+      for (const storage of targets) {
+        const folders = [...new Set(storage.files.map((f) => f.folder))];
+        const perFolder = folders.length ? folders : ["DCIM"];
+        let scanned = 0;
+        let foldersScanned = 0;
+        onProgress({ storageId: storage.summary.id, scanned: 0, foldersScanned: 0, currentFolder: perFolder[0] ?? null });
+        for (const folder of perFolder) {
+          const inFolder = storage.files.filter((f) => f.folder === folder).length + 1;
+          const steps = Math.max(1, Math.ceil(inFolder / 12));
+          for (let step = 1; step <= steps; step++) {
+            await sleep((1000 * (inFolder / steps)) / Math.max(totalObjects, 1));
+            if (cameraGone() || session !== sessionAtStart) {
+              throw apiError("disconnected", "The camera was disconnected while GRab was reading it.");
+            }
+            scanned += Math.round(inFolder / steps);
+            const p: CatalogProgress = {
+              storageId: storage.summary.id,
+              scanned,
+              foldersScanned,
+              currentFolder: folder,
+            };
+            onProgress(p);
+          }
+          foldersScanned += 1;
+        }
+        onProgress({ storageId: storage.summary.id, scanned: storage.files.length + perFolder.length + 1, foldersScanned, currentFolder: null });
+      }
+      const files = targets.flatMap((s) => s.files);
+      return {
+        session,
+        items: buildItems(files, settings.pairRawJpeg),
+        fileCount: files.length,
+        storages: c.dataset.storages.map((s) => ({ ...s.summary })),
+      };
+    },
+
+    async itemMetadata(handle) {
+      requireConnected();
+      await sleep(120);
+      const hit = findFile(handle);
+      if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
+      return { file: hit.file, exif: exifFor(hit.file, shotFor(hit.file)) };
+    },
+
+    async startTransfer(request, onEvent) {
+      requireConnected();
+      await sleep(30);
+      if (request.handles.length === 0) throw apiError("invalidInput", "Choose some photos to transfer first.");
+      if (!request.destinationDir.trim()) throw apiError("invalidInput", "Choose a destination folder first.");
+      const files: CameraFile[] = [];
+      for (const handle of request.handles) {
+        const hit = findFile(handle);
+        if (!hit) throw apiError("notFound", "Some of those files aren't on the camera any more. Refresh and try again.", `Unknown handle ${handle}`);
+        files.push(hit.file);
+      }
+      const jobId = `job-${++jobCounter}`;
+      jobs.set(jobId, { cancelled: false });
+      void runTransfer(jobId, files, request, onEvent);
+      return jobId;
+    },
+
+    async cancelTransfer(jobId) {
+      const job = jobs.get(jobId);
+      if (job) job.cancelled = true;
+    },
+
+    async deleteFiles(handles): Promise<DeleteOutcome> {
+      const c = requireConnected();
+      if (!capabilities(c.summary).canDelete) {
+        throw apiError("unsupported", "This camera can't delete files over USB.", "DeleteObject (0x100B) is not in DeviceInfo.OperationsSupported");
+      }
+      const deleted: number[] = [];
+      const failed: FileFailure[] = [];
+      for (const handle of handles) {
+        const filename = findFile(handle)?.file.filename ?? `Object ${handle}`;
+        try {
+          await deleteOne(handle);
+          deleted.push(handle);
+        } catch (err) {
+          const e = err as ApiError;
+          failed.push({ handle, filename, message: e.message });
+          if (e.kind === "disconnected") {
+            for (const rest of handles.slice(handles.indexOf(handle) + 1)) {
+              failed.push({ handle: rest, filename: findFile(rest)?.file.filename ?? `Object ${rest}`, message: e.message });
+            }
+            break;
+          }
+        }
+      }
+      return { deleted, failed };
+    },
+
+    async cropAndSave(request: CropRequest): Promise<CropResult> {
+      requireConnected();
+      const hit = findFile(request.handle);
+      if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
+      if (hit.file.format !== "jpeg" && hit.file.format !== "dng") {
+        throw apiError("unsupported", "Only JPEG and DNG photos can be cropped.");
+      }
+      await sleep(700);
+      const quarter = ((request.rotateQuarterTurns % 4) + 4) % 4;
+      const srcW = hit.file.width ?? 6192;
+      const srcH = hit.file.height ?? 4128;
+      const [dispW, dispH] = quarter % 2 === 1 ? [srcH, srcW] : [srcW, srcH];
+      const width = Math.max(1, Math.round(dispW * request.rect.width));
+      const height = Math.max(1, Math.round(dispH * request.rect.height));
+      const stem = hit.file.filename.replace(/\.[^.]+$/, "");
+      const name = sanitiseName(request.fileName?.trim() || `${stem}${settings.cropSuffix}.jpg`);
+      let path = joinPath(request.destinationDir, name);
+      if (disk.has(path)) path = freePath(request.destinationDir, name);
+      disk.set(path, Math.round(width * height * 0.35));
+      saved.push(path);
+      const deleted: number[] = [];
+      const deleteFailures: FileFailure[] = [];
+      for (const handle of request.deleteHandles) {
+        const filename = findFile(handle)?.file.filename ?? `Object ${handle}`;
+        try {
+          await deleteOne(handle);
+          deleted.push(handle);
+        } catch (err) {
+          deleteFailures.push({ handle, filename, message: (err as ApiError).message });
+        }
+      }
+      return { path, width, height, deleted, deleteFailures };
+    },
+
+    async openOriginal(handle) {
+      requireConnected();
+      const hit = findFile(handle);
+      if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
+      await sleep(Math.min(3000, (hit.file.size / (40 * MB)) * 1000));
+      const cacheRoot = platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.grab` : `${homeFor(platform)}/.cache/life.han.grab`;
+      return joinPath(cacheRoot, "originals", String(session), hit.file.filename);
+    },
+
+    async revealPath(path) {
+      await sleep(20);
+      revealed.push(path);
+    },
+
+    async getSettings() {
+      await sleep(20);
+      return { ...settings };
+    },
+
+    async saveSettings(next) {
+      await sleep(40);
+      settings = clampSettings(next, defaults);
+      return { ...settings };
+    },
+
+    async diagnostics(): Promise<Diagnostics> {
+      await sleep(150);
+      const now = new Date();
+      const stamp = (secondsAgo: number) => {
+        const t = new Date(now.getTime() - secondsAgo * 1000);
+        return t.toISOString().replace("Z", "");
+      };
+      const cam = connected && (connected.summary.isDemo || plugged.has(connected.id)) ? details() : null;
+      return {
+        appVersion: "0.1.0 (in-browser mock)",
+        os: platform === "macos" ? "macOS 26.1" : platform === "linux" ? "Linux (Fedora 43)" : "Unknown OS",
+        arch: platform === "macos" ? "aarch64" : "x86_64",
+        logPath:
+          platform === "macos" ? `${homeFor(platform)}/Library/Logs/life.han.grab/grab.log` : `${homeFor(platform)}/.local/share/life.han.grab/logs/grab.log`,
+        cacheDir: platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.grab` : `${homeFor(platform)}/.cache/life.han.grab`,
+        camera: cam,
+        recentLog: [
+          `${stamp(95)} INFO  grab: GRab 0.1.0 starting (mock backend)`,
+          `${stamp(94)} INFO  grab_core::camera::discovery: found 25fb:2123 "RICOH GR IV" at ${GR_ID}`,
+          `${stamp(93)} DEBUG grab_core::camera::ptp: OpenSession ok, DeviceInfo: 19 operations, vendor extension "microsoft.com: 1.0"`,
+          `${stamp(92)} DEBUG grab_core::camera::ptp: storage 0x00080001 Internal memory, 0x00010001 SD card, 0x00020001 Software License (not media)`,
+          `${stamp(90)} INFO  grab_core::catalog: catalogue ready in 1.04 s`,
+          ...(cam ? [`${stamp(2)} DEBUG grab_core::media: thumbnail cache hit rate 0.82`] : [`${stamp(2)} INFO  grab: no camera connected`]),
+        ],
+      };
+    },
+
+    async pickFolder() {
+      await sleep(250);
+      return `${homeFor(platform)}/Pictures/GR Imports`;
+    },
+
+    thumbnailUrl: (_session, handle) => mediaUrl(handle, "thumb"),
+    previewUrl: (_session, handle) => mediaUrl(handle, "preview"),
+
+    async onCamerasChanged(cb) {
+      return camerasChanged.on(cb);
+    },
+    async onCameraDisconnected(cb) {
+      return disconnected.on(cb);
+    },
+  };
+  return backend;
+}
+
+declare global {
+  interface Window {
+    __grabMock?: MockControls;
+  }
+}
+
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+
+/** The fake the app uses outside Tauri, configured from the page's query string. */
+export const mockBackend: Backend = createMockBackend({
+  switches: typeof window === "undefined" ? [] : parseMockSwitches(window.location.search),
+});
+
+if (import.meta.env.DEV && typeof window !== "undefined" && !inTauri) {
+  window.__grabMock = (mockBackend as MockBackend).controls;
+}

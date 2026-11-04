@@ -1,0 +1,88 @@
+import { expect, test } from "@playwright/test";
+
+import { mockState, open, snap, tile, tileNames, waitForGrid } from "./helpers";
+
+test.beforeEach(async ({ page }) => {
+  await open(page);
+  await waitForGrid(page);
+});
+
+test("move shows progress, then a summary, and drops the moved photos", async ({ page }, testInfo) => {
+  const names = await tileNames(page);
+  const moving = names.slice(1, 4);
+  await tile(page, moving[0]).click();
+  await tile(page, moving[2]).click({ modifiers: ["Shift"] });
+  await expect(page.getByTestId("destination-chip")).toContainText("~/Pictures/GRab");
+  await expect(page.getByTestId("destination-chip")).toContainText("By date");
+  await page.getByTestId("move-button").click();
+
+  const panel = page.getByTestId("transfer-panel");
+  await expect(panel).toBeVisible();
+  await expect(page.getByTestId("transfer-title")).toContainText(/Moving \d+ of \d+ · R\d{7}\.(JPG|DNG)/);
+  await expect(panel.getByRole("progressbar")).toBeVisible();
+  await expect(page.getByTestId("move-button")).toHaveAttribute("aria-disabled", "true");
+  await snap(page, testInfo, "transfer-progress");
+
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/GRab$/, { timeout: 15_000 });
+  await snap(page, testInfo, "transfer-summary");
+  for (const n of moving) await expect(tile(page, n)).toHaveCount(0);
+  await expect(page.getByTestId("item-count")).toHaveText("147 items");
+
+  const saved = await mockState<string[]>(page, "savedPaths");
+  expect(saved.some((p) => p.endsWith(`/Pictures/GRab/2026-11-04/${moving[0]}.JPG`) || p.endsWith(`/Pictures/GRab/2026-11-04/${moving[0]}.DNG`))).toBe(true);
+
+  await panel.getByRole("button", { name: /Show in Finder|Open folder/ }).click();
+  await expect.poll(() => mockState<string[]>(page, "revealedPaths")).toEqual([expect.stringMatching(/\/Pictures\/GRab$/)]);
+  await panel.getByRole("button", { name: "Done" }).click();
+  await expect(panel).toBeHidden();
+});
+
+test("moving a protected photo copies it, keeps it on the camera and says why", async ({ page }) => {
+  await page.getByTestId("storage-65537").click();
+  await tile(page, "R0000083").click();
+  await page.getByTestId("move-button").click();
+  const panel = page.getByTestId("transfer-panel");
+  await expect(page.getByTestId("transfer-summary")).toHaveText("Copied 1 file to ~/Pictures/GRab");
+  await expect(panel).toContainText("1 file copied but not deleted from the camera");
+  await panel.getByRole("button", { name: "Show the problem" }).click();
+  await expect(page.getByTestId("failure-list")).toContainText("R0000083.JPG");
+  await expect(page.getByTestId("failure-list")).toContainText("protected");
+  await expect(tile(page, "R0000083")).toBeVisible();
+});
+
+test("copy keeps the photos, and a second copy skips them", async ({ page }) => {
+  const [first] = await tileNames(page);
+  await tile(page, first).click();
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to ~\/Pictures\/GRab$/);
+  await expect(tile(page, first)).toBeVisible();
+  await page.getByTestId("transfer-panel").getByRole("button", { name: "Done" }).click();
+
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  await expect(page.getByTestId("transfer-summary")).toHaveText("Nothing new to copy");
+  await expect(page.getByTestId("transfer-panel")).toContainText("already in ~/Pictures/GRab");
+});
+
+test("cancel stops the transfer", async ({ page }) => {
+  await page.getByTestId("group-header").first().getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Copy", exact: true }).click();
+  const panel = page.getByTestId("transfer-panel");
+  await expect(page.getByTestId("transfer-title")).toContainText("Copying");
+  await panel.getByRole("button", { name: "Cancel" }).click();
+  await expect(page.getByTestId("transfer-summary")).toBeVisible();
+  await expect(panel).toContainText(/Cancelled/);
+});
+
+test("Move N picked moves just the picks", async ({ page }) => {
+  const names = await tileNames(page);
+  await tile(page, names[0]).click();
+  await page.keyboard.press("p");
+  await tile(page, names[2]).click();
+  await page.keyboard.press("p");
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Move 2 picked" }).click();
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/GRab$/, { timeout: 15_000 });
+  await expect(tile(page, names[0])).toHaveCount(0);
+  await expect(tile(page, names[1])).toBeVisible();
+  await expect(tile(page, names[2])).toHaveCount(0);
+});

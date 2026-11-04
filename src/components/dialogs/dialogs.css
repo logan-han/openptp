@@ -1,0 +1,234 @@
+.dialog-note {
+  margin-top: var(--space-2);
+  color: var(--warning);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Settings                                                                                   */
+/* ------------------------------------------------------------------------------------------ */
+
+.settings-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.settings-section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-section + .settings-section {
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.settings-section-title {
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.settings-row {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  align-items: start;
+  gap: var(--space-4);
+}
+
+.settings-label {
+  padding-top: var(--space-1);
+  color: var(--text);
+}
+
+.settings-control {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.settings-control > .settings-inline,
+.settings-control > .settings-radios {
+  align-self: stretch;
+}
+
+.settings-inline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.settings-path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.settings-hint {
+  display: block;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.settings-hint .mono {
+  color: var(--text);
+}
+
+.settings-error {
+  color: var(--danger);
+  font-size: var(--text-sm);
+}
+
+.settings-option {
+  display: block;
+  color: var(--text);
+}
+
+.settings-radios {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.settings-check {
+  color: var(--text);
+}
+
+.settings-number {
+  width: 84px;
+}
+
+.settings-text {
+  width: 180px;
+}
+
+.settings-unit {
+  color: var(--text-dim);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Diagnostics                                                                                */
+/* ------------------------------------------------------------------------------------------ */
+
+.diag-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.diag-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+}
+
+.diag {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.diag-heading {
+  margin-top: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.diag-fields {
+  display: grid;
+  grid-template-columns: 140px minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  margin: 0;
+}
+
+.diag-fields dt {
+  color: var(--text-dim);
+}
+
+.diag-fields dd {
+  margin: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.diag-ops {
+  font-size: var(--text-sm);
+}
+
+.diag-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.diag-none {
+  color: var(--text-dim);
+}
+
+.diag-log {
+  max-height: 220px;
+  overflow: auto;
+  white-space: pre;
+  word-break: normal;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Shortcuts                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+.shortcuts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.shortcuts-title {
+  margin-bottom: var(--space-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+
+.shortcuts-group dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.shortcut-row {
+  display: grid;
+  grid-template-columns: 170px minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-4);
+}
+
+.shortcut-row dt,
+.shortcut-row dd {
+  margin: 0;
+}
+
+.shortcut-row dd {
+  color: var(--text);
+}
+
+.keys {
+  display: inline-flex;
+  gap: var(--space-1);
+}
+
+.shortcuts-note {
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+}
