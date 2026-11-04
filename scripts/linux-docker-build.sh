@@ -17,10 +17,14 @@
 # Named Docker volumes keep the cargo registry, the cargo target directory, the pnpm store
 # and Tauri's tool downloads between runs, so later builds are incremental.
 #
-# Each .deb and .rpm is checked for the udev rule that lets GRab open cameras without root.
+# Each .deb and .rpm is checked for the udev rule that lets GRab open cameras without root,
+# the package and program name `grab`, and a menu entry named GRab.
 set -euo pipefail
 
 readonly UDEV_RULE="/usr/lib/udev/rules.d/60-grab-camera.rules"
+readonly PACKAGE="grab"
+readonly PROGRAM="/usr/bin/grab"
+readonly DESKTOP_FILE="/usr/share/applications/grab.desktop"
 
 # ---------------------------------------------------------------------------------------------
 # Inside the container
@@ -82,16 +86,30 @@ in_container() {
   pnpm tauri build --ci --bundles "$bundles"
 
   stage "Checking the packages"
-  local deb rpm found=0
+  local deb rpm path contents found=0
   shopt -s nullglob
   for deb in "$bundle_dir"/deb/*.deb; do
     found=1
     echo "$(basename "$deb"):"
     dpkg-deb --info "$deb" | sed -n 's/^ \(Package\|Version\|Architecture\|Depends\):/  \1:/p'
-    if dpkg-deb --contents "$deb" | grep -q "${UDEV_RULE#/}\$"; then
-      echo "  contains ${UDEV_RULE}"
+    if [[ "$(dpkg-deb --field "$deb" Package)" != "$PACKAGE" ]]; then
+      echo "error: $(basename "$deb") isn't the ${PACKAGE} package" >&2
+      exit 1
+    fi
+    # Listed once: `grep -q` stopping early would fail the pipeline under pipefail.
+    contents=$(dpkg-deb --contents "$deb")
+    for path in "$UDEV_RULE" "$PROGRAM" "$DESKTOP_FILE"; do
+      if grep -Eq " (\./)?${path#/}\$" <<<"$contents"; then
+        echo "  contains ${path}"
+      else
+        echo "error: $(basename "$deb") is missing ${path}" >&2
+        exit 1
+      fi
+    done
+    if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - --wildcards "*${DESKTOP_FILE#/}" | grep -x 'Name=GRab' >/dev/null; then
+      echo "  menu entry named GRab"
     else
-      echo "error: $(basename "$deb") is missing ${UDEV_RULE}" >&2
+      echo "error: the menu entry in $(basename "$deb") isn't named GRab" >&2
       exit 1
     fi
   done
@@ -99,10 +117,23 @@ in_container() {
     found=1
     echo "$(basename "$rpm"):"
     rpm -qp --queryformat '  Name: %{NAME}\n  Version: %{VERSION}-%{RELEASE}\n  Arch: %{ARCH}\n' "$rpm"
-    if rpm -qlp "$rpm" | grep -qx "$UDEV_RULE"; then
-      echo "  contains ${UDEV_RULE}"
+    if [[ "$(rpm -qp --queryformat '%{NAME}' "$rpm")" != "$PACKAGE" ]]; then
+      echo "error: $(basename "$rpm") isn't the ${PACKAGE} package" >&2
+      exit 1
+    fi
+    contents=$(rpm -qlp "$rpm")
+    for path in "$UDEV_RULE" "$PROGRAM" "$DESKTOP_FILE"; do
+      if grep -qx "$path" <<<"$contents"; then
+        echo "  contains ${path}"
+      else
+        echo "error: $(basename "$rpm") is missing ${path}" >&2
+        exit 1
+      fi
+    done
+    if rpm2archive - <"$rpm" | tar -xOzf - --wildcards "*${DESKTOP_FILE#/}" | grep -x 'Name=GRab' >/dev/null; then
+      echo "  menu entry named GRab"
     else
-      echo "error: $(basename "$rpm") is missing ${UDEV_RULE}" >&2
+      echo "error: the menu entry in $(basename "$rpm") isn't named GRab" >&2
       exit 1
     fi
   done
@@ -113,7 +144,7 @@ in_container() {
 
   stage "Copying bundles to target/linux-bundles"
   # Replace this architecture's bundles from earlier runs and leave the other one's alone.
-  # Tauri names them GRab_<v>_arm64.deb, GRab-<v>-1.aarch64.rpm and GRab_<v>_aarch64.AppImage
+  # Tauri names them grab_<v>_arm64.deb, grab-<v>-1.aarch64.rpm and grab_<v>_aarch64.AppImage
   # (amd64, x86_64 and amd64 on Intel).
   local deb_arch rpm_arch appimage_arch file
   deb_arch=$(dpkg --print-architecture)

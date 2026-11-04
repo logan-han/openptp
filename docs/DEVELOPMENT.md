@@ -100,7 +100,7 @@ scripts/linux-docker-build.sh --clean       # delete the cache volumes
 
 - The repository is mounted read-only and copied into the container, so the build never touches your checkout apart from the output folder, `target/linux-bundles/`.
 - Named Docker volumes cache the cargo registry, the cargo target directory, the pnpm store and Tauri's AppImage tools, so later runs only rebuild what changed. `--rebuild-image` refreshes the image itself (new Rust, Node and pnpm).
-- Every run checks the udev rule with `udevadm verify` and fails if a .deb or .rpm is missing `/usr/lib/udev/rules.d/60-grab-camera.rules`.
+- Every run checks the udev rule with `udevadm verify`, and fails unless each .deb and .rpm is the `grab` package with `/usr/bin/grab`, `/usr/lib/udev/rules.d/60-grab-camera.rules` and a menu entry named GRab. Linux packages are named `grab` rather than Tauri's `g-rab`: see [packaging/linux/README.md](../packaging/linux/README.md#package-and-program-names).
 - The AppImage build downloads `linuxdeploy` on first use and runs it with `APPIMAGE_EXTRACT_AND_RUN=1`, since containers have no FUSE.
 
 On an Apple silicon Mac with 10 cores (arm64 container, OrbStack), a cold run took about 2 min 15 s: 70 s to build the image and about a minute to compile. A warm run with the AppImage took about 80 s. Expect longer compiles as the app grows.

@@ -41,6 +41,7 @@ src-tauri/src/
   commands.rs         #[tauri::command]s (the UI contract)
   protocol.rs         grab://localhost/<session>/{thumb,preview}/<handle>
   state.rs, events.rs
+src-tauri/tauri.linux.conf.json   Linux package and program name `grab`
 src/
   lib/types.ts        TS mirror of model.rs/settings.rs
   lib/backend/        Backend interface; tauri.ts (real) and mock.ts (in-browser fake)
@@ -91,7 +92,7 @@ PTP is one transaction at a time. `mtp-rs` sessions serialise operations interna
 ## Platform notes
 
 - **macOS**: exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera" (stops `ptpcamerad` and retries the open in a tight loop). `UsbExclusiveOwner` in the IORegistry names the holder.
-- **Linux**: permission errors need a udev rule (`packaging/linux/60-grab-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let GRab stop `gvfsd-gphoto2`/`gvfsd-mtp`.
+- **Linux**: permission errors need a udev rule (`packaging/linux/60-grab-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let GRab stop `gvfsd-gphoto2`/`gvfsd-mtp`. Tauri names Linux packages after the product name in kebab case ("GRab" would be `g-rab`), so `src-tauri/tauri.linux.conf.json` sets it to `grab` for Linux and `packaging/linux/grab.desktop` keeps the menu entry named GRab.
 
 ## Testing without a camera
 

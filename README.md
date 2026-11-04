@@ -45,11 +45,13 @@ Download the latest version from [GitHub Releases](https://github.com/logan-han/
 | System | File | Install |
 |---|---|---|
 | macOS 11 or later (Apple silicon and Intel) | `GRab_<version>_universal.dmg` | Open it and drag GRab to Applications |
-| Debian, Ubuntu and derivatives | `GRab_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./GRab_<version>_amd64.deb` |
-| Fedora, openSUSE and other RPM distros | `GRab-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./GRab-<version>-1.x86_64.rpm` |
-| Any other Linux | `GRab_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
+| Debian, Ubuntu and derivatives | `grab_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./grab_<version>_amd64.deb` |
+| Fedora, openSUSE and other RPM distros | `grab-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./grab-<version>-1.x86_64.rpm` |
+| Any other Linux | `grab_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
 
 The x86_64 Linux builds run on distros from 2022 on (glibc 2.35, such as Ubuntu 22.04 and Debian 12). The aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
+
+On Linux the package and the command are called `grab` (it shows as GRab in your app menu), so `sudo apt remove grab` or `sudo dnf remove grab` uninstalls it.
 
 To build it yourself, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 

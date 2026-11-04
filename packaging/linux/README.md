@@ -73,7 +73,19 @@ sudo rm /etc/udev/rules.d/60-grab-camera.rules
 sudo udevadm control --reload-rules
 ```
 
-The packages remove theirs on uninstall. Tauri names the package after the app, so it's `g-rab`: `sudo apt remove g-rab` or `sudo dnf remove g-rab`.
+The packages remove theirs on uninstall: `sudo apt remove grab` or `sudo dnf remove grab`.
+
+## Package and program names
+
+On Linux the package and the program are both called `grab`, while menus and the window still say GRab. Tauri builds Linux package names from the product name in kebab case (GRab would become `g-rab`), so [`src-tauri/tauri.linux.conf.json`](../../src-tauri/tauri.linux.conf.json) sets the product name to `grab` for Linux builds only, and the [`grab.desktop`](grab.desktop) template keeps `Name=GRab` in the menu entry.
+
+| What | Name |
+|---|---|
+| .deb | `grab_<version>_amd64.deb` (or `_arm64`), package `grab` |
+| .rpm | `grab-<version>-1.x86_64.rpm` (or `.aarch64`), package `grab` |
+| AppImage | `grab_<version>_amd64.AppImage` (or `_aarch64`) |
+| Program | `/usr/bin/grab` |
+| Menu entry | `/usr/share/applications/grab.desktop`, shown as GRab |
 
 ## Files here
 
@@ -81,5 +93,6 @@ The packages remove theirs on uninstall. Tauri names the package after the app, 
 |---|---|
 | `60-grab-camera.rules` | The udev rule, shipped in the .deb and .rpm and attached to each release |
 | `post-install.sh` | Post-install script for the .deb and .rpm: re-applies udev rules so a camera that's already plugged in works without replugging |
+| `grab.desktop` | Template for the menu entry in the .deb, .rpm and AppImage: Tauri's default with the name GRab |
 
 `scripts/linux-docker-build.sh` builds the packages in Docker and checks they contain the rule; see [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md).
