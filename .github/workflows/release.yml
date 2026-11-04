@@ -1,4 +1,4 @@
-# Builds GRab for macOS and Linux and attaches the bundles to a draft GitHub release.
+# Builds OpenPTP for macOS and Linux and attaches the bundles to a draft GitHub release.
 #
 # Push a tag (git tag v0.1.0 && git push origin v0.1.0) or run the workflow by hand. The tag
 # must match the version in src-tauri/tauri.conf.json, package.json and Cargo.toml. Review the
@@ -81,7 +81,7 @@ jobs:
             id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
               -f tag_name="$TAG" \
               -f target_commitish="$GITHUB_SHA" \
-              -f name="GRab ${TAG#v}" \
+              -f name="OpenPTP ${TAG#v}" \
               -F draft=true \
               -F prerelease=false \
               -f body="$notes" \
@@ -94,7 +94,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.version.outputs.tag }}
-        run: gh release upload "$TAG" packaging/linux/60-grab-camera.rules --clobber
+        run: gh release upload "$TAG" packaging/linux/60-openptp-camera.rules --clobber
 
   build:
     name: Build ${{ matrix.name }}

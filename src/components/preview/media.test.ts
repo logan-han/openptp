@@ -37,13 +37,13 @@ describe("media URLs", () => {
     const item = makePairItem(1);
     expect(primaryFile(item)?.filename).toBe("R0001234.JPG");
     expect(cacheBuster(item)).toBe("12345678-R0001234.JPG");
-    expect(thumbnailSrc(7, item)).toBe("grab://localhost/7/thumb/102?v=12345678-R0001234.JPG");
-    expect(previewSrc(7, item)).toBe("grab://localhost/7/preview/102?v=12345678-R0001234.JPG");
+    expect(thumbnailSrc(7, item)).toBe("openptp://localhost/7/thumb/102?v=12345678-R0001234.JPG");
+    expect(previewSrc(7, item)).toBe("openptp://localhost/7/preview/102?v=12345678-R0001234.JPG");
   });
 
   it("changes the cache buster for a retry", () => {
     const item = makeItem(1);
-    expect(previewSrc(7, item, 2)).toBe(`grab://localhost/7/preview/102?v=${encodeURIComponent("12345678-R0001234.JPG~retry2")}`);
+    expect(previewSrc(7, item, 2)).toBe(`openptp://localhost/7/preview/102?v=${encodeURIComponent("12345678-R0001234.JPG~retry2")}`);
   });
 
   it("finds the primary file by handle", () => {
@@ -176,15 +176,15 @@ describe("preloading", () => {
 
   it("reports a preview as preloaded once it has loaded", () => {
     vi.stubGlobal("Image", FakeImage);
-    preloadImage("grab://localhost/1/preview/2?v=a");
+    preloadImage("openptp://localhost/1/preview/2?v=a");
     expect(created).toHaveLength(1);
-    expect(created[0].src).toBe("grab://localhost/1/preview/2?v=a");
-    expect(isPreloaded("grab://localhost/1/preview/2?v=a")).toBe(false);
+    expect(created[0].src).toBe("openptp://localhost/1/preview/2?v=a");
+    expect(isPreloaded("openptp://localhost/1/preview/2?v=a")).toBe(false);
     created[0].complete = true;
     created[0].naturalWidth = 3200;
-    expect(isPreloaded("grab://localhost/1/preview/2?v=a")).toBe(true);
+    expect(isPreloaded("openptp://localhost/1/preview/2?v=a")).toBe(true);
     // Asking again reuses the same image.
-    preloadImage("grab://localhost/1/preview/2?v=a");
+    preloadImage("openptp://localhost/1/preview/2?v=a");
     expect(created).toHaveLength(1);
   });
 

@@ -48,7 +48,7 @@ import { IconButton, Spinner, StateCard, isActivatableTarget, isEditableTarget, 
 import "./preview.css";
 
 /** localStorage key for the info panel's open state. */
-export const INFO_PANEL_KEY = "grab.viewer.infoPanel";
+export const INFO_PANEL_KEY = "openptp.viewer.infoPanel";
 /** While flicking through photos, wait this long before asking for a full preview. */
 const NAVIGATION_SETTLE_MS = 150;
 const NOTICE_MS = { info: 4000, error: 8000 } as const;

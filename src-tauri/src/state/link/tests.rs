@@ -2,8 +2,8 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use grab_core::camera::mock::{MockCamera, MockOptions};
-use grab_core::model::{CatalogProgress, ItemKind, StorageKind};
+use openptp_core::camera::mock::{MockCamera, MockOptions};
+use openptp_core::model::{CatalogProgress, ItemKind, StorageKind};
 
 use super::*;
 

@@ -1,6 +1,6 @@
-# GRab architecture
+# OpenPTP architecture
 
-GRab is a desktop app (macOS + Linux) for getting photos off a USB camera, built for the Ricoh GR IV: browse what's on the camera, preview, **move** (copy, verify, delete), delete bad shots in place, and crop before saving. Think OpenMTP, but for PTP cameras.
+OpenPTP is a desktop app (macOS + Linux) for getting photos off a USB camera, built for the Ricoh GR IV: browse what's on the camera, preview, **move** (copy, verify, delete), delete bad shots in place, and crop before saving. Think OpenMTP, but for PTP cameras.
 
 ## Why this exists
 
@@ -11,14 +11,14 @@ The GR IV has no USB mass-storage mode. It speaks PTP (Picture Transfer Protocol
 | Layer | Tech |
 |---|---|
 | USB + PTP | [`mtp-rs`](https://github.com/vdavid/mtp-rs) 0.37, pure Rust on `nusb` (no libusb/libgphoto2) |
-| Core logic | `crates/grab-core` (Rust library, no UI) |
+| Core logic | `crates/openptp-core` (Rust library, no UI) |
 | App shell | Tauri 2 (`src-tauri`) |
 | UI | React 19 + TypeScript + Vite, zustand, @tanstack/react-virtual, lucide-react |
 
 ## Layout
 
 ```
-crates/grab-core/src/
+crates/openptp-core/src/
   model.rs            shared serde types (mirrored in src/lib/types.ts)
   error.rs            CoreError { kind, message, detail } (serialised to the UI)
   cancel.rs           CancelToken
@@ -37,9 +37,9 @@ crates/grab-core/src/
   settings.rs         Settings (JSON in the app config dir)
   demo.rs             generated demo photos
 src-tauri/src/
-  lib.rs              builder: logging, state, hotplug, grab:// protocol, commands
+  lib.rs              builder: logging, state, hotplug, openptp:// protocol, commands
   commands.rs         #[tauri::command]s (the UI contract)
-  protocol.rs         grab://localhost/<session>/{thumb,preview}/<handle>
+  protocol.rs         openptp://localhost/<session>/{thumb,preview}/<handle>
   state.rs            AppState: settings, media cache and the logic behind each command
   state/link.rs       CameraLink: the connection, session numbers, file index, jobs, hotplug
   state/job.rs        runs one transfer to the end, even if it panics
@@ -48,8 +48,8 @@ src-tauri/src/
   system.rs           OS description for diagnostics
   throttle.rs         progress limited to ten updates a second
   panic_guard.rs      a panicking command rejects instead of hanging
-  selftest.rs         GRAB_SELFTEST: temporary folders, the report, the watchdog
-src-tauri/tauri.linux.conf.json   Linux package and program name `grab`
+  selftest.rs         OPENPTP_SELFTEST: temporary folders, the report, the watchdog
+src-tauri/tauri.linux.conf.json   Linux package and program name `openptp`
 src/
   lib/types.ts        TS mirror of model.rs/settings.rs
   lib/backend/        Backend interface; tauri.ts (real) and mock.ts (in-browser fake)
@@ -73,7 +73,7 @@ e2e/                  Playwright tests against the mock backend
 - **Streaming**: `load_catalog` and `start_transfer` take a Tauri `Channel` for progress.
 - **Catalogue**: `load_catalog([])` lists every media storage; the UI asks for a hidden storage (the GR's licence store) by id when it is opened. `Catalog.storages` always lists every storage with fresh free space. The app keeps the files of the latest listing of each storage, so commands and media URLs work for every tile the UI shows.
 - **Failures**: `FileFailure` carries `kind`, `message` and `detail` like `CoreError`. `TransferOutcome.failures` explains every `failed` and every `copiedNotDeleted` file.
-- **Media URLs**: `grab://localhost/<session>/thumb/<handle>?v=<cache buster>` and `.../preview/...` (`http://grab.localhost/...` on webviews that need it). Session numbers start from the Unix time in milliseconds and go up on every connect, so URLs never repeat across connects or launches and the webview never shows a stale image. `v` (the UI uses `<size>-<filename>`) is opaque: it is never parsed or validated, and the viewer appends `~retryN` to force a fresh request.
+- **Media URLs**: `openptp://localhost/<session>/thumb/<handle>?v=<cache buster>` and `.../preview/...` (`http://openptp.localhost/...` on webviews that need it). Session numbers start from the Unix time in milliseconds and go up on every connect, so URLs never repeat across connects or launches and the webview never shows a stale image. `v` (the UI uses `<size>-<filename>`) is opaque: it is never parsed or validated, and the viewer appends `~retryN` to force a fresh request.
   - 200 `image/jpeg` with `Cache-Control: max-age=31536000, immutable`.
   - 404 when there is no picture (the UI shows a placeholder), 409 for an old session, 503 when disconnected, 400 for a path that isn't a media URL, 405 for a method other than GET or HEAD, 500 otherwise.
   - Failures carry a short plain-text body and `Cache-Control: no-store`, so the webview asks again next time. Every response has `Access-Control-Allow-Origin: *`.
@@ -94,7 +94,7 @@ e2e/                  Playwright tests against the mock backend
 ## Data safety rules
 
 1. Delete from the camera only after the local copy is complete, fsynced, size-verified and renamed into place.
-2. Write `.<name>.grab-part` then rename; clean up temp files on failure or cancel.
+2. Write `.<name>.openptp-part` then rename; clean up temp files on failure or cancel.
 3. Never overwrite unless the user picked Overwrite.
 4. Crop never touches the original unless "delete original" was chosen, and only after the crop is on disk.
 5. Read-only diagnostics (`examples/probe.rs`) never write to the camera.
@@ -107,12 +107,12 @@ PTP is one transaction at a time. `mtp-rs` sessions serialise operations interna
 ## Platform notes
 
 - **macOS**: exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera and connect" (stops `ptpcamerad` and retries the open in a tight loop), or does it every time with the auto-release setting. `UsbExclusiveOwner` in the IORegistry names the holder.
-- **Linux**: permission errors need a udev rule (`packaging/linux/60-grab-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let GRab stop `gvfsd-gphoto2`/`gvfsd-mtp`. Tauri names Linux packages after the product name in kebab case ("GRab" would be `g-rab`), so `src-tauri/tauri.linux.conf.json` sets it to `grab` for Linux and `packaging/linux/grab.desktop` keeps the menu entry named GRab.
-- **Logs** go to Tauri's app log folder for `life.han.grab` (`~/Library/Logs/life.han.grab/` on macOS, `~/.local/share/life.han.grab/logs/` on Linux): `grab.log.YYYY-MM-DD`, one per UTC day, 14 kept.
+- **Linux**: permission errors need a udev rule (`packaging/linux/60-openptp-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let OpenPTP stop `gvfsd-gphoto2`/`gvfsd-mtp`. Tauri names Linux packages after the product name in kebab case ("OpenPTP" would be `open-ptp`), so `src-tauri/tauri.linux.conf.json` sets it to `openptp` for Linux and `packaging/linux/openptp.desktop` keeps the menu entry named OpenPTP.
+- **Logs** go to Tauri's app log folder for `life.han.openptp` (`~/Library/Logs/life.han.openptp/` on macOS, `~/.local/share/life.han.openptp/logs/` on Linux): `openptp.log.YYYY-MM-DD`, one per UTC day, 14 kept.
 
 ## Testing without a camera
 
 - `MockCamera` + `demo.rs` give a realistic fake GR IV for Rust tests and the in-app demo camera.
 - `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives.
-- `GRAB_SELFTEST=<report.json>` runs the real app (backend, webview, IPC, `grab://`, CSP) through the demo camera in temporary folders and quits with the result; `scripts/linux-selftest.sh` does it on Linux in Docker. See "Self-test" in `docs/DEVELOPMENT.md`.
-- `cargo run -p grab-core --example probe` is the first thing to run against real hardware.
+- `OPENPTP_SELFTEST=<report.json>` runs the real app (backend, webview, IPC, `openptp://`, CSP) through the demo camera in temporary folders and quits with the result; `scripts/linux-selftest.sh` does it on Linux in Docker. See "Self-test" in `docs/DEVELOPMENT.md`.
+- `cargo run -p openptp-core --example probe` is the first thing to run against real hardware.

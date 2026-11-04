@@ -115,8 +115,8 @@ export function SettingsDialog() {
       ? "Release the camera from the file manager automatically"
       : "Release the camera from other apps automatically";
   const releaseHint = isMac
-    ? "When macOS's Image Capture service (ptpcamerad) holds the camera, GRab stops it without asking. macOS starts it again later."
-    : "When the desktop has the camera mounted (gvfs or KIO), GRab unmounts it without asking.";
+    ? "When macOS's Image Capture service (ptpcamerad) holds the camera, OpenPTP stops it without asking. macOS starts it again later."
+    : "When the desktop has the camera mounted (gvfs or KIO), OpenPTP unmounts it without asking.";
 
   return (
     <Dialog

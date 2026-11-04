@@ -426,7 +426,7 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
   const frameStyle: CSSProperties = { left: frameLeft, top: frameTop, width: display.width, height: display.height };
   const hintId = `${ids}-hint`;
   const showGrid = dragHandle !== null || nudging;
-  // "~/Pictures/" over "GRab", as the shell shows folders; the tooltip has the full path.
+  // "~/Pictures/" over "OpenPTP", as the shell shows folders; the tooltip has the full path.
   const destinationParts = splitPath(shortenPath(destination));
 
   return (

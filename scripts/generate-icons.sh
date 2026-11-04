@@ -4,7 +4,7 @@
 #   1. Renders the SVG to packaging/icon/app-icon-1024.png with the Tauri CLI's built-in SVG
 #      renderer (resvg), so nothing beyond `pnpm install` is needed.
 #   2. Runs `tauri icon` on that PNG to rebuild src-tauri/icons (PNG sizes, .icns, .ico).
-#   3. Removes the Android, iOS and Windows Store outputs, which GRab doesn't ship.
+#   3. Removes the Android, iOS and Windows Store outputs, which OpenPTP doesn't ship.
 #
 # Usage: scripts/generate-icons.sh
 set -euo pipefail

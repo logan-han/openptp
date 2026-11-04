@@ -1,8 +1,8 @@
-//! The `grab://` URI scheme serving camera media to the webview without base64 overhead.
+//! The `openptp://` URI scheme serving camera media to the webview without base64 overhead.
 //!
-//! URLs (macOS/Linux form; Windows would be `http://grab.localhost/...`):
-//! - `grab://localhost/<session>/thumb/<handle>?v=<cache-buster>`   oriented JPEG thumbnail
-//! - `grab://localhost/<session>/preview/<handle>?v=<cache-buster>` oriented JPEG preview
+//! URLs (macOS/Linux form; Windows would be `http://openptp.localhost/...`):
+//! - `openptp://localhost/<session>/thumb/<handle>?v=<cache-buster>`   oriented JPEG thumbnail
+//! - `openptp://localhost/<session>/preview/<handle>?v=<cache-buster>` oriented JPEG preview
 //!
 //! The cache-buster `v` is opaque: it is never parsed or validated, so the UI can append to it
 //! (the viewer adds "~retryN" to force a fresh request).
@@ -17,7 +17,7 @@
 
 use std::future::Future;
 
-use grab_core::ErrorKind;
+use openptp_core::ErrorKind;
 use percent_encoding::percent_decode_str;
 use tauri::http::header::{
     HeaderValue, ACCESS_CONTROL_ALLOW_ORIGIN, ALLOW, CACHE_CONTROL, CONTENT_TYPE,
@@ -30,7 +30,7 @@ use crate::panic_guard::catch_panic;
 use crate::state::{AppState, MediaError, MediaKind};
 
 /// The scheme name registered with the webview.
-pub const SCHEME: &str = "grab";
+pub const SCHEME: &str = "openptp";
 
 const IMMUTABLE: &str = "max-age=31536000, immutable";
 
@@ -61,7 +61,7 @@ pub fn handle<R: Runtime>(
                 }
                 None => failure(
                     StatusCode::SERVICE_UNAVAILABLE,
-                    "GRab is still starting.",
+                    "OpenPTP is still starting.",
                     false,
                 ),
             }
@@ -70,7 +70,7 @@ pub fn handle<R: Runtime>(
             error!(uri = %parts.uri, %message, "a media request panicked");
             failure(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "Something went wrong in GRab.",
+                "Something went wrong in OpenPTP.",
                 false,
             )
         });
@@ -100,7 +100,7 @@ where
         debug!(%uri, "not a media URL");
         return failure(
             StatusCode::BAD_REQUEST,
-            "This isn't a GRab media address.",
+            "This isn't an OpenPTP media address.",
             head,
         );
     };
@@ -220,7 +220,7 @@ fn failure(status: StatusCode, message: &str, head: bool) -> Response<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use grab_core::CoreError;
+    use openptp_core::CoreError;
 
     use super::*;
 
@@ -241,23 +241,23 @@ mod tests {
     fn both_url_forms() {
         let expected = request(1730688000123, MediaKind::Thumb, 42);
         assert_eq!(
-            parse("grab://localhost/1730688000123/thumb/42?v=123456-R0001234.JPG"),
+            parse("openptp://localhost/1730688000123/thumb/42?v=123456-R0001234.JPG"),
             expected
         );
         assert_eq!(
-            parse("http://grab.localhost/1730688000123/thumb/42?v=123456-R0001234.JPG"),
+            parse("http://openptp.localhost/1730688000123/thumb/42?v=123456-R0001234.JPG"),
             expected
         );
         assert_eq!(
-            parse("https://grab.localhost/1730688000123/thumb/42"),
+            parse("https://openptp.localhost/1730688000123/thumb/42"),
             expected
         );
         assert_eq!(
-            parse("grab://localhost/7/preview/4294967295?v=a%20b"),
+            parse("openptp://localhost/7/preview/4294967295?v=a%20b"),
             request(7, MediaKind::Preview, u32::MAX)
         );
         assert_eq!(
-            parse("grab://localhost/7/thumb/0"),
+            parse("openptp://localhost/7/thumb/0"),
             request(7, MediaKind::Thumb, 0)
         );
     }
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn percent_encoded_segments() {
         assert_eq!(
-            parse("grab://localhost/%37/%74humb/%34%32"),
+            parse("openptp://localhost/%37/%74humb/%34%32"),
             request(7, MediaKind::Thumb, 42)
         );
     }
@@ -273,23 +273,23 @@ mod tests {
     #[test]
     fn rejects_anything_else() {
         for url in [
-            "grab://localhost/",
-            "grab://localhost/7",
-            "grab://localhost/7/thumb",
-            "grab://localhost/7/thumb/",
-            "grab://localhost/7/thumb/42/",
-            "grab://localhost/7/thumb/42/extra",
-            "grab://localhost/7/original/42",
-            "grab://localhost/7/THUMB/42",
-            "grab://localhost/x/thumb/42",
-            "grab://localhost/7/thumb/x",
-            "grab://localhost/+7/thumb/42",
-            "grab://localhost/7/thumb/-1",
-            "grab://localhost/7/thumb/4294967296",
-            "grab://localhost/18446744073709551616/thumb/1",
-            "grab://localhost/7/thumb/4%2B2",
-            "grab://localhost//7/thumb/42",
-            "grab://localhost/7/thumb/%FF",
+            "openptp://localhost/",
+            "openptp://localhost/7",
+            "openptp://localhost/7/thumb",
+            "openptp://localhost/7/thumb/",
+            "openptp://localhost/7/thumb/42/",
+            "openptp://localhost/7/thumb/42/extra",
+            "openptp://localhost/7/original/42",
+            "openptp://localhost/7/THUMB/42",
+            "openptp://localhost/x/thumb/42",
+            "openptp://localhost/7/thumb/x",
+            "openptp://localhost/+7/thumb/42",
+            "openptp://localhost/7/thumb/-1",
+            "openptp://localhost/7/thumb/4294967296",
+            "openptp://localhost/18446744073709551616/thumb/1",
+            "openptp://localhost/7/thumb/4%2B2",
+            "openptp://localhost//7/thumb/42",
+            "openptp://localhost/7/thumb/%FF",
         ] {
             assert_eq!(parse(url), None, "{url}");
         }
@@ -341,7 +341,9 @@ mod tests {
 
     #[tokio::test]
     async fn serves_pictures_as_immutable_jpegs() {
-        let uri: Uri = "grab://localhost/9/preview/77?v=1-R.JPG".parse().unwrap();
+        let uri: Uri = "openptp://localhost/9/preview/77?v=1-R.JPG"
+            .parse()
+            .unwrap();
         let mut asked = None;
         let response = respond(&Method::GET, &uri, |req| {
             asked = Some(req);
@@ -360,7 +362,7 @@ mod tests {
 
         let head = answer(
             Method::HEAD,
-            "grab://localhost/9/preview/77",
+            "openptp://localhost/9/preview/77",
             Ok(vec![1, 2, 3]),
         )
         .await;
@@ -372,7 +374,7 @@ mod tests {
     async fn failures_are_short_text_and_not_cached() {
         let stale = answer(
             Method::GET,
-            "grab://localhost/9/thumb/1",
+            "openptp://localhost/9/thumb/1",
             Err(MediaError::StaleSession),
         )
         .await;
@@ -385,13 +387,13 @@ mod tests {
             ErrorKind::Timeout,
             "The camera didn't respond in time.",
         ));
-        let slow = answer(Method::GET, "grab://localhost/9/thumb/1", Err(failed)).await;
+        let slow = answer(Method::GET, "openptp://localhost/9/thumb/1", Err(failed)).await;
         assert_eq!(slow.status(), StatusCode::INTERNAL_SERVER_ERROR);
         assert_eq!(slow.body(), b"The camera didn't respond in time.");
 
         let head = answer(
             Method::HEAD,
-            "grab://localhost/9/thumb/1",
+            "openptp://localhost/9/thumb/1",
             Err(MediaError::NoImage),
         )
         .await;
@@ -401,14 +403,14 @@ mod tests {
 
     #[tokio::test]
     async fn malformed_urls_and_methods_never_reach_the_camera() {
-        let uri: Uri = "grab://localhost/9/thumbnail/1".parse().unwrap();
+        let uri: Uri = "openptp://localhost/9/thumbnail/1".parse().unwrap();
         let response = respond(&Method::GET, &uri, |_| async {
             panic!("the camera must not be asked");
         })
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-        let uri: Uri = "grab://localhost/9/thumb/1".parse().unwrap();
+        let uri: Uri = "openptp://localhost/9/thumb/1".parse().unwrap();
         let response = respond(&Method::POST, &uri, |_| async {
             panic!("the camera must not be asked");
         })

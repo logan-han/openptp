@@ -14,7 +14,7 @@ const jpeg = shot("R0000002", "jpeg", "2026-11-04T09:00:00");
 function setup(overrides: Partial<ReturnType<typeof appStore.getState>> = {}) {
   appStore.setState({
     camera: cameraDetails(),
-    settings: { ...DEFAULT_SETTINGS, destinationDir: "/Users/sam/Pictures/GRab" },
+    settings: { ...DEFAULT_SETTINGS, destinationDir: "/Users/sam/Pictures/OpenPTP" },
     catalog: { ...initial.catalog, status: "ready", items: [pair, jpeg], fileCount: 3, loadedOnce: true },
     ...overrides,
   });
@@ -32,7 +32,7 @@ describe("ActionBar", () => {
     setup({ selection: { selected: new Set([pair.id, jpeg.id]), anchorId: pair.id, focusId: pair.id } });
     expect(screen.getByTestId("selection-summary").textContent).toBe("2 photos selected · 3 files · 60 MB");
     for (const name of ["Copy", "Move", "Delete", "Clear"]) expect(screen.getByRole("button", { name: new RegExp(`^${name}`) })).toBeTruthy();
-    expect(screen.getByTestId("destination-chip").textContent).toBe("~/Pictures/GRabBy date");
+    expect(screen.getByTestId("destination-chip").textContent).toBe("~/Pictures/OpenPTPBy date");
   });
 
   it("leaves out the file count when every item is a single file", () => {

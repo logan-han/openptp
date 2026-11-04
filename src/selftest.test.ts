@@ -23,7 +23,7 @@ describe("self-test steps", () => {
     });
     expect(
       await run.step("connect", async (d) => {
-        d.model = "GRab Demo Camera";
+        d.model = "OpenPTP Demo Camera";
       }),
     ).toBe(true);
     expect(
@@ -40,7 +40,7 @@ describe("self-test steps", () => {
       ["connect", true, null],
       ["load", false, "notConnected: No camera is connected. (session 7)"],
     ]);
-    expect(report.steps[0].details).toEqual({ model: "GRab Demo Camera" });
+    expect(report.steps[0].details).toEqual({ model: "OpenPTP Demo Camera" });
     // Details gathered before a failure are kept.
     expect(report.steps[1].details).toEqual({ items: 0 });
     // The watchdog's copy says which step was running.
@@ -93,7 +93,7 @@ describe("recordProblems", () => {
     violation.effectiveDirective = "img-src";
     violation.blockedURI = "https://example.com/x.jpg";
     document.dispatchEvent(violation);
-    console.error("GRab UI error", new Error("render failed"));
+    console.error("OpenPTP UI error", new Error("render failed"));
     console.warn("IPC custom protocol failed");
     recorder.stop();
     console.error("after stopping");
@@ -103,7 +103,7 @@ describe("recordProblems", () => {
       "error: boom (app.js:3:9)",
       "unhandled rejection: io: Couldn't save.",
       "CSP: img-src blocked https://example.com/x.jpg",
-      "console.error: GRab UI error render failed",
+      "console.error: OpenPTP UI error render failed",
     ]);
     expect(recorder.problems.warnings).toEqual(["IPC custom protocol failed"]);
     expect(error).toHaveBeenCalledTimes(2);

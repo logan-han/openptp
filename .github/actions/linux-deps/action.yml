@@ -1,5 +1,5 @@
 name: Install Linux build dependencies
-description: Installs the Ubuntu packages Tauri needs to compile and bundle GRab (WebKitGTK, GTK, librsvg, patchelf).
+description: Installs the Ubuntu packages Tauri needs to compile and bundle OpenPTP (WebKitGTK, GTK, librsvg, patchelf).
 runs:
   using: composite
   steps:

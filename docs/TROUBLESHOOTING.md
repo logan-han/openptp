@@ -12,7 +12,7 @@
 
 ## Camera not detected
 
-GRab lists a camera as soon as the computer sees it on USB. If nothing shows up:
+OpenPTP lists a camera as soon as the computer sees it on USB. If nothing shows up:
 
 1. **Switch the camera on.**
 2. **Try another cable.** Many USB-C cables only carry power. A charge-only cable charges the camera, but the computer never sees it.
@@ -24,13 +24,13 @@ To check whether the computer sees the camera at all:
 - macOS: `ioreg -p IOUSB -w0 | grep -i ricoh`, or open System Information and look under USB.
 - Linux: `lsusb | grep -i -e ricoh -e 25fb`. The GR IV shows up as `25fb:2123`.
 
-If the camera appears there but not in GRab, see the sections below, then [the logs](#logs-and-the-read-only-probe).
+If the camera appears there but not in OpenPTP, see the sections below, then [the logs](#logs-and-the-read-only-probe).
 
 ## "Image Capture is using the camera" (macOS)
 
 **What's happening.** `ptpcamerad` is the macOS background service behind Image Capture, Photos and every app that imports from cameras. It claims each camera the moment it's plugged in and starts reading its contents. While it holds the camera, no other app can open it.
 
-**What GRab does.** When GRab finds the camera taken, it says so and offers **Release camera and connect**. That stops `ptpcamerad`, which runs as you so no admin password is needed, and opens the camera immediately. macOS restarts the service about a second later, but by then GRab has the camera. To release it automatically every time, tick **Do this automatically** next to that button, or turn on **Release the camera from Image Capture automatically** in Settings. Once you disconnect in GRab, macOS can use the camera again.
+**What OpenPTP does.** When OpenPTP finds the camera taken, it says so and offers **Release camera and connect**. That stops `ptpcamerad`, which runs as you so no admin password is needed, and opens the camera immediately. macOS restarts the service about a second later, but by then OpenPTP has the camera. To release it automatically every time, tick **Do this automatically** next to that button, or turn on **Release the camera from Image Capture automatically** in Settings. Once you disconnect in OpenPTP, macOS can use the camera again.
 
 Also quit Photos, Image Capture and any other photo app that is importing from the camera, or it will hold on to it.
 
@@ -40,7 +40,7 @@ Also quit Photos, Image Capture and any other photo app that is importing from t
 ioreg -l -w0 | grep -i UsbExclusiveOwner
 ```
 
-To stop the service yourself, run this and connect in GRab within a second:
+To stop the service yourself, run this and connect in OpenPTP within a second:
 
 ```sh
 killall -9 ptpcamerad
@@ -52,13 +52,13 @@ killall -9 ptpcamerad
 - Disabling it breaks Image Capture, importing from cameras and iPhones in Photos, and scanners, for every app.
 - macOS updates can quietly undo it, or make it fail in new ways.
 
-GRab only pauses the service for the moment it needs and leaves the rest of macOS alone.
+OpenPTP only pauses the service for the moment it needs and leaves the rest of macOS alone.
 
 **Stopping Photos from opening.** Open Image Capture with the camera connected, select the camera and set **Connecting this camera opens** (bottom left of the window) to **No application**. This stops Photos launching, not `ptpcamerad` claiming the camera.
 
 ## Permission denied (Linux)
 
-Linux only lets root open USB devices unless a udev rule says otherwise. GRab's rule gives the person signed in at the computer access to cameras.
+Linux only lets root open USB devices unless a udev rule says otherwise. OpenPTP's rule gives the person signed in at the computer access to cameras.
 
 - **Installed from the .deb or .rpm?** The rule is already in place. Unplug the camera and plug it back in.
 - **Using the AppImage?** Install the rule once by hand: [packaging/linux/README.md](../packaging/linux/README.md).
@@ -69,7 +69,7 @@ To check the rule worked, find the camera's bus and device numbers with `lsusb`,
 
 ## Camera in use by another app (Linux)
 
-Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by GRab. GRab offers **Release camera and connect**, which unmounts it from gvfs (tick **Do this automatically**, or turn on **Release the camera from the file manager automatically** in Settings, to skip the question). It doesn't stop KDE's KIO. If that doesn't work:
+Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by OpenPTP. OpenPTP offers **Release camera and connect**, which unmounts it from gvfs (tick **Do this automatically**, or turn on **Release the camera from the file manager automatically** in Settings, to skip the question). It doesn't stop KDE's KIO. If that doesn't work:
 
 - **GNOME and other gvfs desktops**: click the eject button next to the camera in the Files sidebar, or unmount it from a terminal:
 
@@ -88,15 +88,15 @@ Desktop file managers mount cameras automatically: GNOME Files and other GTK des
 
 PTP cameras handle one request at a time. If an app was stopped half way through reading from the camera (for example `ptpcamerad` being killed mid-scan, or a crash), the camera can be left part way through sending a file, and every answer after that arrives one step late. The GR can't be reset over USB, so:
 
-1. **GRab recovers automatically.** When it opens the camera it clears out anything left over from an earlier request, and as a last resort it resets the USB connection.
-2. **If GRab still reports the camera isn't responding**, disconnect in GRab, unplug the cable, switch the camera off and on again, and plug it back in.
+1. **OpenPTP recovers automatically.** When it opens the camera it clears out anything left over from an earlier request, and as a last resort it resets the USB connection.
+2. **If OpenPTP still reports the camera isn't responding**, disconnect in OpenPTP, unplug the cable, switch the camera off and on again, and plug it back in.
 3. **If the camera itself is frozen**, take the battery out for a few seconds.
 
-Avoid unplugging the cable or switching the camera off while GRab is moving or deleting files. GRab never deletes a photo before its copy is safe, but an interrupted delete can leave the camera needing a power cycle.
+Avoid unplugging the cable or switching the camera off while OpenPTP is moving or deleting files. OpenPTP never deletes a photo before its copy is safe, but an interrupted delete can leave the camera needing a power cycle.
 
 ## Can't delete over USB
 
-GRab reads the list of operations each camera supports when it connects. Some cameras and firmware versions don't allow deleting over USB at all; the GR III in MTP mode, for example, doesn't offer it. On those cameras **Move** and **Delete** are greyed out (hover over them to see why) and **Copy** leaves the originals on the camera. With nothing selected, GRab offers **Copy N picked** instead of **Move N picked**.
+OpenPTP reads the list of operations each camera supports when it connects. Some cameras and firmware versions don't allow deleting over USB at all; the GR III in MTP mode, for example, doesn't offer it. On those cameras **Move** and **Delete** are greyed out (hover over them to see why) and **Copy** leaves the originals on the camera. With nothing selected, OpenPTP offers **Copy N picked** instead of **Move N picked**.
 
 - Delete the photos on the camera after copying them.
 - If the camera has a USB connection setting, try the other mode (MTP or PTP).
@@ -111,7 +111,7 @@ Deleting can also fail for single photos:
 
 The GR IV connects at USB 2.0 High Speed (480 Mbit/s), so transfers top out around 35 to 40 MB/s whatever port it's plugged into. A typical RAW file takes about a second.
 
-If GRab warns about a slow connection, the camera has fallen back to USB 1.1 (about 1 MB/s). That's almost always the cable or the port:
+If OpenPTP warns about a slow connection, the camera has fallen back to USB 1.1 (about 1 MB/s). That's almost always the cable or the port:
 
 - Use a short, good-quality USB-C data cable.
 - Plug straight into the computer instead of a hub, dock or monitor.
@@ -121,35 +121,35 @@ Thumbnails and previews share the same USB link as transfers, so scrolling throu
 
 ## Logs and the read-only probe
 
-GRab writes a log file that helps with camera problems. **Settings > Diagnostics** shows its exact path and the latest lines, with **Copy diagnostics** to paste them into a bug report.
+OpenPTP writes a log file that helps with camera problems. **Settings > Diagnostics** shows its exact path and the latest lines, with **Copy diagnostics** to paste them into a bug report.
 
 | System | Log folder |
 |---|---|
-| macOS | `~/Library/Logs/life.han.grab/` |
-| Linux | `~/.local/share/life.han.grab/logs/` |
+| macOS | `~/Library/Logs/life.han.openptp/` |
+| Linux | `~/.local/share/life.han.openptp/logs/` |
 
-There is one file a day, `grab.log.YYYY-MM-DD` (the date is UTC), and GRab keeps the last 14. For more detail, quit GRab and start it from a terminal with `RUST_LOG` set: `RUST_LOG=debug /Applications/GRab.app/Contents/MacOS/grab` on macOS, `RUST_LOG=debug grab` on Linux.
+There is one file a day, `openptp.log.YYYY-MM-DD` (the date is UTC), and OpenPTP keeps the last 14. For more detail, quit OpenPTP and start it from a terminal with `RUST_LOG` set: `RUST_LOG=debug /Applications/OpenPTP.app/Contents/MacOS/openptp` on macOS, `RUST_LOG=debug openptp` on Linux.
 
 Logs contain file and folder names from the camera and your computer, but never photo contents. Check them before sharing.
 
 For deeper camera problems, the read-only probe prints what the camera reports about itself: USB details, supported operations, storages and the first files. It never writes to or deletes from the camera. It needs a source checkout and Rust (see [DEVELOPMENT.md](DEVELOPMENT.md)):
 
 ```sh
-cargo run -p grab-core --example probe -- --list 20
+cargo run -p openptp-core --example probe -- --list 20
 ```
 
-On macOS, quit GRab first, then build the probe and run it straight after stopping `ptpcamerad` so it can open the camera:
+On macOS, quit OpenPTP first, then build the probe and run it straight after stopping `ptpcamerad` so it can open the camera:
 
 ```sh
-cargo build -p grab-core --example probe
+cargo build -p openptp-core --example probe
 killall -9 ptpcamerad; ./target/debug/examples/probe --list 20
 ```
 
 ## Reporting a bug
 
-Open an issue at [github.com/logan-han/grab/issues](https://github.com/logan-han/grab/issues) and include:
+Open an issue at [github.com/logan-han/openptp/issues](https://github.com/logan-han/openptp/issues) and include:
 
-- GRab version, and your operating system and version
+- OpenPTP version, and your operating system and version
 - Camera model and firmware version (shown in the title bar and in Diagnostics), and its USB connection mode (MTP or PTP)
 - What you did, what you expected, and what happened instead
 - The log file, or the latest lines from the diagnostics view

@@ -1,4 +1,4 @@
-# Build environment for GRab's Linux bundles (.deb, .rpm and optionally .AppImage).
+# Build environment for OpenPTP's Linux bundles (.deb, .rpm and optionally .AppImage).
 # Used by scripts/linux-docker-build.sh, which mounts the repository and the build caches.
 FROM ubuntu:24.04
 

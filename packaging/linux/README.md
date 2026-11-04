@@ -1,36 +1,36 @@
 # Camera access on Linux
 
-USB device nodes (`/dev/bus/usb/BBB/DDD`) belong to root, so a normal user can't open a camera without help. [`60-grab-camera.rules`](60-grab-camera.rules) is a udev rule that tags cameras with `uaccess`, which tells systemd-logind to give the person signed in at the computer read and write access. It matches:
+USB device nodes (`/dev/bus/usb/BBB/DDD`) belong to root, so a normal user can't open a camera without help. [`60-openptp-camera.rules`](60-openptp-camera.rules) is a udev rule that tags cameras with `uaccess`, which tells systemd-logind to give the person signed in at the computer read and write access. It matches:
 
 - Ricoh cameras (USB vendor IDs `25fb` and `05ca`), including the GR III, GR IIIx and GR IV
 - any other camera with a standard PTP (Still Image) interface
 
-The .deb and .rpm packages install it as `/usr/lib/udev/rules.d/60-grab-camera.rules` and remove it when GRab is uninstalled. The AppImage can't install anything, so AppImage users add the rule once by hand.
+The .deb and .rpm packages install it as `/usr/lib/udev/rules.d/60-openptp-camera.rules` and remove it when OpenPTP is uninstalled. The AppImage can't install anything, so AppImage users add the rule once by hand.
 
 ## Install the rule by hand (AppImage)
 
-1. Download `60-grab-camera.rules` from the release page (it's attached next to the AppImage), or take it from this folder.
+1. Download `60-openptp-camera.rules` from the release page (it's attached next to the AppImage), or take it from this folder.
 2. Install it and reload udev:
 
    ```sh
-   sudo install -m 0644 60-grab-camera.rules /etc/udev/rules.d/60-grab-camera.rules
+   sudo install -m 0644 60-openptp-camera.rules /etc/udev/rules.d/60-openptp-camera.rules
    sudo udevadm control --reload-rules
    sudo udevadm trigger --action=change --subsystem-match=usb
    ```
 
-3. If GRab still says it doesn't have permission, unplug the camera and plug it back in.
+3. If OpenPTP still says it doesn't have permission, unplug the camera and plug it back in.
 
 No file to hand? This writes the same rule in one go:
 
 ```sh
-sudo tee /etc/udev/rules.d/60-grab-camera.rules >/dev/null <<'EOF'
-ACTION=="remove", GOTO="grab_camera_end"
-SUBSYSTEM!="usb", GOTO="grab_camera_end"
-ENV{DEVTYPE}!="usb_device", GOTO="grab_camera_end"
+sudo tee /etc/udev/rules.d/60-openptp-camera.rules >/dev/null <<'EOF'
+ACTION=="remove", GOTO="openptp_camera_end"
+SUBSYSTEM!="usb", GOTO="openptp_camera_end"
+ENV{DEVTYPE}!="usb_device", GOTO="openptp_camera_end"
 ATTR{idVendor}=="25fb", TAG+="uaccess"
 ATTR{idVendor}=="05ca", TAG+="uaccess"
 ENV{ID_USB_INTERFACES}=="*:060101:*", TAG+="uaccess"
-LABEL="grab_camera_end"
+LABEL="openptp_camera_end"
 EOF
 sudo udevadm control --reload-rules
 sudo udevadm trigger --action=change --subsystem-match=usb
@@ -69,30 +69,30 @@ sudo usermod -aG plugdev "$USER"
 For a hand-installed rule:
 
 ```sh
-sudo rm /etc/udev/rules.d/60-grab-camera.rules
+sudo rm /etc/udev/rules.d/60-openptp-camera.rules
 sudo udevadm control --reload-rules
 ```
 
-The packages remove theirs on uninstall: `sudo apt remove grab` or `sudo dnf remove grab`.
+The packages remove theirs on uninstall: `sudo apt remove openptp` or `sudo dnf remove openptp`.
 
 ## Package and program names
 
-On Linux the package and the program are both called `grab`, while menus and the window still say GRab. Tauri builds Linux package names from the product name in kebab case (GRab would become `g-rab`), so [`src-tauri/tauri.linux.conf.json`](../../src-tauri/tauri.linux.conf.json) sets the product name to `grab` for Linux builds only, and the [`grab.desktop`](grab.desktop) template keeps `Name=GRab` in the menu entry.
+On Linux the package and the program are both called `openptp`, while menus and the window still say OpenPTP. Tauri builds Linux package names from the product name in kebab case (OpenPTP would become `open-ptp`), so [`src-tauri/tauri.linux.conf.json`](../../src-tauri/tauri.linux.conf.json) sets the product name to `openptp` for Linux builds only, and the [`openptp.desktop`](openptp.desktop) template keeps `Name=OpenPTP` in the menu entry.
 
 | What | Name |
 |---|---|
-| .deb | `grab_<version>_amd64.deb` (or `_arm64`), package `grab` |
-| .rpm | `grab-<version>-1.x86_64.rpm` (or `.aarch64`), package `grab` |
-| AppImage | `grab_<version>_amd64.AppImage` (or `_aarch64`) |
-| Program | `/usr/bin/grab` |
-| Menu entry | `/usr/share/applications/grab.desktop`, shown as GRab |
+| .deb | `openptp_<version>_amd64.deb` (or `_arm64`), package `openptp` |
+| .rpm | `openptp-<version>-1.x86_64.rpm` (or `.aarch64`), package `openptp` |
+| AppImage | `openptp_<version>_amd64.AppImage` (or `_aarch64`) |
+| Program | `/usr/bin/openptp` |
+| Menu entry | `/usr/share/applications/openptp.desktop`, shown as OpenPTP |
 
 ## Files here
 
 | File | Purpose |
 |---|---|
-| `60-grab-camera.rules` | The udev rule, shipped in the .deb and .rpm and attached to each release |
+| `60-openptp-camera.rules` | The udev rule, shipped in the .deb and .rpm and attached to each release |
 | `post-install.sh` | Post-install script for the .deb and .rpm: re-applies udev rules so a camera that's already plugged in works without replugging |
-| `grab.desktop` | Template for the menu entry in the .deb, .rpm and AppImage: Tauri's default with the name GRab |
+| `openptp.desktop` | Template for the menu entry in the .deb, .rpm and AppImage: Tauri's default with the name OpenPTP |
 
 `scripts/linux-docker-build.sh` builds the packages in Docker and checks they contain the rule; see [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md).

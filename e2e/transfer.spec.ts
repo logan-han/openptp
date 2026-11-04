@@ -12,7 +12,7 @@ test("move shows progress, then a summary, and drops the moved photos", async ({
   const moving = names.slice(1, 4);
   await tile(page, moving[0]).click();
   await tile(page, moving[2]).click({ modifiers: ["Shift"] });
-  await expect(page.getByTestId("destination-chip")).toContainText("~/Pictures/GRab");
+  await expect(page.getByTestId("destination-chip")).toContainText("~/Pictures/OpenPTP");
   await expect(page.getByTestId("destination-chip")).toContainText("By date");
   await page.getByTestId("move-button").click();
 
@@ -23,16 +23,16 @@ test("move shows progress, then a summary, and drops the moved photos", async ({
   await expect(page.getByTestId("move-button")).toHaveAttribute("aria-disabled", "true");
   await snap(page, testInfo, "transfer-progress");
 
-  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/GRab$/, { timeout: 15_000 });
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/OpenPTP$/, { timeout: 15_000 });
   await snap(page, testInfo, "transfer-summary");
   for (const n of moving) await expect(tile(page, n)).toHaveCount(0);
   await expect(page.getByTestId("item-count")).toHaveText("147 items");
 
   const saved = await mockState<string[]>(page, "savedPaths");
-  expect(saved.some((p) => p.endsWith(`/Pictures/GRab/2026-11-04/${moving[0]}.JPG`) || p.endsWith(`/Pictures/GRab/2026-11-04/${moving[0]}.DNG`))).toBe(true);
+  expect(saved.some((p) => p.endsWith(`/Pictures/OpenPTP/2026-11-04/${moving[0]}.JPG`) || p.endsWith(`/Pictures/OpenPTP/2026-11-04/${moving[0]}.DNG`))).toBe(true);
 
   await panel.getByRole("button", { name: /Show in Finder|Open folder/ }).click();
-  await expect.poll(() => mockState<string[]>(page, "revealedPaths")).toEqual([expect.stringMatching(/\/Pictures\/GRab$/)]);
+  await expect.poll(() => mockState<string[]>(page, "revealedPaths")).toEqual([expect.stringMatching(/\/Pictures\/OpenPTP$/)]);
   await panel.getByRole("button", { name: "Done" }).click();
   await expect(panel).toBeHidden();
 });
@@ -42,7 +42,7 @@ test("moving a protected photo copies it, keeps it on the camera and says why", 
   await tile(page, "R0000083").click();
   await page.getByTestId("move-button").click();
   const panel = page.getByTestId("transfer-panel");
-  await expect(page.getByTestId("transfer-summary")).toHaveText("Copied 1 file to ~/Pictures/GRab");
+  await expect(page.getByTestId("transfer-summary")).toHaveText("Copied 1 file to ~/Pictures/OpenPTP");
   await expect(panel).toContainText("1 file copied but not deleted from the camera, because it's protected");
   await panel.getByRole("button", { name: "Show the problem" }).click();
   const problem = page.getByTestId("failure-list").locator("li");
@@ -57,13 +57,13 @@ test("copy keeps the photos, and a second copy skips them", async ({ page }) => 
   const [first] = await tileNames(page);
   await tile(page, first).click();
   await page.getByRole("button", { name: "Copy", exact: true }).click();
-  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to ~\/Pictures\/GRab$/);
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to ~\/Pictures\/OpenPTP$/);
   await expect(tile(page, first)).toBeVisible();
   await page.getByTestId("transfer-panel").getByRole("button", { name: "Done" }).click();
 
   await page.getByRole("button", { name: "Copy", exact: true }).click();
   await expect(page.getByTestId("transfer-summary")).toHaveText("Nothing new to copy");
-  await expect(page.getByTestId("transfer-panel")).toContainText("already in ~/Pictures/GRab");
+  await expect(page.getByTestId("transfer-panel")).toContainText("already in ~/Pictures/OpenPTP");
 });
 
 test("cancel stops the transfer", async ({ page }) => {
@@ -84,7 +84,7 @@ test("Move N picked moves just the picks", async ({ page }) => {
   await page.keyboard.press("p");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Move 2 picked" }).click();
-  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/GRab$/, { timeout: 15_000 });
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/OpenPTP$/, { timeout: 15_000 });
   await expect(tile(page, names[0])).toHaveCount(0);
   await expect(tile(page, names[1])).toBeVisible();
   await expect(tile(page, names[2])).toHaveCount(0);

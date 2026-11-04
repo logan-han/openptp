@@ -47,16 +47,16 @@ function ExclusiveAccess({ cameraId, error }: { cameraId: string; error: ApiErro
       {isMac ? (
         <p>
           macOS's Image Capture service (ptpcamerad) took the camera as soon as it was plugged in. Photos and Image Capture
-          do the same while they're open. GRab can stop the service and connect straight away; macOS restarts it later,
-          and that doesn't affect GRab.
+          do the same while they're open. OpenPTP can stop the service and connect straight away; macOS restarts it later,
+          and that doesn't affect OpenPTP.
         </p>
       ) : isLinux ? (
         <p>
-          Desktops mount cameras automatically (gvfs or KIO), which stops other apps from using them. GRab can unmount it
+          Desktops mount cameras automatically (gvfs or KIO), which stops other apps from using them. OpenPTP can unmount it
           and connect, or you can eject the camera in the file manager and try again.
         </p>
       ) : (
-        <p>Another program is holding the camera. GRab can try to free it and connect.</p>
+        <p>Another program is holding the camera. OpenPTP can try to free it and connect.</p>
       )}
       <div className="connect-error-actions">
         <button

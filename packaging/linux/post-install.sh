@@ -1,7 +1,7 @@
 #!/bin/sh
-# Post-install script for the GRab .deb and .rpm packages.
+# Post-install script for the OpenPTP .deb and .rpm packages.
 #
-# The package installs /usr/lib/udev/rules.d/60-grab-camera.rules. udev picks up new rule
+# The package installs /usr/lib/udev/rules.d/60-openptp-camera.rules. udev picks up new rule
 # files by itself, but a camera that is already plugged in keeps its old permissions until it
 # is replugged, so re-apply the rules to connected USB devices now. Failures are ignored on
 # purpose: udev isn't running in containers, chroots or image builds, and the rule still

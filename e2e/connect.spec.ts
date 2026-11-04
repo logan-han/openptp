@@ -42,7 +42,7 @@ test.describe("connecting", () => {
     await open(page, "permission");
     const panel = page.getByTestId("connect-error-permission");
     await expect(panel).toBeVisible();
-    await expect(panel).toContainText("GRab doesn't have permission to use the camera.");
+    await expect(panel).toContainText("OpenPTP doesn't have permission to use the camera.");
     await expect(page.getByTestId("permission-help")).toContainText("udevadm control --reload-rules");
     await expect(panel.getByRole("button", { name: "Copy" })).toBeVisible();
     await expect(panel.getByRole("button", { name: "Try again" })).toBeVisible();
@@ -59,7 +59,7 @@ test.describe("connecting", () => {
     await snap(page, testInfo, "connect-no-camera");
 
     await page.getByRole("button", { name: "Try the demo camera" }).click();
-    await expect(page.getByTestId("camera-name")).toHaveText("GRab Demo Camera");
+    await expect(page.getByTestId("camera-name")).toHaveText("OpenPTP Demo Camera");
     await waitForGrid(page);
 
     await page.getByRole("button", { name: "Disconnect" }).click();

@@ -1,8 +1,8 @@
-//! The GRab desktop app: a thin Tauri shell over `grab-core`.
+//! The OpenPTP desktop app: a thin Tauri shell over `openptp-core`.
 //!
 //! [`run`] wires up logging, the shared [`state::AppState`], the USB hotplug watcher, the
-//! `grab://` media protocol and the commands, and closes the camera cleanly when the app quits.
-//! With `GRAB_SELFTEST` set it also runs the end-to-end self-test ([`selftest`]).
+//! `openptp://` media protocol and the commands, and closes the camera cleanly when the app quits.
+//! With `OPENPTP_SELFTEST` set it also runs the end-to-end self-test ([`selftest`]).
 
 mod commands;
 pub mod events;
@@ -17,9 +17,9 @@ mod throttle;
 use std::sync::Arc;
 use std::time::Duration;
 
-use grab_core::camera::discovery;
-use grab_core::settings::Settings;
-use grab_core::CoreResult;
+use openptp_core::camera::discovery;
+use openptp_core::settings::Settings;
+use openptp_core::CoreResult;
 use tauri::{App, AppHandle, Manager, RunEvent, Runtime};
 use tracing::{debug, error, info, warn};
 
@@ -64,7 +64,7 @@ pub fn run() {
             selftest::selftest_finish,
         ])
         .build(tauri::generate_context!())
-        .expect("error while starting GRab");
+        .expect("error while starting OpenPTP");
     app.run(|app, event| {
         if let RunEvent::Exit = event {
             shut_down(app);
@@ -85,7 +85,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         version = %app.package_info().version,
         os = std::env::consts::OS,
         arch = std::env::consts::ARCH,
-        "GRab is starting"
+        "OpenPTP is starting"
     );
     selftest.begin();
     debug!(
@@ -131,7 +131,8 @@ fn open_state(paths: AppPaths, settings: Settings, events: EventSink) -> CoreRes
                 "couldn't use the cache folder; using a temporary one"
             );
             let fallback = AppPaths {
-                cache_dir: std::env::temp_dir().join(format!("grab-cache-{}", std::process::id())),
+                cache_dir: std::env::temp_dir()
+                    .join(format!("openptp-cache-{}", std::process::id())),
                 ..paths
             };
             AppState::new(fallback, settings, events)
@@ -184,6 +185,6 @@ fn shut_down(app: &AppHandle) {
         Ok(false) => warn!("closing the camera took too long; quitting anyway"),
         Err(_) => error!("closing the camera failed with a panic"),
     }
-    info!("GRab stopped");
+    info!("OpenPTP stopped");
     logging::flush();
 }

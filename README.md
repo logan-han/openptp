@@ -1,18 +1,18 @@
 <p align="center">
-  <img src="packaging/icon/app-icon-1024.png" alt="GRab icon" width="128" height="128">
+  <img src="packaging/icon/app-icon-1024.png" alt="OpenPTP icon" width="128" height="128">
 </p>
 
-# GRab
+# OpenPTP
 
 Move, cull and crop photos straight off your Ricoh GR, on macOS and Linux.
 
-GRab connects to the camera over USB, shows everything on it, and gets your photos onto the computer safely: copy, check, and only then delete from the camera. It also previews RAW files, deletes bad shots in place and crops before saving.
+OpenPTP connects to the camera over USB, shows everything on it, and gets your photos onto the computer safely: copy, check, and only then delete from the camera. It also previews RAW files, deletes bad shots in place and crops before saving.
 
 Made for the Ricoh GR IV. It also knows the GR III and GR IIIx, and other cameras that speak PTP or MTP over USB should work too.
 
 ## Why
 
-The GR IV has no USB mass-storage mode, so it never shows up as a drive. Over USB it only speaks PTP/MTP, the protocols cameras and phones use for file transfer. Windows handles that in File Explorer, but macOS only offers Image Capture and Photos, and Linux file managers (gvfs, KIO) are slow and unreliable with the GR. GRab is a proper file manager for the camera.
+The GR IV has no USB mass-storage mode, so it never shows up as a drive. Over USB it only speaks PTP/MTP, the protocols cameras and phones use for file transfer. Windows handles that in File Explorer, but macOS only offers Image Capture and Photos, and Linux file managers (gvfs, KIO) are slow and unreliable with the GR. OpenPTP is a proper file manager for the camera.
 
 ## Features
 
@@ -51,59 +51,59 @@ Connecting while macOS's Image Capture holds the camera:
 
 ## Install
 
-Download the latest version from [GitHub Releases](https://github.com/logan-han/grab/releases).
+Download the latest version from [GitHub Releases](https://github.com/logan-han/openptp/releases).
 
 | System | File | Install |
 |---|---|---|
-| macOS 11 or later (Apple silicon and Intel) | `GRab_<version>_universal.dmg` | Open it and drag GRab to Applications |
-| Debian, Ubuntu and derivatives | `grab_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./grab_<version>_amd64.deb` |
-| Fedora, openSUSE and other RPM distros | `grab-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./grab-<version>-1.x86_64.rpm` |
-| Any other Linux | `grab_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
+| macOS 11 or later (Apple silicon and Intel) | `OpenPTP_<version>_universal.dmg` | Open it and drag OpenPTP to Applications |
+| Debian, Ubuntu and derivatives | `openptp_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./openptp_<version>_amd64.deb` |
+| Fedora, openSUSE and other RPM distros | `openptp-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./openptp-<version>-1.x86_64.rpm` |
+| Any other Linux | `openptp_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
 
 The x86_64 Linux builds run on distros from 2022 on (glibc 2.35, such as Ubuntu 22.04 and Debian 12). The aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
 
-On Linux the package and the command are called `grab` (it shows as GRab in your app menu), so `sudo apt remove grab` or `sudo dnf remove grab` uninstalls it.
+On Linux the package and the command are called `openptp` (it shows as OpenPTP in your app menu), so `sudo apt remove openptp` or `sudo dnf remove openptp` uninstalls it.
 
 To build it yourself, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
-### Opening GRab for the first time (macOS)
+### Opening OpenPTP for the first time (macOS)
 
 Release builds aren't notarised by Apple yet, so macOS blocks the first launch:
 
-1. Open GRab from Applications. When macOS says it can't verify GRab, click **Done**.
-2. Open **System Settings > Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to the message about GRab. Confirm with your password or Touch ID.
+1. Open OpenPTP from Applications. When macOS says it can't verify OpenPTP, click **Done**.
+2. Open **System Settings > Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to the message about OpenPTP. Confirm with your password or Touch ID.
 
-On macOS 14 or earlier you can instead Control-click GRab in Applications and choose **Open**. Or clear the download flag in Terminal:
+On macOS 14 or earlier you can instead Control-click OpenPTP in Applications and choose **Open**. Or clear the download flag in Terminal:
 
 ```sh
-xattr -dr com.apple.quarantine /Applications/GRab.app
+xattr -dr com.apple.quarantine /Applications/OpenPTP.app
 ```
 
 ## First connection
 
 ### Camera settings
 
-- **USB connection mode**: the GR's setup menu has a USB connection setting with MTP and PTP. Either works with GRab; if one gives you trouble, try the other.
+- **USB connection mode**: the GR's setup menu has a USB connection setting with MTP and PTP. Either works with OpenPTP; if one gives you trouble, try the other.
 - **Cable**: use a USB-C cable that carries data. Charge-only cables power the camera but the computer never sees it. Plug straight into the computer rather than through a hub.
 - Make sure the camera is switched on.
 
 ### macOS
 
-macOS's Image Capture service (`ptpcamerad`) claims every camera the moment it's plugged in, which stops other apps from opening it. When that happens GRab says the camera is in use and offers **Release camera and connect**: it stops `ptpcamerad` (no admin password needed) and connects before macOS restarts it. To have GRab do this every time, tick **Do this automatically** there, or turn on **Release the camera from Image Capture automatically** in Settings.
+macOS's Image Capture service (`ptpcamerad`) claims every camera the moment it's plugged in, which stops other apps from opening it. When that happens OpenPTP says the camera is in use and offers **Release camera and connect**: it stops `ptpcamerad` (no admin password needed) and connects before macOS restarts it. To have OpenPTP do this every time, tick **Do this automatically** there, or turn on **Release the camera from Image Capture automatically** in Settings.
 
-To stop Photos opening every time you plug the camera in, open Image Capture with the camera connected, select the camera in the sidebar and set **Connecting this camera opens** (bottom left of the window) to **No application**. Image Capture still claims the camera, so GRab still needs to release it.
+To stop Photos opening every time you plug the camera in, open Image Capture with the camera connected, select the camera in the sidebar and set **Connecting this camera opens** (bottom left of the window) to **No application**. Image Capture still claims the camera, so OpenPTP still needs to release it.
 
 ### Linux
 
-- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If GRab says it doesn't have permission, unplug the camera and plug it back in.
+- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If OpenPTP says it doesn't have permission, unplug the camera and plug it back in.
 - The AppImage can't install that rule; [add it by hand](packaging/linux/README.md) once.
-- If GRab says the camera is in use, your file manager has probably mounted it. **Release camera and connect** unmounts it for you. If that doesn't work, click the eject button next to the camera in the file manager's sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
+- If OpenPTP says the camera is in use, your file manager has probably mounted it. **Release camera and connect** unmounts it for you. If that doesn't work, click the eject button next to the camera in the file manager's sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
 
 More help: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-## Using GRab
+## Using OpenPTP
 
-Connect the camera, pick it in GRab, and the grid fills with everything on it. Select shots with the mouse or keyboard, then **Move**, **Copy** or **Delete**. Press Space to look closer, mark keepers and rejects as you go, and crop from the viewer.
+Connect the camera, pick it in OpenPTP, and the grid fills with everything on it. Select shots with the mouse or keyboard, then **Move**, **Copy** or **Delete**. Press Space to look closer, mark keepers and rejects as you go, and crop from the viewer.
 
 ### Keyboard shortcuts
 
@@ -151,25 +151,25 @@ In the crop editor:
 
 ## How Move keeps your photos safe
 
-GRab deletes a photo from the camera only once it's safely on your computer:
+OpenPTP deletes a photo from the camera only once it's safely on your computer:
 
-1. It copies the file to a hidden temporary file (`.<name>.grab-part`) in the destination folder.
+1. It copies the file to a hidden temporary file (`.<name>.openptp-part`) in the destination folder.
 2. It flushes the data to disk (fsync) and checks the size matches the camera's.
 3. It renames the file into place. Existing files are never overwritten unless you choose **Replace it** under **When a file is already there** in Settings.
 4. Only then does it delete the camera's copy.
 
-If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected files and cameras that can't delete over USB keep their photos; GRab says so. GRab only ever deletes files from the camera, never folders. Cropping never changes the original, and **Delete the original from the camera after saving** deletes only after the crop is saved.
+If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected files and cameras that can't delete over USB keep their photos; OpenPTP says so. OpenPTP only ever deletes files from the camera, never folders. Cropping never changes the original, and **Delete the original from the camera after saving** deletes only after the crop is saved.
 
 ## Privacy
 
-GRab works entirely offline. It makes no network requests and has no accounts, telemetry or analytics. Your photos go only where you send them, and logs stay on your computer.
+OpenPTP works entirely offline. It makes no network requests and has no accounts, telemetry or analytics. Your photos go only where you send them, and logs stay on your computer.
 
 ## Troubleshooting and development
 
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, slow transfers, logs and bug reports.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing, the demo camera and releasing.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how GRab works and what it knows about the GR.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works and what it knows about the GR.
 
 ## Licence
 
-[MIT](LICENSE). GRab is an independent project, not affiliated with or endorsed by Ricoh.
+[MIT](LICENSE). OpenPTP is an independent project, not affiliated with or endorsed by Ricoh.

@@ -5,7 +5,7 @@ import type { FolderLayout } from "./types";
 
 const HOME_PREFIX = /^(\/Users\/[^/]+|\/home\/[^/]+|\/var\/home\/[^/]+|\/root)(?=\/|$)/;
 
-/** "/Users/sam/Pictures/GRab" -> "~/Pictures/GRab". Other paths are returned unchanged. */
+/** "/Users/sam/Pictures/OpenPTP" -> "~/Pictures/OpenPTP". Other paths are returned unchanged. */
 export function shortenPath(path: string): string {
   if (!path) return path;
   const trimmed = path.length > 1 ? path.replace(/\/+$/, "") : path;
@@ -61,7 +61,7 @@ export function layoutSubfolder(layout: FolderLayout, dayKey: string, cameraFold
   }
 }
 
-/** Example destination for the settings screen: "~/Pictures/GRab/2026-11-04/R0001234.JPG". */
+/** Example destination for the settings screen: "~/Pictures/OpenPTP/2026-11-04/R0001234.JPG". */
 export function exampleDestination(
   destinationDir: string,
   layout: FolderLayout,

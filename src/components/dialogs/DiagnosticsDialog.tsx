@@ -91,7 +91,7 @@ function DiagnosticsBody({ data }: { data: Diagnostics }) {
   return (
     <div className="diag">
       <dl className="diag-fields">
-        <Field label="GRab">{data.appVersion}</Field>
+        <Field label="OpenPTP">{data.appVersion}</Field>
         <Field label="System">
           {data.os} ({data.arch})
         </Field>

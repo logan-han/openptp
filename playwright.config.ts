@@ -1,11 +1,11 @@
 import { defineConfig } from "@playwright/test";
 
 // The app runs on Vite's dev server against the in-browser mock backend (src/lib/backend/mock.ts).
-// GRAB_E2E_PORT picks another port when 1420 is taken (for example by `pnpm tauri dev`).
-const port = Number(process.env.GRAB_E2E_PORT ?? 1420);
+// OPENPTP_E2E_PORT picks another port when 1420 is taken (for example by `pnpm tauri dev`).
+const port = Number(process.env.OPENPTP_E2E_PORT ?? 1420);
 const baseURL = `http://localhost:${port}`;
 // The README screenshots (e2e/screenshots.spec.ts) only run from `pnpm screenshots`.
-const screenshots = Boolean(process.env.GRAB_SCREENSHOTS);
+const screenshots = Boolean(process.env.OPENPTP_SCREENSHOTS);
 
 export default defineConfig({
   testDir: "e2e",
@@ -20,7 +20,7 @@ export default defineConfig({
   expect: { timeout: 8_000 },
   use: {
     baseURL,
-    // GRab is dark by default; tests that need the light theme switch it in Settings.
+    // OpenPTP is dark by default; tests that need the light theme switch it in Settings.
     colorScheme: "dark",
     viewport: { width: 1280, height: 840 },
     trace: "retain-on-failure",

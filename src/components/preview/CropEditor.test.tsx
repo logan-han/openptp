@@ -16,7 +16,7 @@ vi.mock("../../lib/api", async () => {
 const mockApi = vi.mocked(api);
 
 const RESULT: CropResult = {
-  path: "/Users/me/Pictures/GRab/R0001234_crop.jpg",
+  path: "/Users/me/Pictures/OpenPTP/R0001234_crop.jpg",
   width: 4000,
   height: 4000,
   deleted: [],
@@ -89,7 +89,7 @@ describe("CropEditor", () => {
       rotateQuarterTurns: 0,
       flipHorizontal: false,
       quality: 92,
-      destinationDir: "/Users/me/Pictures/GRab",
+      destinationDir: "/Users/me/Pictures/OpenPTP",
       fileName: "R0001234_crop.jpg",
       deleteHandles: [],
     });
@@ -272,7 +272,7 @@ describe("CropEditor", () => {
     renderEditor();
     fireEvent.click(screen.getByRole("button", { name: "Choose another folder for this crop" }));
     await screen.findByText("Crops");
-    expect(mockApi.pickFolder).toHaveBeenCalledWith("/Users/me/Pictures/GRab");
+    expect(mockApi.pickFolder).toHaveBeenCalledWith("/Users/me/Pictures/OpenPTP");
     fireEvent.change(screen.getByLabelText("JPEG quality"), { target: { value: "80" } });
     await saveWithEnter();
     expect(lastRequest().destinationDir).toBe("/Volumes/Photos/Crops");
@@ -285,7 +285,7 @@ describe("CropEditor", () => {
     fireEvent.click(screen.getByRole("button", { name: "Choose another folder for this crop" }));
     await waitFor(() => expect(mockApi.pickFolder).toHaveBeenCalled());
     await saveWithEnter();
-    expect(lastRequest().destinationDir).toBe("/Users/me/Pictures/GRab");
+    expect(lastRequest().destinationDir).toBe("/Users/me/Pictures/OpenPTP");
   });
 
   it("uses EXIF sizes once the metadata arrives", async () => {

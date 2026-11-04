@@ -44,7 +44,7 @@ export function isRawOnly(item: PhotoItem): boolean {
   return item.hasRaw && !item.hasJpeg;
 }
 
-/** Videos, RAW-only shots and anything GRab can't preview open in the default app. */
+/** Videos, RAW-only shots and anything OpenPTP can't preview open in the default app. */
 export function canOpenOriginal(item: PhotoItem): boolean {
   return item.kind === "video" || isRawOnly(item) || !isPreviewable(item);
 }

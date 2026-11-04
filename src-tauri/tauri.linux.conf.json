@@ -1,13 +1,13 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "grab",
+  "productName": "openptp",
   "bundle": {
     "linux": {
       "deb": {
-        "desktopTemplate": "../packaging/linux/grab.desktop"
+        "desktopTemplate": "../packaging/linux/openptp.desktop"
       },
       "rpm": {
-        "desktopTemplate": "../packaging/linux/grab.desktop"
+        "desktopTemplate": "../packaging/linux/openptp.desktop"
       }
     }
   }

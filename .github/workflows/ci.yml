@@ -163,7 +163,7 @@ jobs:
 
       - name: Check the packages ship the udev rule
         run: |
-          rule=usr/lib/udev/rules.d/60-grab-camera.rules
+          rule=usr/lib/udev/rules.d/60-openptp-camera.rules
           for deb in target/release/bundle/deb/*.deb; do
             dpkg-deb --contents "$deb" | grep -q "$rule\$" || { echo "::error::$deb is missing /$rule"; exit 1; }
           done
@@ -174,7 +174,7 @@ jobs:
       - name: Upload bundles
         uses: actions/upload-artifact@v7
         with:
-          name: grab-linux-x86_64-${{ github.sha }}
+          name: openptp-linux-x86_64-${{ github.sha }}
           path: |
             target/release/bundle/deb/*.deb
             target/release/bundle/rpm/*.rpm
@@ -182,7 +182,7 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
-  # The real app (Rust backend, WebKitGTK, IPC, grab:// media URLs, CSP) driven through the demo
+  # The real app (Rust backend, WebKitGTK, IPC, openptp:// media URLs, CSP) driven through the demo
   # camera on a virtual screen. See "Self-test" in docs/DEVELOPMENT.md.
   selftest:
     name: Self-test (real app on Linux)
@@ -263,7 +263,7 @@ jobs:
       - name: Upload disk image
         uses: actions/upload-artifact@v7
         with:
-          name: grab-macos-${{ inputs.macos_target }}-${{ github.sha }}
+          name: openptp-macos-${{ inputs.macos_target }}-${{ github.sha }}
           path: target/${{ inputs.macos_target }}/release/bundle/dmg/*.dmg
           retention-days: 14
           if-no-files-found: error

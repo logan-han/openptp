@@ -8,21 +8,21 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use grab_core::camera::Camera;
-use grab_core::media::MediaService;
-use grab_core::model::{
+use openptp_core::camera::Camera;
+use openptp_core::media::MediaService;
+use openptp_core::model::{
     CameraFile, FileFailure, FileStatus, TransferEvent, TransferMode, TransferOutcome,
     TransferRequest,
 };
-use grab_core::transfer::{self, EmitFn};
-use grab_core::{CancelToken, ErrorKind};
+use openptp_core::transfer::{self, EmitFn};
+use openptp_core::{CancelToken, ErrorKind};
 use tracing::{error, info};
 
 use crate::panic_guard::catch_panic;
 
 /// Given to every file the job never got to after an internal error.
 const NOT_TRANSFERRED: &str =
-    "GRab ran into an internal problem and stopped before getting to this file.";
+    "OpenPTP ran into an internal problem and stopped before getting to this file.";
 /// Given to a failed file whose `FileDone` event carried no message.
 const FAILED: &str = "This file couldn't be copied.";
 /// Given to a file copied but left on the camera whose `FileDone` event carried no message.
@@ -233,7 +233,7 @@ fn outcome_after_panic(job: &JobInfo, seen: &Seen, panic: &str) -> TransferOutco
 
 #[cfg(test)]
 mod tests {
-    use grab_core::model::FileFormat;
+    use openptp_core::model::FileFormat;
 
     use super::*;
 

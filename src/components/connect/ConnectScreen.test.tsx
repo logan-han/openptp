@@ -55,7 +55,7 @@ describe("ConnectScreen", () => {
       connectError: {
         cameraId: gr.id,
         auto: true,
-        error: { kind: "permissionDenied", message: "GRab doesn't have permission to use the camera.", detail: "sudo udevadm trigger" },
+        error: { kind: "permissionDenied", message: "OpenPTP doesn't have permission to use the camera.", detail: "sudo udevadm trigger" },
       },
     });
     render(<ConnectScreen />);

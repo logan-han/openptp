@@ -13,7 +13,7 @@ export function storageLine(s: StorageSummary): string {
 
 export function diagnosticsText(d: Diagnostics): string {
   const lines: string[] = [];
-  lines.push(`GRab ${d.appVersion}`);
+  lines.push(`OpenPTP ${d.appVersion}`);
   lines.push(`OS: ${d.os} (${d.arch})`);
   lines.push(`Log file: ${d.logPath ?? "none"}`);
   lines.push(`Cache folder: ${d.cacheDir ?? "none"}`);

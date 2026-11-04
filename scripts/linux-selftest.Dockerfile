@@ -2,7 +2,7 @@
 # screen: a virtual X server, a D-Bus session bus, software OpenGL and a font.
 # Used by scripts/linux-selftest.sh, which builds the base image first and always passes
 # BASE_IMAGE; the default only keeps Docker from warning about an empty one.
-ARG BASE_IMAGE=grab-linux-build:arm64
+ARG BASE_IMAGE=openptp-linux-build:arm64
 FROM ${BASE_IMAGE}
 
 RUN apt-get update \

@@ -322,7 +322,7 @@ function stemOf(filename: string): string {
 }
 
 /**
- * The Rust catalogue rules (crates/grab-core/src/catalog.rs) in TypeScript: with pairing,
+ * The Rust catalogue rules (crates/openptp-core/src/catalog.rs) in TypeScript: with pairing,
  * RAW + JPEG files sharing a stem in one folder become one item whose primary is the JPEG.
  * Videos and other files are never paired. Sorted newest first, undated last.
  */

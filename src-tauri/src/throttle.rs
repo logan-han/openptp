@@ -7,7 +7,7 @@
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use grab_core::model::CatalogProgress;
+use openptp_core::model::CatalogProgress;
 
 /// At most this many catalogue progress messages per second reach the UI.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);

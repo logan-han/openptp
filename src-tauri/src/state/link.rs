@@ -13,12 +13,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use grab_core::camera::{Camera, ChunkSink, ProgressFn};
-use grab_core::catalog;
-use grab_core::model::{
+use openptp_core::camera::{Camera, ChunkSink, ProgressFn};
+use openptp_core::catalog;
+use openptp_core::model::{
     CameraDetails, CameraFile, CameraSummary, Catalog, CatalogOptions, StorageSummary,
 };
-use grab_core::{CancelToken, CoreError, CoreResult, ErrorKind};
+use openptp_core::{CancelToken, CoreError, CoreResult, ErrorKind};
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 use tracing::{debug, info, warn};

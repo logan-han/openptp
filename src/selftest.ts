@@ -1,9 +1,9 @@
 /**
- * End-to-end self-test of the real app: `GRAB_SELFTEST=<report.json> grab`.
+ * End-to-end self-test of the real app: `OPENPTP_SELFTEST=<report.json> openptp`.
  *
  * When the Rust side runs in self-test mode (`src-tauri/src/selftest.rs`), this drives the real
  * `api` object against the demo camera once the UI has rendered: real commands over IPC, real
- * channels, and `grab://` media URLs loaded into `<img>` elements and fetched, which checks the
+ * channels, and `openptp://` media URLs loaded into `<img>` elements and fetched, which checks the
  * media scheme, the CSP and CORS in the webview the app ships with. A last pass goes through the
  * UI itself (connect, grid, viewer, disconnect). Playwright can't do any of this: it runs the UI
  * against the mock backend in a plain browser. Everything happens in a temporary folder the Rust
@@ -36,12 +36,12 @@ const IMAGE_TIMEOUT_MS = 30_000;
 const TRANSFER_TIMEOUT_MS = 50_000;
 /** How long the UI may take to show what a step waits for. */
 const UI_TIMEOUT_MS = 20_000;
-/** Long edges of grid thumbnails and viewer previews (`THUMB_MAX_EDGE`, `PREVIEW_MAX_EDGE` in grab-core). */
+/** Long edges of grid thumbnails and viewer previews (`THUMB_MAX_EDGE`, `PREVIEW_MAX_EDGE` in openptp-core). */
 const THUMB_MAX_EDGE = 320;
 const PREVIEW_MAX_EDGE = 3200;
 /** The demo camera's portrait shot (EXIF orientation 6). */
 const PORTRAIT_SHOT = "R0001006";
-const PART_SUFFIX = ".grab-part";
+const PART_SUFFIX = ".openptp-part";
 /** Tauri delivers channel messages this big (JSON) with a fetch rather than a script. */
 const LARGE_CHANNEL_MESSAGE = 8192;
 
@@ -180,7 +180,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
 
   await run.step("local-storage", async (d) => {
     // Culling marks live in localStorage, which a custom-scheme page may not be given.
-    const key = "grab.selftest";
+    const key = "openptp.selftest";
     const value = `${Date.now()}`;
     localStorage.setItem(key, value);
     d.readBack = localStorage.getItem(key) === value;
@@ -562,7 +562,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     d.camera = document.querySelector("[data-testid='camera-name']")?.textContent ?? null;
     d.count = document.querySelector("[data-testid='item-count']")?.textContent ?? null;
     d.tiles = tiles().length;
-    check(d.camera === "GRab Demo Camera", `the title bar shows ${String(d.camera)}`);
+    check(d.camera === "OpenPTP Demo Camera", `the title bar shows ${String(d.camera)}`);
   });
 
   await run.step("ui-grid-thumbnails", async (d) => {
@@ -863,7 +863,7 @@ function sameAspect(a: Size, b: Size): boolean {
   return Math.abs(a.width / a.height - want) <= 0.03 * want;
 }
 
-/** `size` scaled down to fit `maxEdge`, never up (`fit_within` in grab-core). */
+/** `size` scaled down to fit `maxEdge`, never up (`fit_within` in openptp-core). */
 function fitWithin(size: Size, maxEdge: number): Size {
   const long = Math.max(size.width, size.height);
   if (long <= maxEdge) return size;

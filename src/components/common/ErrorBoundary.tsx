@@ -23,7 +23,7 @@ export class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
-    console.error("GRab UI error", error, info.componentStack);
+    console.error("OpenPTP UI error", error, info.componentStack);
     this.props.onError?.(error, info);
   }
 
@@ -34,7 +34,7 @@ export class ErrorBoundary extends Component<Props, State> {
     return (
       <div className="crash" role="alert">
         <AlertTriangle size={28} aria-hidden />
-        <h1>Something went wrong in GRab</h1>
+        <h1>Something went wrong in OpenPTP</h1>
         <p>Reload the window to carry on. The details below help if you report the problem.</p>
         <TechnicalDetails detail={`${error.name}: ${error.message}\n${error.stack ?? ""}`} />
         <button type="button" className="btn btn-primary" onClick={() => window.location.reload()}>

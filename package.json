@@ -1,5 +1,5 @@
 {
-  "name": "grab",
+  "name": "openptp",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -13,7 +13,7 @@
     "test:watch": "vitest",
     "e2e": "playwright test",
     "e2e:install": "playwright install webkit chromium",
-    "screenshots": "GRAB_SCREENSHOTS=1 playwright test e2e/screenshots.spec.ts --project=webkit && node scripts/optimise-png.mjs docs/images",
+    "screenshots": "OPENPTP_SCREENSHOTS=1 playwright test e2e/screenshots.spec.ts --project=webkit && node scripts/optimise-png.mjs docs/images",
     "tauri": "tauri"
   },
   "dependencies": {

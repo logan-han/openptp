@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Runs GRab's end-to-end self-test on Linux: builds a debug binary, then runs the real app (Rust
-# backend, WebKitGTK webview, IPC, channels, grab:// media URLs and the CSP) against the demo
+# Runs OpenPTP's end-to-end self-test on Linux: builds a debug binary, then runs the real app (Rust
+# backend, WebKitGTK webview, IPC, channels, openptp:// media URLs and the CSP) against the demo
 # camera on a virtual screen. See "Self-test" in docs/DEVELOPMENT.md.
 #
 # Usage: scripts/linux-selftest.sh [options]
@@ -87,7 +87,7 @@ run_selftest() {
   # compositing mode don't work on Xvfb.
   set +e
   env \
-    GRAB_SELFTEST="$report" \
+    OPENPTP_SELFTEST="$report" \
     XDG_RUNTIME_DIR="$runtime" \
     GDK_BACKEND=x11 \
     NO_AT_BRIDGE=1 \
@@ -150,7 +150,7 @@ in_container() {
   if [[ "$build" == 1 ]]; then
     build_app
   fi
-  run_selftest "${CARGO_TARGET_DIR}/debug/grab" /out/report.json || status=$?
+  run_selftest "${CARGO_TARGET_DIR}/debug/openptp" /out/report.json || status=$?
 
   if [[ -n "${HOST_UID:-}" && -n "${HOST_GID:-}" ]]; then
     chown -R "${HOST_UID}:${HOST_GID}" /out
@@ -175,7 +175,7 @@ on_this_machine() {
     build_app
   fi
   local target_dir="${CARGO_TARGET_DIR:-${repo_root}/target}"
-  run_selftest "${target_dir}/debug/grab" "$report"
+  run_selftest "${target_dir}/debug/openptp" "$report"
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -244,8 +244,8 @@ main() {
 
   local started base_image image build_args=()
   started=$(date +%s)
-  base_image="grab-linux-build:${arch}"
-  image="grab-linux-selftest:${arch}"
+  base_image="openptp-linux-build:${arch}"
+  image="openptp-linux-selftest:${arch}"
   if [[ $rebuild -eq 1 ]]; then
     build_args+=(--no-cache --pull)
   fi
@@ -269,10 +269,10 @@ main() {
     --platform "linux/${arch}"
     --volume "${repo_root}:/src:ro"
     --volume "${out_dir}:/out"
-    --volume "grab-linux-cargo-registry:/usr/local/cargo/registry"
-    --volume "grab-linux-cargo-git:/usr/local/cargo/git"
-    --volume "grab-linux-pnpm-store:/pnpm-store"
-    --volume "grab-linux-target-${arch}:/target"
+    --volume "openptp-linux-cargo-registry:/usr/local/cargo/registry"
+    --volume "openptp-linux-cargo-git:/usr/local/cargo/git"
+    --volume "openptp-linux-pnpm-store:/pnpm-store"
+    --volume "openptp-linux-target-${arch}:/target"
     --env CARGO_TARGET_DIR=/target
     --env PNPM_STORE_DIR=/pnpm-store
     --env CI=true

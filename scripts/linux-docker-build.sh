@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds GRab's Linux bundles inside Docker (Ubuntu 24.04), so .deb and .rpm packages (and
+# Builds OpenPTP's Linux bundles inside Docker (Ubuntu 24.04), so .deb and .rpm packages (and
 # optionally an AppImage) can be produced and checked from macOS or any Linux distro.
 #
 # Usage: scripts/linux-docker-build.sh [options]
@@ -17,14 +17,14 @@
 # Named Docker volumes keep the cargo registry, the cargo target directory, the pnpm store
 # and Tauri's tool downloads between runs, so later builds are incremental.
 #
-# Each .deb and .rpm is checked for the udev rule that lets GRab open cameras without root,
-# the package and program name `grab`, and a menu entry named GRab.
+# Each .deb and .rpm is checked for the udev rule that lets OpenPTP open cameras without root,
+# the package and program name `openptp`, and a menu entry named OpenPTP.
 set -euo pipefail
 
-readonly UDEV_RULE="/usr/lib/udev/rules.d/60-grab-camera.rules"
-readonly PACKAGE="grab"
-readonly PROGRAM="/usr/bin/grab"
-readonly DESKTOP_FILE="/usr/share/applications/grab.desktop"
+readonly UDEV_RULE="/usr/lib/udev/rules.d/60-openptp-camera.rules"
+readonly PACKAGE="openptp"
+readonly PROGRAM="/usr/bin/openptp"
+readonly DESKTOP_FILE="/usr/share/applications/openptp.desktop"
 
 # ---------------------------------------------------------------------------------------------
 # Inside the container
@@ -45,7 +45,7 @@ in_container() {
   local started bundles
   started=$(date +%s)
   bundles="deb,rpm"
-  if [[ "${GRAB_APPIMAGE:-0}" == 1 ]]; then
+  if [[ "${OPENPTP_APPIMAGE:-0}" == 1 ]]; then
     bundles="deb,rpm,appimage"
   fi
 
@@ -74,7 +74,7 @@ in_container() {
   cd /work
 
   stage "Checking the udev rule"
-  udevadm verify --resolve-names=never packaging/linux/60-grab-camera.rules
+  udevadm verify --resolve-names=never packaging/linux/60-openptp-camera.rules
 
   stage "Installing frontend dependencies"
   pnpm install --frozen-lockfile --store-dir /pnpm-store
@@ -106,10 +106,10 @@ in_container() {
         exit 1
       fi
     done
-    if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - --wildcards "*${DESKTOP_FILE#/}" | grep -x 'Name=GRab' >/dev/null; then
-      echo "  menu entry named GRab"
+    if dpkg-deb --fsys-tarfile "$deb" | tar -xOf - --wildcards "*${DESKTOP_FILE#/}" | grep -x 'Name=OpenPTP' >/dev/null; then
+      echo "  menu entry named OpenPTP"
     else
-      echo "error: the menu entry in $(basename "$deb") isn't named GRab" >&2
+      echo "error: the menu entry in $(basename "$deb") isn't named OpenPTP" >&2
       exit 1
     fi
   done
@@ -130,10 +130,10 @@ in_container() {
         exit 1
       fi
     done
-    if rpm2archive - <"$rpm" | tar -xOzf - --wildcards "*${DESKTOP_FILE#/}" | grep -x 'Name=GRab' >/dev/null; then
-      echo "  menu entry named GRab"
+    if rpm2archive - <"$rpm" | tar -xOzf - --wildcards "*${DESKTOP_FILE#/}" | grep -x 'Name=OpenPTP' >/dev/null; then
+      echo "  menu entry named OpenPTP"
     else
-      echo "error: the menu entry in $(basename "$rpm") isn't named GRab" >&2
+      echo "error: the menu entry in $(basename "$rpm") isn't named OpenPTP" >&2
       exit 1
     fi
   done
@@ -144,7 +144,7 @@ in_container() {
 
   stage "Copying bundles to target/linux-bundles"
   # Replace this architecture's bundles from earlier runs and leave the other one's alone.
-  # Tauri names them grab_<v>_arm64.deb, grab-<v>-1.aarch64.rpm and grab_<v>_aarch64.AppImage
+  # Tauri names them openptp_<v>_arm64.deb, openptp-<v>-1.aarch64.rpm and openptp_<v>_aarch64.AppImage
   # (amd64, x86_64 and amd64 on Intel).
   local deb_arch rpm_arch appimage_arch file
   deb_arch=$(dpkg --print-architecture)
@@ -212,13 +212,13 @@ main() {
 
   local repo_root image volumes
   repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-  image="grab-linux-build:${arch}"
+  image="openptp-linux-build:${arch}"
   volumes=(
-    "grab-linux-cargo-registry"
-    "grab-linux-cargo-git"
-    "grab-linux-pnpm-store"
-    "grab-linux-tauri-cache-${arch}"
-    "grab-linux-target-${arch}"
+    "openptp-linux-cargo-registry"
+    "openptp-linux-cargo-git"
+    "openptp-linux-pnpm-store"
+    "openptp-linux-tauri-cache-${arch}"
+    "openptp-linux-target-${arch}"
   )
 
   if [[ $clean -eq 1 ]]; then
@@ -246,14 +246,14 @@ main() {
     --platform "linux/${arch}"
     --volume "${repo_root}:/src:ro"
     --volume "${out_dir}:/out"
-    --volume "grab-linux-cargo-registry:/usr/local/cargo/registry"
-    --volume "grab-linux-cargo-git:/usr/local/cargo/git"
-    --volume "grab-linux-pnpm-store:/pnpm-store"
-    --volume "grab-linux-tauri-cache-${arch}:/root/.cache/tauri"
-    --volume "grab-linux-target-${arch}:/target"
+    --volume "openptp-linux-cargo-registry:/usr/local/cargo/registry"
+    --volume "openptp-linux-cargo-git:/usr/local/cargo/git"
+    --volume "openptp-linux-pnpm-store:/pnpm-store"
+    --volume "openptp-linux-tauri-cache-${arch}:/root/.cache/tauri"
+    --volume "openptp-linux-target-${arch}:/target"
     --env CARGO_TARGET_DIR=/target
     --env CI=true
-    --env GRAB_APPIMAGE="$appimage"
+    --env OPENPTP_APPIMAGE="$appimage"
     --env APPIMAGE_EXTRACT_AND_RUN=1
     --env HOST_UID="$(id -u)"
     --env HOST_GID="$(id -g)"

@@ -1,4 +1,4 @@
-//! Application state shared by commands, the `grab://` protocol and background tasks.
+//! Application state shared by commands, the `openptp://` protocol and background tasks.
 //!
 //! Commands are thin: the logic lives in the async methods here, which need no running Tauri
 //! app, so they are tested directly (`tests/demo_flow.rs`). The camera connection itself is
@@ -12,17 +12,17 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use grab_core::cache::Cache;
-use grab_core::camera::discovery::{self, HotplugHandle};
-use grab_core::camera::{release, OpenOptions, ProgressFn};
-use grab_core::media::MediaService;
-use grab_core::model::{
+use openptp_core::cache::Cache;
+use openptp_core::camera::discovery::{self, HotplugHandle};
+use openptp_core::camera::{release, OpenOptions, ProgressFn};
+use openptp_core::media::MediaService;
+use openptp_core::model::{
     CameraDetails, CameraSummary, Catalog, CropRequest, CropResult, DeleteOutcome, Diagnostics,
     ItemMetadata, ReleaseReport, TransferRequest,
 };
-use grab_core::settings::Settings;
-use grab_core::transfer::{self, EmitFn};
-use grab_core::{editing, CoreError, CoreResult};
+use openptp_core::settings::Settings;
+use openptp_core::transfer::{self, EmitFn};
+use openptp_core::{editing, CoreError, CoreResult};
 use tracing::{debug, info, warn};
 
 use crate::events::EventSink;
@@ -37,7 +37,7 @@ const DIAGNOSTIC_LOG_LINES: usize = 200;
 /// How long diagnostics wait for fresh camera details before using the last known ones.
 const DIAGNOSTIC_CAMERA_WAIT: Duration = Duration::from_secs(5);
 
-/// Where GRab keeps its files (from Tauri's path resolver in the app).
+/// Where OpenPTP keeps its files (from Tauri's path resolver in the app).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
     pub config_dir: PathBuf,
@@ -361,7 +361,7 @@ impl AppState {
         let saved = run_blocking(move || {
             if let Some(dir) = path.parent() {
                 std::fs::create_dir_all(dir).map_err(|err| {
-                    CoreError::io("Couldn't create the folder for GRab's settings.", err)
+                    CoreError::io("Couldn't create the folder for OpenPTP's settings.", err)
                 })?;
             }
             settings.save(&path)
@@ -498,20 +498,23 @@ fn destination(dir: &str) -> CoreResult<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use grab_core::ErrorKind;
+    use openptp_core::ErrorKind;
 
     use super::*;
 
     #[test]
     fn paths_below_a_root() {
-        let paths = AppPaths::under(Path::new("/tmp/grab"));
+        let paths = AppPaths::under(Path::new("/tmp/openptp"));
         assert_eq!(
             paths.settings_file(),
-            Path::new("/tmp/grab/config/settings.json")
+            Path::new("/tmp/openptp/config/settings.json")
         );
-        assert_eq!(paths.media_cache_dir(), Path::new("/tmp/grab/cache/media"));
-        assert_eq!(paths.demo_dir(), Path::new("/tmp/grab/data/demo-camera"));
-        assert_eq!(paths.log_dir, Path::new("/tmp/grab/logs"));
+        assert_eq!(
+            paths.media_cache_dir(),
+            Path::new("/tmp/openptp/cache/media")
+        );
+        assert_eq!(paths.demo_dir(), Path::new("/tmp/openptp/data/demo-camera"));
+        assert_eq!(paths.log_dir, Path::new("/tmp/openptp/logs"));
     }
 
     #[test]
@@ -523,10 +526,10 @@ mod tests {
     #[test]
     fn destinations_must_be_full_paths() {
         assert_eq!(
-            destination("/Users/me/Pictures/GRab").unwrap(),
-            Path::new("/Users/me/Pictures/GRab")
+            destination("/Users/me/Pictures/OpenPTP").unwrap(),
+            Path::new("/Users/me/Pictures/OpenPTP")
         );
-        for bad in ["", "   ", "Pictures/GRab", "./out"] {
+        for bad in ["", "   ", "Pictures/OpenPTP", "./out"] {
             let err = destination(bad).unwrap_err();
             assert_eq!(err.kind, ErrorKind::InvalidInput, "{bad:?}");
             assert_eq!(err.message, "Choose a folder to save to.");

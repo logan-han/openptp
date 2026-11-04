@@ -88,8 +88,8 @@ describe("PreviewModal", () => {
     expect(within(header).getByText("R0001235")).toBeTruthy();
     expect(within(header).getByText("2 of 3")).toBeTruthy();
     expect(within(header).getByText(/4 Nov 2026, 3:42/)).toBeTruthy();
-    expect(previewImg(container)?.getAttribute("src")).toBe("grab://localhost/7/preview/104?v=12345678-R0001235.JPG");
-    expect(container.querySelector("img.pv-thumb")?.getAttribute("src")).toBe("grab://localhost/7/thumb/104?v=12345678-R0001235.JPG");
+    expect(previewImg(container)?.getAttribute("src")).toBe("openptp://localhost/7/preview/104?v=12345678-R0001235.JPG");
+    expect(container.querySelector("img.pv-thumb")?.getAttribute("src")).toBe("openptp://localhost/7/thumb/104?v=12345678-R0001235.JPG");
   });
 
   it("navigates with the arrow keys, Home and End", () => {
@@ -293,7 +293,7 @@ describe("PreviewModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(screen.queryByText("Couldn't load the preview.")).toBeNull();
     expect(previewImg(container)?.getAttribute("src")).toBe(
-      `grab://localhost/7/preview/104?v=${encodeURIComponent("12345678-R0001235.JPG~retry1")}`,
+      `openptp://localhost/7/preview/104?v=${encodeURIComponent("12345678-R0001235.JPG~retry1")}`,
     );
   });
 
@@ -326,8 +326,8 @@ describe("PreviewModal", () => {
       expect(created).toEqual([]);
       loadPreview(container);
       expect(created).toEqual([
-        "grab://localhost/7/preview/106?v=12345678-R0001236.JPG",
-        "grab://localhost/7/preview/102?v=12345678-R0001234.JPG",
+        "openptp://localhost/7/preview/106?v=12345678-R0001236.JPG",
+        "openptp://localhost/7/preview/102?v=12345678-R0001234.JPG",
       ]);
     } finally {
       vi.unstubAllGlobals();
@@ -443,7 +443,7 @@ describe("PreviewModal", () => {
   });
 
   it("hands a saved crop to the shell and returns to the viewer", async () => {
-    const result = { path: "/Users/me/Pictures/GRab/R0001235_crop.jpg", width: 6000, height: 4000, deleted: [], deleteFailures: [] };
+    const result = { path: "/Users/me/Pictures/OpenPTP/R0001235_crop.jpg", width: 6000, height: 4000, deleted: [], deleteFailures: [] };
     mockApi.cropAndSave.mockResolvedValueOnce(result);
     const { props } = renderViewer();
     fireEvent.click(screen.getByRole("button", { name: "Crop" }));

@@ -1,4 +1,4 @@
-// Mirror of crates/grab-core/src/model.rs and settings.rs (serde camelCase).
+// Mirror of crates/openptp-core/src/model.rs and settings.rs (serde camelCase).
 // Keep both files in sync; the Rust side is the source of truth.
 
 export type ErrorKind =
@@ -320,6 +320,6 @@ export interface CameraDisconnectedEvent {
 
 /**
  * Culling marks. The frontend keeps them in localStorage, keyed by camera serial, storage,
- * folder and base name, so they survive reconnecting and restarting GRab.
+ * folder and base name, so they survive reconnecting and restarting OpenPTP.
  */
 export type Mark = "pick" | "reject";

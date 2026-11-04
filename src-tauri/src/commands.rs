@@ -11,13 +11,13 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use grab_core::model::{
+use openptp_core::model::{
     CameraDetails, CameraSummary, Catalog, CatalogProgress, CropRequest, CropResult, DeleteOutcome,
     Diagnostics, ItemMetadata, ReleaseReport, TransferEvent, TransferRequest,
 };
-use grab_core::settings::Settings;
-use grab_core::transfer::EmitFn;
-use grab_core::{CoreError, ErrorKind};
+use openptp_core::settings::Settings;
+use openptp_core::transfer::EmitFn;
+use openptp_core::{CoreError, ErrorKind};
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
@@ -36,7 +36,7 @@ pub async fn list_cameras(state: State<'_, AppState>) -> CmdResult<Vec<CameraSum
 }
 
 /// Connect (closing any current connection first). `id` is `CameraSummary::id` or "demo".
-/// `release_system_hold` (or the auto-release setting) lets GRab stop whatever system service
+/// `release_system_hold` (or the auto-release setting) lets OpenPTP stop whatever system service
 /// holds the camera.
 #[tauri::command]
 pub async fn connect_camera(
@@ -193,7 +193,7 @@ async fn guarded<T>(
     catch_panic(work).await.unwrap_or_else(|message| {
         error!(command, %message, "a command panicked");
         Err(CoreError::internal(
-            "Something went wrong inside GRab. Try again, and restart GRab if it keeps happening.",
+            "Something went wrong inside OpenPTP. Try again, and restart OpenPTP if it keeps happening.",
         )
         .with_detail(format!("{command}: {message}")))
     })
@@ -256,7 +256,9 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Internal);
-        assert!(err.message.starts_with("Something went wrong inside GRab."));
+        assert!(err
+            .message
+            .starts_with("Something went wrong inside OpenPTP."));
         assert_eq!(
             err.detail.as_deref(),
             Some("load_catalog: index out of bounds")

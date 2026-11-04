@@ -31,12 +31,12 @@ export async function primaryModifier(page: Page): Promise<"Meta" | "Control"> {
   return /Macintosh|Mac OS X/.test(ua) ? "Meta" : "Control";
 }
 
-/** Run a test hook from src/lib/backend/mock.ts (window.__grabMock). */
+/** Run a test hook from src/lib/backend/mock.ts (window.__openptpMock). */
 export async function mock(page: Page, call: "plug" | "unplug" | "dropConnection", arg?: string): Promise<void> {
   await page.evaluate(
     ([c, a]) => {
-      const m = window.__grabMock;
-      if (!m) throw new Error("window.__grabMock is missing: is this a dev build?");
+      const m = window.__openptpMock;
+      if (!m) throw new Error("window.__openptpMock is missing: is this a dev build?");
       if (c === "dropConnection") m.dropConnection(a);
       else m[c]((a as "gr" | "other" | undefined) ?? "gr");
     },
@@ -45,5 +45,5 @@ export async function mock(page: Page, call: "plug" | "unplug" | "dropConnection
 }
 
 export async function mockState<T>(page: Page, read: "fileNames" | "savedPaths" | "revealedPaths"): Promise<T> {
-  return page.evaluate((r) => window.__grabMock![r]() as unknown, read) as Promise<T>;
+  return page.evaluate((r) => window.__openptpMock![r]() as unknown, read) as Promise<T>;
 }

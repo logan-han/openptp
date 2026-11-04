@@ -21,5 +21,5 @@ createRoot(document.getElementById("root")!).render(
   </StrictMode>,
 );
 
-// Only does anything when the app was started with GRAB_SELFTEST (see src/selftest.ts).
+// Only does anything when the app was started with OPENPTP_SELFTEST (see src/selftest.ts).
 startSelftestIfEnabled();

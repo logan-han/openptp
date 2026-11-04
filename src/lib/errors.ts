@@ -33,9 +33,9 @@ export function isApiError(value: unknown): value is ApiError {
 export function asApiError(err: unknown): ApiError {
   if (isApiError(err)) return { kind: err.kind, message: err.message, detail: err.detail ?? null };
   if (err instanceof Error) {
-    return { kind: "internal", message: "Something went wrong inside GRab.", detail: err.stack ?? err.message };
+    return { kind: "internal", message: "Something went wrong inside OpenPTP.", detail: err.stack ?? err.message };
   }
-  return { kind: "internal", message: "Something went wrong inside GRab.", detail: String(err) };
+  return { kind: "internal", message: "Something went wrong inside OpenPTP.", detail: String(err) };
 }
 
 export function apiError(kind: ErrorKind, message: string, detail: string | null = null): ApiError {

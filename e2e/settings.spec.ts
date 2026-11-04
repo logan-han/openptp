@@ -39,11 +39,11 @@ test("settings save and apply", async ({ page }, testInfo) => {
   await page.keyboard.press(`${await primaryModifier(page)}+,`);
   const dialog = page.getByTestId("settings-dialog");
   await expect(dialog).toBeVisible();
-  await expect(page.getByTestId("settings-destination")).toHaveText("~/Pictures/GRab");
+  await expect(page.getByTestId("settings-destination")).toHaveText("~/Pictures/OpenPTP");
   await snap(page, testInfo, "settings");
 
   await dialog.getByRole("combobox", { name: "Folder layout" }).selectOption("flat");
-  await expect(dialog).toContainText("For example ~/Pictures/GRab/R0001234.JPG");
+  await expect(dialog).toContainText("For example ~/Pictures/OpenPTP/R0001234.JPG");
   await dialog.getByRole("radio", { name: /Keep both/ }).check();
   await dialog.getByRole("button", { name: "Light" }).click();
   await dialog.getByRole("checkbox", { name: /Ask before deleting/ }).uncheck();
@@ -108,7 +108,7 @@ test("diagnostics show the camera and the log", async ({ page }, testInfo) => {
   await expect(dialog).toContainText("0128763");
   await expect(dialog).toContainText("0x100B");
   await expect(dialog).toContainText("Internal memory (0x00080001)");
-  await expect(page.getByTestId("diag-log")).toContainText("grab_core::catalog");
+  await expect(page.getByTestId("diag-log")).toContainText("openptp_core::catalog");
   await expect(dialog.getByRole("button", { name: "Copy diagnostics" })).toBeEnabled();
   await snap(page, testInfo, "diagnostics");
   await dialog.getByRole("button", { name: "Done" }).click();

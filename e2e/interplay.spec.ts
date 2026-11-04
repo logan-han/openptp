@@ -111,7 +111,7 @@ test("the transfer card floats above the viewer and the viewer keeps its keys af
   await page.getByRole("button", { name: "Copy to computer" }).click();
 
   const panel = page.getByTestId("transfer-panel");
-  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to ~\/Pictures\/GRab$/);
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to ~\/Pictures\/OpenPTP$/);
   await expectClearOfFilmstrip(page, panel);
   // Clicking the card itself, then closing it, leaves nothing focused in the viewer.
   await page.getByTestId("transfer-summary").click();

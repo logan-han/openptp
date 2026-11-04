@@ -326,7 +326,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         } else {
           const e = asApiError(settingsResult.reason);
           set({ settingsLoaded: true });
-          actions.toast({ tone: "error", message: "Couldn't load your settings, so GRab is using the defaults.", description: e.detail ?? e.message });
+          actions.toast({ tone: "error", message: "Couldn't load your settings, so OpenPTP is using the defaults.", description: e.detail ?? e.message });
         }
         if (camerasResult.status === "fulfilled") {
           if (camerasVersion === versionAtStart) set({ cameras: camerasResult.value, camerasLoaded: true });

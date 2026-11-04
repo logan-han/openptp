@@ -1409,52 +1409,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "grab"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "futures",
- "grab-core",
- "image",
- "percent-encoding",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-dialog",
- "tauri-plugin-opener",
- "tempfile",
- "tokio",
- "tracing",
- "tracing-appender",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "grab-core"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "chrono",
- "dirs 6.0.0",
- "fast_image_resize",
- "filetime",
- "futures",
- "image",
- "jpeg-encoder",
- "kamadak-exif",
- "mtp-rs",
- "nusb",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "gtk"
 version = "0.18.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2594,6 +2548,52 @@ dependencies = [
  "dunce",
  "is-wsl",
  "libc",
+]
+
+[[package]]
+name = "openptp"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "image",
+ "openptp-core",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-dialog",
+ "tauri-plugin-opener",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "openptp-core"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "dirs 6.0.0",
+ "fast_image_resize",
+ "filetime",
+ "futures",
+ "image",
+ "jpeg-encoder",
+ "kamadak-exif",
+ "mtp-rs",
+ "nusb",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

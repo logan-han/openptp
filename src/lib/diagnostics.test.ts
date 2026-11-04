@@ -9,12 +9,12 @@ describe("diagnostics text", () => {
       appVersion: "0.1.0",
       os: "macOS 26.1",
       arch: "aarch64",
-      logPath: "/Users/sam/Library/Logs/grab.log",
+      logPath: "/Users/sam/Library/Logs/openptp.log",
       cacheDir: null,
       camera: cameraDetails(),
       recentLog: ["line one", "line two"],
     });
-    expect(text).toContain("GRab 0.1.0");
+    expect(text).toContain("OpenPTP 0.1.0");
     expect(text).toContain("OS: macOS 26.1 (aarch64)");
     expect(text).toContain("Camera: RICOH GR IV (RICOH IMAGING COMPANY, LTD.)");
     expect(text).toContain("USB id: 25fb:2123, usb-1");

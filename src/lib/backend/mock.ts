@@ -40,7 +40,7 @@ import type { Backend, Unlisten } from "./types";
  * exclusiveAccess until it has been released once, as with macOS's ptpcamerad),
  * `permission`, `nocamera`, `empty`, `nodelete` (no DeleteObject), `slow` (10x latency),
  * `big` (about 3,000 items) and `slowlink` (USB 1.1 link). In dev builds
- * `window.__grabMock` (see {@link MockControls}) lets tests plug and unplug the camera.
+ * `window.__openptpMock` (see {@link MockControls}) lets tests plug and unplug the camera.
  */
 
 export type MockSwitch = "exclusive" | "permission" | "nocamera" | "empty" | "nodelete" | "slow" | "big" | "slowlink";
@@ -76,7 +76,7 @@ export interface MockOptions {
   platform?: Platform;
 }
 
-/** Test hooks, exposed as `window.__grabMock` in dev builds. */
+/** Test hooks, exposed as `window.__openptpMock` in dev builds. */
 export interface MockControls {
   /** Plug the GR IV in (or a second, unknown camera with `"other"`). */
   plug(which?: "gr" | "other"): void;
@@ -127,7 +127,7 @@ const OTHER_SUMMARY: CameraSummary = {
 const DEMO_SUMMARY: CameraSummary = {
   id: DEMO_CAMERA_ID,
   manufacturer: null,
-  model: "GRab Demo Camera",
+  model: "OpenPTP Demo Camera",
   serial: "DEMO0001",
   vendorId: 0,
   productId: 0,
@@ -159,10 +159,10 @@ const BASE_OPERATIONS = [
   "0x9805",
 ];
 
-/** Settings::default() from crates/grab-core/src/settings.rs. */
+/** Settings::default() from crates/openptp-core/src/settings.rs. */
 export function defaultMockSettings(platform: Platform): Settings {
   return {
-    destinationDir: `${homeFor(platform)}/Pictures/GRab`,
+    destinationDir: `${homeFor(platform)}/Pictures/OpenPTP`,
     folderLayout: "byDate",
     conflictPolicy: "skipIdentical",
     pairRawJpeg: true,
@@ -615,9 +615,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
       if (switches.has("permission")) {
         throw apiError(
           "permissionDenied",
-          "GRab doesn't have permission to use the camera.",
+          "OpenPTP doesn't have permission to use the camera.",
           [
-            "echo 'SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"25fb\", TAG+=\"uaccess\"' | sudo tee /etc/udev/rules.d/60-grab-camera.rules",
+            "echo 'SUBSYSTEM==\"usb\", ENV{DEVTYPE}==\"usb_device\", ATTR{idVendor}==\"25fb\", TAG+=\"uaccess\"' | sudo tee /etc/udev/rules.d/60-openptp-camera.rules",
             "sudo udevadm control --reload-rules && sudo udevadm trigger",
           ].join("\n"),
         );
@@ -689,7 +689,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
           for (let step = 1; step <= steps; step++) {
             await sleep((1000 * (inFolder / steps)) / Math.max(totalObjects, 1));
             if (cameraGone() || session !== sessionAtStart) {
-              throw apiError("disconnected", "The camera was disconnected while GRab was reading it.");
+              throw apiError("disconnected", "The camera was disconnected while OpenPTP was reading it.");
             }
             scanned += Math.round(inFolder / steps);
             const p: CatalogProgress = {
@@ -815,7 +815,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
       const hit = findFile(handle);
       if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
       await sleep(Math.min(3000, (hit.file.size / (40 * MB)) * 1000));
-      const cacheRoot = platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.grab` : `${homeFor(platform)}/.cache/life.han.grab`;
+      const cacheRoot = platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.openptp` : `${homeFor(platform)}/.cache/life.han.openptp`;
       return joinPath(cacheRoot, "originals", String(session), hit.file.filename);
     },
 
@@ -848,16 +848,16 @@ export function createMockBackend(options: MockOptions): MockBackend {
         os: platform === "macos" ? "macOS 26.1" : platform === "linux" ? "Linux (Fedora 43)" : "Unknown OS",
         arch: platform === "macos" ? "aarch64" : "x86_64",
         logPath:
-          platform === "macos" ? `${homeFor(platform)}/Library/Logs/life.han.grab/grab.log` : `${homeFor(platform)}/.local/share/life.han.grab/logs/grab.log`,
-        cacheDir: platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.grab` : `${homeFor(platform)}/.cache/life.han.grab`,
+          platform === "macos" ? `${homeFor(platform)}/Library/Logs/life.han.openptp/openptp.log` : `${homeFor(platform)}/.local/share/life.han.openptp/logs/openptp.log`,
+        cacheDir: platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.openptp` : `${homeFor(platform)}/.cache/life.han.openptp`,
         camera: cam,
         recentLog: [
-          `${stamp(95)} INFO  grab: GRab 0.1.0 starting (mock backend)`,
-          `${stamp(94)} INFO  grab_core::camera::discovery: found 25fb:2123 "RICOH GR IV" at ${GR_ID}`,
-          `${stamp(93)} DEBUG grab_core::camera::ptp: OpenSession ok, DeviceInfo: 19 operations, vendor extension "microsoft.com: 1.0"`,
-          `${stamp(92)} DEBUG grab_core::camera::ptp: storage 0x00080001 Internal memory, 0x00010001 SD card, 0x00020001 Software License (not media)`,
-          `${stamp(90)} INFO  grab_core::catalog: catalogue ready in 1.04 s`,
-          ...(cam ? [`${stamp(2)} DEBUG grab_core::media: thumbnail cache hit rate 0.82`] : [`${stamp(2)} INFO  grab: no camera connected`]),
+          `${stamp(95)} INFO  openptp: OpenPTP 0.1.0 starting (mock backend)`,
+          `${stamp(94)} INFO  openptp_core::camera::discovery: found 25fb:2123 "RICOH GR IV" at ${GR_ID}`,
+          `${stamp(93)} DEBUG openptp_core::camera::ptp: OpenSession ok, DeviceInfo: 19 operations, vendor extension "microsoft.com: 1.0"`,
+          `${stamp(92)} DEBUG openptp_core::camera::ptp: storage 0x00080001 Internal memory, 0x00010001 SD card, 0x00020001 Software License (not media)`,
+          `${stamp(90)} INFO  openptp_core::catalog: catalogue ready in 1.04 s`,
+          ...(cam ? [`${stamp(2)} DEBUG openptp_core::media: thumbnail cache hit rate 0.82`] : [`${stamp(2)} INFO  openptp: no camera connected`]),
         ],
       };
     },
@@ -882,7 +882,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
 declare global {
   interface Window {
-    __grabMock?: MockControls;
+    __openptpMock?: MockControls;
   }
 }
 
@@ -894,5 +894,5 @@ export const mockBackend: Backend = createMockBackend({
 });
 
 if (import.meta.env.DEV && typeof window !== "undefined" && !inTauri) {
-  window.__grabMock = (mockBackend as MockBackend).controls;
+  window.__openptpMock = (mockBackend as MockBackend).controls;
 }

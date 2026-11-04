@@ -6,7 +6,7 @@
 
 use std::sync::Arc;
 
-use grab_core::model::CameraSummary;
+use openptp_core::model::CameraSummary;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Runtime};
 use tracing::warn;

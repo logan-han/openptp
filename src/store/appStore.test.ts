@@ -330,17 +330,17 @@ describe("viewer", () => {
     const { state, a, backend } = await connected();
     const target = view(state()).visible.find((i) => !i.protected)!;
     a().cropSaved(target.id, {
-      path: "/Users/sam/Pictures/GRab/R0000101_crop.jpg",
+      path: "/Users/sam/Pictures/OpenPTP/R0000101_crop.jpg",
       width: 100,
       height: 100,
       deleted: target.files.map((f) => f.handle),
       deleteFailures: [],
     });
     const toast = state().toasts.at(-1)!;
-    expect(toast.message).toBe("Saved R0000101_crop.jpg to ~/Pictures/GRab");
+    expect(toast.message).toBe("Saved R0000101_crop.jpg to ~/Pictures/OpenPTP");
     expect(toast.action?.label).toBe(revealLabel);
     toast.action!.run();
-    await vi.waitFor(() => expect(backend.controls.revealedPaths()).toEqual(["/Users/sam/Pictures/GRab/R0000101_crop.jpg"]));
+    await vi.waitFor(() => expect(backend.controls.revealedPaths()).toEqual(["/Users/sam/Pictures/OpenPTP/R0000101_crop.jpg"]));
     expect(state().catalog.items.some((i) => i.id === target.id)).toBe(false);
   });
 });
@@ -366,8 +366,8 @@ describe("failure summaries", () => {
     expect(failureSummary([failure(1, "A.JPG", "io", "Disk full."), failure(2, "B.JPG", "writeProtected", "Protected.")])).toBe(
       "A.JPG: Disk full. (and 1 more)",
     );
-    expect(failureSummary([failure(9, "", "notFound", "GRab couldn't find this file on the camera.")])).toBe(
-      "GRab couldn't find this file on the camera.",
+    expect(failureSummary([failure(9, "", "notFound", "OpenPTP couldn't find this file on the camera.")])).toBe(
+      "OpenPTP couldn't find this file on the camera.",
     );
   });
 });

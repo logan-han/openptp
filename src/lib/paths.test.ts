@@ -4,15 +4,15 @@ import { baseName, dirName, exampleDestination, joinPath, layoutSubfolder, short
 
 describe("shortenPath", () => {
   it("replaces macOS and Linux home folders with ~", () => {
-    expect(shortenPath("/Users/sam/Pictures/GRab")).toBe("~/Pictures/GRab");
-    expect(shortenPath("/home/sam/Pictures/GRab/")).toBe("~/Pictures/GRab");
+    expect(shortenPath("/Users/sam/Pictures/OpenPTP")).toBe("~/Pictures/OpenPTP");
+    expect(shortenPath("/home/sam/Pictures/OpenPTP/")).toBe("~/Pictures/OpenPTP");
     expect(shortenPath("/var/home/sam/Pictures")).toBe("~/Pictures");
     expect(shortenPath("/root/photos")).toBe("~/photos");
     expect(shortenPath("/Users/sam")).toBe("~");
   });
 
   it("leaves other paths alone", () => {
-    expect(shortenPath("/Volumes/Photos/GRab")).toBe("/Volumes/Photos/GRab");
+    expect(shortenPath("/Volumes/Photos/OpenPTP")).toBe("/Volumes/Photos/OpenPTP");
     expect(shortenPath("/Users")).toBe("/Users");
     expect(shortenPath("/home")).toBe("/home");
     expect(shortenPath("/")).toBe("/");
@@ -22,7 +22,7 @@ describe("shortenPath", () => {
 
 describe("path pieces", () => {
   it("joins without doubled separators", () => {
-    expect(joinPath("/Users/sam/Pictures/GRab", "", "R0001234.JPG")).toBe("/Users/sam/Pictures/GRab/R0001234.JPG");
+    expect(joinPath("/Users/sam/Pictures/OpenPTP", "", "R0001234.JPG")).toBe("/Users/sam/Pictures/OpenPTP/R0001234.JPG");
     expect(joinPath("/a/", "/b", "c")).toBe("/a/b/c");
     expect(joinPath("/", "x")).toBe("/x");
     expect(joinPath()).toBe("");
@@ -46,10 +46,10 @@ describe("folder layouts", () => {
   });
 
   it("builds example paths for settings", () => {
-    expect(exampleDestination("/Users/sam/Pictures/GRab", "byDate", "2026-11-04")).toBe(
-      "~/Pictures/GRab/2026-11-04/R0001234.JPG",
+    expect(exampleDestination("/Users/sam/Pictures/OpenPTP", "byDate", "2026-11-04")).toBe(
+      "~/Pictures/OpenPTP/2026-11-04/R0001234.JPG",
     );
-    expect(exampleDestination("/Users/sam/Pictures/GRab", "flat", "2026-11-04")).toBe("~/Pictures/GRab/R0001234.JPG");
+    expect(exampleDestination("/Users/sam/Pictures/OpenPTP", "flat", "2026-11-04")).toBe("~/Pictures/OpenPTP/R0001234.JPG");
     expect(exampleDestination("/mnt/photos", "cameraFolders", "2026-11-04")).toBe("/mnt/photos/100RICOH/R0001234.JPG");
   });
 });

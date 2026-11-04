@@ -3,7 +3,7 @@
 
 import type { CameraSummary, Mark, PhotoItem } from "../../lib/types";
 
-export const MARKS_STORAGE_KEY = "grab.marks.v1";
+export const MARKS_STORAGE_KEY = "openptp.marks.v1";
 
 export type MarkMap = Record<string, Mark>;
 

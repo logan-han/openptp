@@ -1,23 +1,23 @@
-//! The app's state layer against the demo camera: the same calls the commands and the `grab://`
+//! The app's state layer against the demo camera: the same calls the commands and the `openptp://`
 //! protocol make, without a running Tauri app.
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grab_core::camera::discovery;
-use grab_core::camera::OpenOptions;
-use grab_core::imaging::THUMB_MAX_EDGE;
-use grab_core::model::{
+use openptp_core::camera::discovery;
+use openptp_core::camera::OpenOptions;
+use openptp_core::imaging::THUMB_MAX_EDGE;
+use openptp_core::model::{
     CatalogProgress, ConflictPolicy, CropRequest, FileFormat, FolderLayout, ItemKind, NormRect,
     PhotoItem, TransferEvent, TransferMode, TransferOutcome, TransferRequest, DEMO_CAMERA_ID,
 };
-use grab_core::settings::Settings;
-use grab_core::transfer::EmitFn;
-use grab_core::ErrorKind;
-use grab_lib::events::{AppEvent, EventSink};
-use grab_lib::protocol;
-use grab_lib::state::{
+use openptp_core::settings::Settings;
+use openptp_core::transfer::EmitFn;
+use openptp_core::ErrorKind;
+use openptp_lib::events::{AppEvent, EventSink};
+use openptp_lib::protocol;
+use openptp_lib::state::{
     AppPaths, AppState, CameraLink, CatalogScope, MediaError, MediaKind, UNKNOWN_FILES,
 };
 use tauri::http::{Method, StatusCode, Uri};
@@ -212,7 +212,7 @@ async fn demo_camera_end_to_end() {
         pw.max(ph) > tw.max(th),
         "the preview is bigger than the thumbnail"
     );
-    let base = format!("grab://localhost/{session}");
+    let base = format!("openptp://localhost/{session}");
     assert_eq!(
         status_of(&state, &format!("{base}/thumb/{first}?v=1")).await,
         StatusCode::OK
@@ -220,7 +220,7 @@ async fn demo_camera_end_to_end() {
     assert_eq!(
         status_of(
             &state,
-            &format!("grab://localhost/{}/thumb/{first}", session + 1)
+            &format!("openptp://localhost/{}/thumb/{first}", session + 1)
         )
         .await,
         StatusCode::CONFLICT

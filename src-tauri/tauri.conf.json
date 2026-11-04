@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "GRab",
+  "productName": "OpenPTP",
   "version": "0.1.0",
-  "identifier": "life.han.grab",
+  "identifier": "life.han.openptp",
   "build": {
     "beforeDevCommand": "pnpm dev",
     "devUrl": "http://localhost:1420",
@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "GRab",
+        "title": "OpenPTP",
         "width": 1280,
         "height": 840,
         "minWidth": 920,
@@ -26,11 +26,11 @@
     "security": {
       "csp": {
         "default-src": "'self'",
-        "img-src": "'self' grab: http://grab.localhost data: blob:",
-        "media-src": "'self' grab: http://grab.localhost blob:",
+        "img-src": "'self' openptp: http://openptp.localhost data: blob:",
+        "media-src": "'self' openptp: http://openptp.localhost blob:",
         "style-src": "'self' 'unsafe-inline'",
         "script-src": "'self'",
-        "connect-src": "ipc: http://ipc.localhost grab: http://grab.localhost",
+        "connect-src": "ipc: http://ipc.localhost openptp: http://openptp.localhost",
         "font-src": "'self' data:"
       }
     }
@@ -40,10 +40,10 @@
     "targets": ["app", "dmg", "deb", "rpm", "appimage"],
     "category": "Photography",
     "shortDescription": "Move, cull and crop photos straight off your camera",
-    "longDescription": "GRab connects to PTP/MTP cameras such as the Ricoh GR IV over USB. Browse and preview what's on the camera, move photos to your computer (copy, verify, then delete), delete the bad ones in place, and crop before saving.",
+    "longDescription": "OpenPTP connects to PTP/MTP cameras such as the Ricoh GR IV over USB. Browse and preview what's on the camera, move photos to your computer (copy, verify, then delete), delete the bad ones in place, and crop before saving.",
     "copyright": "Copyright © 2026 Logan Han",
     "publisher": "Logan Han",
-    "homepage": "https://github.com/logan-han/grab",
+    "homepage": "https://github.com/logan-han/openptp",
     "icon": [
       "icons/icon.png",
       "icons/32x32.png",
@@ -61,13 +61,13 @@
       "deb": {
         "section": "graphics",
         "files": {
-          "/usr/lib/udev/rules.d/60-grab-camera.rules": "../packaging/linux/60-grab-camera.rules"
+          "/usr/lib/udev/rules.d/60-openptp-camera.rules": "../packaging/linux/60-openptp-camera.rules"
         },
         "postInstallScript": "../packaging/linux/post-install.sh"
       },
       "rpm": {
         "files": {
-          "/usr/lib/udev/rules.d/60-grab-camera.rules": "../packaging/linux/60-grab-camera.rules"
+          "/usr/lib/udev/rules.d/60-openptp-camera.rules": "../packaging/linux/60-openptp-camera.rules"
         },
         "postInstallScript": "../packaging/linux/post-install.sh"
       }

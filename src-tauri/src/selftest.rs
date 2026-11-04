@@ -1,10 +1,10 @@
-//! The end-to-end self-test of the real app: `GRAB_SELFTEST=<report.json> grab`.
+//! The end-to-end self-test of the real app: `OPENPTP_SELFTEST=<report.json> openptp`.
 //!
-//! With the variable set, GRab keeps its settings, cache, demo camera and logs in a new
+//! With the variable set, OpenPTP keeps its settings, cache, demo camera and logs in a new
 //! temporary folder instead of the user's. On Linux the webview's own storage goes there too;
 //! macOS keeps WebKit's storage in its usual place, and the self-test stores nothing in it.
 //! Once the UI has rendered, the frontend (`src/selftest.ts`) drives the real commands,
-//! channels and `grab://` media URLs against the demo camera. It hands its report to
+//! channels and `openptp://` media URLs against the demo camera. It hands its report to
 //! [`selftest_finish`], which writes it to the file as pretty JSON and quits: exit status 0
 //! when the report says `ok`, 1 when it doesn't. A watchdog quits with status 2 after
 //! [`TIME_LIMIT`], writing a report that says how far the run got. The temporary folder is
@@ -20,9 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use grab_core::imaging::crop_source_size;
-use grab_core::model::FileFormat;
-use grab_core::{CoreError, CoreResult};
+use openptp_core::imaging::crop_source_size;
+use openptp_core::model::FileFormat;
+use openptp_core::{CoreError, CoreResult};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager, State};
@@ -32,7 +32,7 @@ use crate::logging;
 use crate::state::{run_blocking, AppPaths};
 
 /// Names the report file and turns the self-test on.
-pub const ENV_VAR: &str = "GRAB_SELFTEST";
+pub const ENV_VAR: &str = "OPENPTP_SELFTEST";
 /// The whole run must finish within this; the watchdog ends it otherwise.
 pub const TIME_LIMIT: Duration = Duration::from_secs(180);
 pub const EXIT_PASSED: i32 = 0;
@@ -105,10 +105,10 @@ impl SelfTestState {
             }
             Err(err) => {
                 let message = format!("Couldn't create the self-test's temporary folder: {err}");
-                eprintln!("GRab self-test: {message}");
+                eprintln!("OpenPTP self-test: {message}");
                 let report = json!({ "ok": false, "error": message });
                 if let Err(err) = write_report(&report_path, &report) {
-                    eprintln!("GRab self-test: couldn't write the report: {err}");
+                    eprintln!("OpenPTP self-test: couldn't write the report: {err}");
                 }
                 std::process::exit(EXIT_FAILED);
             }
@@ -151,8 +151,9 @@ impl SelfTestState {
 
     fn require(&self) -> CoreResult<&Arc<SelfTest>> {
         self.get().ok_or_else(|| {
-            CoreError::invalid_input("The self-test isn't running.")
-                .with_detail(format!("Start GRab with {ENV_VAR}=<report file> to run it"))
+            CoreError::invalid_input("The self-test isn't running.").with_detail(format!(
+                "Start OpenPTP with {ENV_VAR}=<report file> to run it"
+            ))
         })
     }
 }
@@ -163,7 +164,7 @@ impl SelfTest {
         let millis = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |elapsed| elapsed.as_millis());
-        let root = temp.join(format!("grab-selftest-{}-{millis}", std::process::id()));
+        let root = temp.join(format!("openptp-selftest-{}-{millis}", std::process::id()));
         fs::create_dir_all(&root)?;
         // Canonical, so paths the app reports (logs, cache) compare equal to it.
         let root = root.canonicalize()?;
@@ -426,14 +427,14 @@ pub fn clean_up(app: &AppHandle) {
     };
     if !test.passed.load(Ordering::SeqCst) {
         eprintln!(
-            "GRab self-test: kept the temporary folder {}",
+            "OpenPTP self-test: kept the temporary folder {}",
             test.root.display()
         );
         return;
     }
     if let Err(err) = remove_folder(&test.root) {
         eprintln!(
-            "GRab self-test: couldn't remove the temporary folder {}: {err}",
+            "OpenPTP self-test: couldn't remove the temporary folder {}: {err}",
             test.root.display()
         );
     }
@@ -531,7 +532,7 @@ mod tests {
             .file_name()
             .unwrap()
             .to_string_lossy()
-            .starts_with("grab-selftest-"));
+            .starts_with("openptp-selftest-"));
         assert_eq!(test.paths(), AppPaths::under(&root));
         assert!(test.destination_dir().is_dir());
         assert_eq!(
@@ -663,13 +664,13 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         let dir = root.join("destination");
         fs::create_dir_all(dir.join("2026-11-04")).unwrap();
-        let exif = grab_core::imaging::fixtures::FixtureExif {
+        let exif = openptp_core::imaging::fixtures::FixtureExif {
             orientation: 6,
             ..Default::default()
         };
-        let jpeg = grab_core::imaging::fixtures::synthetic_jpeg(60, 40, 1, &exif);
+        let jpeg = openptp_core::imaging::fixtures::synthetic_jpeg(60, 40, 1, &exif);
         fs::write(dir.join("2026-11-04").join("R0001001.JPG"), &jpeg).unwrap();
-        fs::write(dir.join(".R0001002.JPG.grab-part"), b"partial").unwrap();
+        fs::write(dir.join(".R0001002.JPG.openptp-part"), b"partial").unwrap();
         fs::write(dir.join("notes.txt"), b"hello").unwrap();
 
         let files = list_files(&root, &dir).unwrap();
@@ -677,7 +678,7 @@ mod tests {
             files,
             [
                 ListedFile {
-                    path: ".R0001002.JPG.grab-part".into(),
+                    path: ".R0001002.JPG.openptp-part".into(),
                     size: 7,
                     width: None,
                     height: None,
@@ -708,14 +709,18 @@ mod tests {
         let root = root.canonicalize().unwrap();
         for outside in [temp.path().to_path_buf(), root.join("..")] {
             let err = list_files(&root, &outside).unwrap_err();
-            assert_eq!(err.kind, grab_core::ErrorKind::InvalidInput, "{outside:?}");
+            assert_eq!(
+                err.kind,
+                openptp_core::ErrorKind::InvalidInput,
+                "{outside:?}"
+            );
         }
     }
 
     #[test]
     fn removes_the_temporary_folder() {
         let temp = tempfile::tempdir().unwrap();
-        let root = temp.path().join("grab-selftest-1-2");
+        let root = temp.path().join("openptp-selftest-1-2");
         fs::create_dir_all(root.join("cache").join("media")).unwrap();
         fs::write(root.join("cache").join("media").join("x.jpg"), b"x").unwrap();
         remove_folder(&root).unwrap();

@@ -11,16 +11,16 @@ export function createApiMock(): Backend {
   const api: Partial<Backend> = {
     kind: "mock",
     previewUrl: vi.fn(
-      (session: number, handle: number, v: string) => `grab://localhost/${session}/preview/${handle}?v=${encodeURIComponent(v)}`,
+      (session: number, handle: number, v: string) => `openptp://localhost/${session}/preview/${handle}?v=${encodeURIComponent(v)}`,
     ),
     thumbnailUrl: vi.fn(
-      (session: number, handle: number, v: string) => `grab://localhost/${session}/thumb/${handle}?v=${encodeURIComponent(v)}`,
+      (session: number, handle: number, v: string) => `openptp://localhost/${session}/thumb/${handle}?v=${encodeURIComponent(v)}`,
     ),
     // Pending unless a test says otherwise.
     itemMetadata: vi.fn(() => new Promise<ItemMetadata>(() => {})),
     cropAndSave: vi.fn(),
     pickFolder: vi.fn(async () => null),
-    openOriginal: vi.fn(async () => "/Users/me/Library/Caches/GRab/originals/R0001234.MOV"),
+    openOriginal: vi.fn(async () => "/Users/me/Library/Caches/OpenPTP/originals/R0001234.MOV"),
   };
   return api as Backend;
 }
@@ -129,7 +129,7 @@ export function makeMetadata(
 }
 
 export const SETTINGS: Settings = {
-  destinationDir: "/Users/me/Pictures/GRab",
+  destinationDir: "/Users/me/Pictures/OpenPTP",
   folderLayout: "byDate",
   conflictPolicy: "skipIdentical",
   pairRawJpeg: true,

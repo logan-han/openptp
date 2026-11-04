@@ -2,7 +2,7 @@
 //!
 //! The filter is `RUST_LOG` when it is set and valid, otherwise [`DEFAULT_FILTER`]. Timestamps
 //! are local time with the UTC offset, so "it failed at 3 pm" can be found in the file. Files
-//! are named `grab.log.<UTC date>` and the newest [`KEEP_FILES`] are kept.
+//! are named `openptp.log.<UTC date>` and the newest [`KEEP_FILES`] are kept.
 //!
 //! The file is written from a background thread: [`flush`] must run before the process exits
 //! or the last lines can be lost.
@@ -21,12 +21,12 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};
 
-/// GRab's own crates at debug level, everything else (Tauri, wry, USB) at info. `nusb` logs
+/// OpenPTP's own crates at debug level, everything else (Tauri, wry, USB) at info. `nusb` logs
 /// every USB device it opens while listing at info, so only its warnings are kept.
 pub const DEFAULT_FILTER: &str =
-    "info,grab=debug,grab_lib=debug,grab_core=debug,mtp_rs=info,nusb=warn";
-/// Log files are `grab.log.YYYY-MM-DD`.
-pub const FILE_PREFIX: &str = "grab.log";
+    "info,openptp=debug,openptp_lib=debug,openptp_core=debug,mtp_rs=info,nusb=warn";
+/// Log files are `openptp.log.YYYY-MM-DD`.
+pub const FILE_PREFIX: &str = "openptp.log";
 /// Days of logs kept on disk.
 const KEEP_FILES: usize = 14;
 /// How much of the end of a log file [`recent_lines`] reads; far more than the lines it keeps.
@@ -165,7 +165,7 @@ fn file_writer(dir: &Path) -> Result<NonBlocking, String> {
         .build(dir)
         .map_err(|err| err.to_string())?;
     let (writer, guard) = NonBlockingBuilder::default()
-        .thread_name("grab-log")
+        .thread_name("openptp-log")
         .finish(appender);
     *FILE_WRITER.lock().unwrap_or_else(PoisonError::into_inner) = Some(guard);
     Ok(writer)
@@ -176,7 +176,7 @@ fn install_panic_hook() {
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let backtrace = std::backtrace::Backtrace::force_capture();
-        error!(target: "grab_lib::panic", "{info}\n{backtrace}");
+        error!(target: "openptp_lib::panic", "{info}\n{backtrace}");
         previous(info);
     }));
 }
@@ -227,16 +227,16 @@ mod tests {
         let (_, problem) = filter_from(Some("   "));
         assert!(problem.is_none(), "blank is the same as unset");
 
-        let (filter, problem) = filter_from(Some("warn,grab_core=trace"));
+        let (filter, problem) = filter_from(Some("warn,openptp_core=trace"));
         assert!(problem.is_none());
-        assert!(filter.to_string().contains("grab_core=trace"));
+        assert!(filter.to_string().contains("openptp_core=trace"));
 
-        let (filter, problem) = filter_from(Some("grab_core=loud"));
+        let (filter, problem) = filter_from(Some("openptp_core=loud"));
         assert_eq!(
             filter.to_string(),
             EnvFilter::new(DEFAULT_FILTER).to_string()
         );
-        assert!(problem.unwrap().contains("grab_core=loud"));
+        assert!(problem.unwrap().contains("openptp_core=loud"));
     }
 
     #[test]
@@ -257,7 +257,7 @@ mod tests {
     #[test]
     fn tail_skips_the_partial_first_line_of_a_big_file() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("grab.log.2026-11-04");
+        let path = dir.path().join("openptp.log.2026-11-04");
         let line = "x".repeat(99);
         let mut text = String::new();
         for n in 0..4000 {
@@ -276,16 +276,16 @@ mod tests {
     #[test]
     fn recent_lines_span_rotated_files() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("grab.log.2026-11-02"), "a1\na2\n").unwrap();
-        fs::write(dir.path().join("grab.log.2026-11-03"), "b1\nb2\nb3\n").unwrap();
-        fs::write(dir.path().join("grab.log.2026-11-04"), "c1\n").unwrap();
+        fs::write(dir.path().join("openptp.log.2026-11-02"), "a1\na2\n").unwrap();
+        fs::write(dir.path().join("openptp.log.2026-11-03"), "b1\nb2\nb3\n").unwrap();
+        fs::write(dir.path().join("openptp.log.2026-11-04"), "c1\n").unwrap();
         fs::write(dir.path().join("other.txt"), "ignored\n").unwrap();
-        fs::write(dir.path().join("grab.log"), "not a dated file\n").unwrap();
-        fs::create_dir(dir.path().join("grab.log.2026-11-05")).unwrap();
+        fs::write(dir.path().join("openptp.log"), "not a dated file\n").unwrap();
+        fs::create_dir(dir.path().join("openptp.log.2026-11-05")).unwrap();
 
         assert_eq!(
             current_log_file(dir.path()),
-            Some(dir.path().join("grab.log.2026-11-04"))
+            Some(dir.path().join("openptp.log.2026-11-04"))
         );
         assert_eq!(recent_lines(dir.path(), 3), ["b2", "b3", "c1"]);
         assert_eq!(

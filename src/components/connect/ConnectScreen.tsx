@@ -21,7 +21,7 @@ export function ConnectScreen() {
     connectingId === DEMO_CAMERA_ID ? "the demo camera" : (cameras.find((c) => c.id === connectingId)?.model ?? null);
 
   let heading = "Plug in your camera";
-  let lede = "GRab finds it as soon as it's connected over USB.";
+  let lede = "OpenPTP finds it as soon as it's connected over USB.";
   if (!camerasLoaded) {
     heading = "Looking for cameras…";
     lede = "";
@@ -43,7 +43,7 @@ export function ConnectScreen() {
     <div className="connect-screen" data-testid="connect-screen">
       <header className="window-bar" data-tauri-drag-region>
         <span className="window-bar-title" data-tauri-drag-region>
-          GRab
+          OpenPTP
         </span>
         <div className="window-bar-actions">
           <button
@@ -154,7 +154,7 @@ function CameraCard({
       {!camera.knownModel ? (
         <p className="camera-card-note">
           <Info size={14} aria-hidden />
-          GRab is made for Ricoh GR cameras. This one may work, but it hasn't been tested.
+          OpenPTP is made for Ricoh GR cameras. This one may work, but it hasn't been tested.
         </p>
       ) : null}
       {error ? <ConnectError cameraId={camera.id} cameraName={camera.model} error={error} /> : null}
@@ -168,7 +168,7 @@ function NoCameraHelp() {
     "It's plugged in with a USB-C cable that carries data. Charge-only cables don't work.",
     "The GR IV's USB connection setting is MTP or PTP.",
   ];
-  if (!isMac) items.push("On Linux, GRab has permission to use USB cameras (the .deb and .rpm packages add a udev rule for this).");
+  if (!isMac) items.push("On Linux, OpenPTP has permission to use USB cameras (the .deb and .rpm packages add a udev rule for this).");
   return (
     <div className="no-camera" data-testid="no-camera">
       <p className="no-camera-intro">No camera found yet. Check that:</p>

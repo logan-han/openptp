@@ -163,7 +163,7 @@ describe("mock backend", () => {
     const { outcome, events } = await runTransfer(backend, {
       handles,
       mode: "move",
-      destinationDir: "/Users/sam/Pictures/GRab",
+      destinationDir: "/Users/sam/Pictures/OpenPTP",
       layout: "byDate",
       conflict: "skipIdentical",
     });
@@ -177,7 +177,7 @@ describe("mock backend", () => {
       kind: "writeProtected",
       message: "Copied, but the camera didn't delete it: This file is protected on the camera.",
     });
-    expect(outcome.savedPaths[0]).toBe(`/Users/sam/Pictures/GRab/${normal.capturedAt!.slice(0, 10)}/${normal.files[0].filename}`);
+    expect(outcome.savedPaths[0]).toBe(`/Users/sam/Pictures/OpenPTP/${normal.capturedAt!.slice(0, 10)}/${normal.files[0].filename}`);
     expect(backend.controls.fileNames()).not.toContain(normal.files[0].filename);
     expect(backend.controls.fileNames()).toContain(prot.files[0].filename);
   });
@@ -191,7 +191,7 @@ describe("mock backend", () => {
     const req = {
       handles: [one.primary],
       mode: "copy" as const,
-      destinationDir: "/Users/sam/Pictures/GRab",
+      destinationDir: "/Users/sam/Pictures/OpenPTP",
       layout: "flat" as const,
       conflict: "skipIdentical" as const,
     };
@@ -293,7 +293,7 @@ describe("mock backend", () => {
   it("validates settings like the Rust side", async () => {
     const backend = make();
     const s = await backend.getSettings();
-    expect(s.destinationDir).toBe("/Users/sam/Pictures/GRab");
+    expect(s.destinationDir).toBe("/Users/sam/Pictures/OpenPTP");
     const saved = await backend.saveSettings({ ...s, cropQuality: 300, thumbnailSize: 20, cacheLimitMb: 5, cropSuffix: " " });
     expect(saved).toMatchObject({ cropQuality: 100, thumbnailSize: 96, cacheLimitMb: 256, cropSuffix: "_crop" });
   });
@@ -310,11 +310,11 @@ describe("mock backend", () => {
       rotateQuarterTurns: 1,
       flipHorizontal: false,
       quality: 90,
-      destinationDir: "/Users/sam/Pictures/GRab",
+      destinationDir: "/Users/sam/Pictures/OpenPTP",
       fileName: null,
       deleteHandles: target.files.map((f) => f.handle),
     });
-    expect(result.path).toBe(`/Users/sam/Pictures/GRab/${target.baseName}_crop.jpg`);
+    expect(result.path).toBe(`/Users/sam/Pictures/OpenPTP/${target.baseName}_crop.jpg`);
     expect([result.width, result.height]).toEqual([
       Math.round((target.files[0].height ?? 0) * 0.5),
       Math.round((target.files[0].width ?? 0) * 0.5),

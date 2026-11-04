@@ -102,7 +102,7 @@ test("transfer", async ({ page }) => {
   await tile(page, "R0000081").click({ modifiers: ["Shift"] });
   await expect(page.getByTestId("selection-summary")).toContainText("3 photos selected");
   await page.getByTestId("move-button").click();
-  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/GRab$/, { timeout: 20_000 });
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/OpenPTP$/, { timeout: 20_000 });
   await page.getByTestId("transfer-panel").getByRole("button", { name: "Show the problem" }).click();
   await expect(page.getByTestId("failure-list")).toBeVisible();
   await shoot(page, "transfer");
