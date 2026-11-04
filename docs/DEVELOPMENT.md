@@ -55,7 +55,7 @@ pnpm tauri build             # release bundles for this platform
 | Regenerate the app icons | `scripts/generate-icons.sh` |
 | Linux bundles in Docker | `scripts/linux-docker-build.sh` |
 
-CI runs the Rust checks and every frontend command above on each push and pull request, so run them before pushing.
+CI runs the Rust checks, the type check, the unit tests, the frontend build and the end-to-end tests on each push and pull request, so run them before pushing.
 
 ## Working without a camera
 
