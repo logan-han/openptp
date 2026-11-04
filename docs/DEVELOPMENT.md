@@ -48,6 +48,8 @@ pnpm tauri build             # release bundles for this platform
 | Unit tests (Vitest) | `pnpm test` |
 | Frontend build | `pnpm build` |
 | End-to-end tests (Playwright) | `pnpm e2e` (run `pnpm e2e:install` once first) |
+| Self-test of the real app | `pnpm tauri build --debug --no-bundle`, then `GRAB_SELFTEST=target/selftest/report.json ./target/debug/grab` (see [Self-test](#self-test)) |
+| Self-test on Linux, in Docker | `scripts/linux-selftest.sh` |
 | Hardware check (read-only) | `cargo run -p grab-core --example probe` |
 | Regenerate the app icons | `scripts/generate-icons.sh` |
 | Linux bundles in Docker | `scripts/linux-docker-build.sh` |
@@ -92,6 +94,43 @@ Playwright starts `pnpm dev` on port 1420, or reuses a server already running th
 
 `cargo run -p grab-core --example probe` lists cameras, opens the first one and prints its device info, supported operations, storages and first files. It never writes to the camera, so it's the first thing to run against a new camera or firmware. Add `-- --list 50` to print more files. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#logs-and-the-read-only-probe) for running it on macOS while `ptpcamerad` holds the camera.
 
+## Self-test
+
+The Rust tests check the backend without a webview, and Playwright checks the UI against the mock backend in a plain browser. The self-test checks what neither can: the real app, with the Rust backend, the webview GRab ships with (WKWebView on macOS, WebKitGTK on Linux), IPC, channels, the `grab://` media protocol and the CSP, driven through the demo camera.
+
+```sh
+pnpm tauri build --debug --no-bundle
+GRAB_SELFTEST=target/selftest/report.json ./target/debug/grab
+echo $?
+```
+
+Build with the Tauri CLI, which embeds the frontend: a plain `cargo build` makes a binary that loads the UI from the dev server. Unplug your camera first, or GRab connects to it by itself and the UI steps fail (the self-test only ever works on the demo camera). The window shows the connect screen for a few seconds and GRab quits by itself. The exit status is 0 when every step passed, 1 when one failed and 2 when the run didn't finish within 180 s.
+
+With `GRAB_SELFTEST` set:
+
+- GRab keeps its settings, cache, demo camera and logs in a new temporary folder, never in yours. On Linux the webview's own storage goes there too; on macOS WebKit keeps its storage where it always does, and the self-test stores nothing in it. The folder is deleted after a passing run and kept after a failing one, and the report names it (`tempDir`).
+- About 1.5 s after the UI has rendered, `src/selftest.ts` drives the same `api` object the UI uses. It lists cameras, subscribes to the backend's events, checks the page can use localStorage (where culling marks live), connects the demo camera and loads the catalogue through its progress channel, then reads a JPEG's metadata. It loads thumbnails and previews into `<img>` elements (a landscape JPEG, the portrait shot and the RAW-only DNG) and checks their sizes, and fetches a thumbnail (status, content type, CORS) and a missing one (404). It copies two shots, copies everything into folders with very long names (so the finished event is big enough to reach the page by a fetch rather than a script), moves a shot, deletes a file and checks a protected one can't be deleted. Then it crops and saves with a quarter turn, round-trips the settings, reads the diagnostics (the log and cache must be in the temporary folder), cancels a transfer part-way (no `.grab-part` file may be left) and disconnects, after which media URLs answer 503.
+- Then it goes through the UI itself: it clicks "Try the demo camera", waits for the grid's thumbnails (only the video may go without one), opens a photo in the viewer and waits for its preview, and disconnects.
+- Script errors, unhandled promise rejections, CSP violations and `console.error` calls fail the run.
+- `src-tauri/src/selftest.rs` writes the report as pretty JSON: every step with `ok`, `error`, `durationMs` and what it saw, the page's errors and console warnings, and, after a failure, the end of the log. A watchdog ends a stuck run after 180 s with a report of the steps done so far.
+
+Without `GRAB_SELFTEST` nothing changes: the UI asks once at startup and carries on.
+
+### On Linux
+
+`scripts/linux-selftest.sh` builds a debug binary in the image and cache volumes of `linux-docker-build.sh`, plus a layer with Xvfb and D-Bus, and runs the self-test on a virtual screen inside a D-Bus session, with software rendering (`WEBKIT_DISABLE_COMPOSITING_MODE=1`, `WEBKIT_DISABLE_DMABUF_RENDERER=1`, `LIBGL_ALWAYS_SOFTWARE=1`):
+
+```sh
+scripts/linux-selftest.sh                # in Docker; report and app output in target/linux-selftest/
+scripts/linux-selftest.sh --no-build     # run the last build again
+scripts/linux-selftest.sh --arch amd64   # x86_64 from an Apple silicon Mac (emulated, slower)
+scripts/linux-selftest.sh --here         # on a Linux machine without Docker, as CI does
+```
+
+`--here` needs Tauri's build dependencies, Node.js, pnpm and `xvfb`, `xauth` and `dbus` (`sudo apt install xvfb xauth dbus` on Ubuntu).
+
+On an Apple silicon Mac with 10 cores (arm64 container, OrbStack), the first run took about two minutes: 11 s to add the Xvfb layer to the build image, about 100 s to compile a debug build into an empty target volume and under 10 s for the self-test itself. After a change to the app, a run takes about 25 s, and `--no-build` about 7 s. The first `--arch amd64` run took about 13 minutes under emulation (5 minutes for the images, 8 to compile) and later ones about 35 s.
+
 ## Building Linux packages in Docker
 
 `scripts/linux-docker-build.sh` builds the .deb and .rpm in an Ubuntu 24.04 container, so Linux packaging can be checked from a Mac or from any distro. It needs Docker (Docker Desktop, OrbStack or Colima on macOS).
@@ -118,6 +157,7 @@ On an Apple silicon Mac with 10 cores (arm64 container, OrbStack), a cold run to
 - **Rust**: `cargo fmt --check`, clippy with warnings as errors, and the tests.
 - **Frontend**: type check, unit tests, build and the Playwright tests. The Playwright report is uploaded when they fail.
 - **Linux bundles** (pushes to `main` and manual runs): .deb, .rpm and AppImage, uploaded as a workflow artefact.
+- **Self-test** (pushes to `main` and manual runs): `scripts/linux-selftest.sh --here` builds a debug app and runs the [self-test](#self-test) on Xvfb. The report and the app's output are uploaded as a workflow artefact.
 
 macOS runners cost ten times as much on a private repository, so the macOS build only runs when started by hand, from the Actions tab or with:
 

@@ -182,6 +182,50 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+  # The real app (Rust backend, WebKitGTK, IPC, grab:// media URLs, CSP) driven through the demo
+  # camera on a virtual screen. See "Self-test" in docs/DEVELOPMENT.md.
+  selftest:
+    name: Self-test (real app on Linux)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [rust, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/linux-deps
+
+      - name: Install Xvfb and D-Bus
+        run: sudo apt-get install -y --no-install-recommends dbus xauth xvfb
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: selftest
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Build and run the self-test
+        run: scripts/linux-selftest.sh --here
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: selftest-linux-${{ github.sha }}
+          path: target/linux-selftest/
+          retention-days: 14
+          if-no-files-found: ignore
+
   macos:
     name: macOS app
     if: github.event_name == 'workflow_dispatch' && inputs.macos

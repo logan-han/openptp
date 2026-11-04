@@ -48,6 +48,7 @@ src-tauri/src/
   system.rs           OS description for diagnostics
   throttle.rs         progress limited to ten updates a second
   panic_guard.rs      a panicking command rejects instead of hanging
+  selftest.rs         GRAB_SELFTEST: temporary folders, the report, the watchdog
 src-tauri/tauri.linux.conf.json   Linux package and program name `grab`
 src/
   lib/types.ts        TS mirror of model.rs/settings.rs
@@ -60,6 +61,7 @@ src/
   components/viewer/  hosts the viewer over the grid
   components/preview/ viewer + crop editor (contract in preview/types.ts)
   styles/tokens.css   design tokens
+  selftest.ts         drives the real backend when the app runs as a self-test
 e2e/                  Playwright tests against the mock backend
 ```
 
@@ -112,4 +114,5 @@ PTP is one transaction at a time. `mtp-rs` sessions serialise operations interna
 
 - `MockCamera` + `demo.rs` give a realistic fake GR IV for Rust tests and the in-app demo camera.
 - `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives.
+- `GRAB_SELFTEST=<report.json>` runs the real app (backend, webview, IPC, `grab://`, CSP) through the demo camera in temporary folders and quits with the result; `scripts/linux-selftest.sh` does it on Linux in Docker. See "Self-test" in `docs/DEVELOPMENT.md`.
 - `cargo run -p grab-core --example probe` is the first thing to run against real hardware.

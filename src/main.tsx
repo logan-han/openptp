@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 import App from "./App";
 import { applyTheme } from "./hooks/useTheme";
 import { platform } from "./lib/platform";
+import { startSelftestIfEnabled } from "./selftest";
 import "./styles/tokens.css";
 import "./styles/base.css";
 
@@ -17,3 +18,6 @@ createRoot(document.getElementById("root")!).render(
     <App />
   </StrictMode>,
 );
+
+// Only does anything when the app was started with GRAB_SELFTEST (see src/selftest.ts).
+startSelftestIfEnabled();
