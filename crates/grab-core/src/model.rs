@@ -30,7 +30,8 @@ pub struct CameraSummary {
     /// True when the link is USB 1.1 or slower (bad cable / port); UI shows a warning.
     pub slow_link: bool,
     pub is_demo: bool,
-    /// True for models we know and test against (Ricoh GR III/IIIx/IV families).
+    /// True for models we know and test against (Ricoh GR III/IIIx/IV families), and for
+    /// the demo camera.
     pub known_model: bool,
 }
 

@@ -54,7 +54,6 @@ fn open_demo_on_a_file_fails_clearly() {
 }
 
 #[tokio::test]
-#[ignore = "needs imaging (merge)"]
 async fn open_demo_generates_a_realistic_camera() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("demo");

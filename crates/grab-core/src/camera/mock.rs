@@ -118,8 +118,8 @@ impl MockOptions {
         }
     }
 
-    /// The summary a camera with these options reports. `discovery::demo_summary` can use
-    /// `MockOptions::demo().summary()` so the listed demo camera matches the connected one.
+    /// The summary a camera with these options reports. `discovery::demo_summary` returns
+    /// `MockOptions::demo().summary()`, so the listed demo camera matches the connected one.
     pub fn summary(&self) -> CameraSummary {
         CameraSummary {
             id: DEMO_CAMERA_ID.into(),

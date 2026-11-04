@@ -467,7 +467,6 @@ async fn videos_folders_and_unknown_handles_have_no_camera_thumbnail() {
 }
 
 #[tokio::test]
-#[ignore = "needs imaging (merge)"]
 async fn camera_thumbnails_come_from_the_embedded_exif_thumbnail() {
     use grab_core::imaging::fixtures::{synthetic_jpeg, FixtureExif};
     let tmp = tempfile::tempdir().unwrap();

@@ -10,7 +10,7 @@ use mtp_rs::ptp::PtpDevice;
 use mtp_rs::{MtpDeviceInfo, UsbSpeed};
 use tracing::{debug, warn};
 
-use crate::camera::mock::MockCamera;
+use crate::camera::mock::{MockCamera, MockOptions};
 use crate::camera::ptp::PtpCamera;
 use crate::camera::{Camera, OpenOptions};
 use crate::error::{CoreError, CoreResult, ErrorKind};
@@ -47,20 +47,9 @@ pub fn list_cameras() -> CoreResult<Vec<CameraSummary>> {
     Ok(cameras)
 }
 
-/// Summary for the built-in demo camera.
+/// Summary for the built-in demo camera: the same one the connected demo camera reports.
 pub fn demo_summary() -> CameraSummary {
-    CameraSummary {
-        id: DEMO_CAMERA_ID.to_string(),
-        manufacturer: None,
-        model: "GRab Demo Camera".to_string(),
-        serial: None,
-        vendor_id: 0,
-        product_id: 0,
-        usb_speed: None,
-        slow_link: false,
-        is_demo: true,
-        known_model: false,
-    }
+    MockOptions::demo().summary()
 }
 
 /// Open a camera by `CameraSummary::id`. `"demo"` opens a `MockCamera` over
@@ -398,8 +387,10 @@ mod tests {
         assert_eq!(demo.id, "demo");
         assert_eq!(demo.model, "GRab Demo Camera");
         assert!(demo.is_demo);
-        assert!(!demo.known_model);
+        // No "untested camera" note for the app's own demo camera.
+        assert!(demo.known_model);
         assert_eq!((demo.vendor_id, demo.product_id), (0, 0));
+        assert_eq!(demo, MockOptions::demo().summary());
     }
 
     #[tokio::test]

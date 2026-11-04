@@ -543,7 +543,6 @@ fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 #[test]
-#[ignore = "needs imaging (merge)"]
 fn real_images_are_valid_and_carry_their_metadata() {
     use crate::imaging::{dng_preview, embedded_thumbnail, exif_summary};
 
@@ -606,7 +605,6 @@ fn real_images_are_valid_and_carry_their_metadata() {
 }
 
 #[tokio::test]
-#[ignore = "needs imaging (merge)"]
 async fn full_size_demo_is_quick_and_realistic() {
     let tmp = tempfile::tempdir().unwrap();
     let started = std::time::Instant::now();
