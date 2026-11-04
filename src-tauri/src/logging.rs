@@ -21,8 +21,10 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{fmt, EnvFilter};
 
-/// GRab's own crates at debug level, everything else (Tauri, wry, USB) at info.
-pub const DEFAULT_FILTER: &str = "info,grab=debug,grab_lib=debug,grab_core=debug,mtp_rs=info";
+/// GRab's own crates at debug level, everything else (Tauri, wry, USB) at info. `nusb` logs
+/// every USB device it opens while listing at info, so only its warnings are kept.
+pub const DEFAULT_FILTER: &str =
+    "info,grab=debug,grab_lib=debug,grab_core=debug,mtp_rs=info,nusb=warn";
 /// Log files are `grab.log.YYYY-MM-DD`.
 pub const FILE_PREFIX: &str = "grab.log";
 /// Days of logs kept on disk.
