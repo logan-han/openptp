@@ -3,6 +3,12 @@
 //!
 //! Orientation convention: EXIF orientation values 1..=8. "Oriented" means the pixels have
 //! been transformed so the image displays correctly with orientation 1.
+//!
+//! Everything here is synchronous and CPU-bound (decoding a 26 MP JPEG takes a good fraction
+//! of a second), so async callers run it under `spawn_blocking`. Parsers never panic on
+//! damaged or hostile input and do bounded work.
+
+#![forbid(unsafe_code)]
 
 pub mod crop;
 pub mod dng;
@@ -10,6 +16,10 @@ pub mod exif_summary;
 pub mod fixtures;
 pub mod jpeg_meta;
 pub mod thumb;
+
+mod raster;
+mod tiff;
+mod tiff_writer;
 
 pub use crop::{crop_image, CropParams, CroppedImage};
 pub use dng::{dng_preview, locate_dng_previews, DngPreview, PreviewLocation};
