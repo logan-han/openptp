@@ -1,0 +1,485 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { api } from "../../lib/api";
+import type { PhotoItem } from "../../lib/types";
+import { clearMetadataCache } from "./hooks";
+import { INFO_PANEL_KEY, PreviewModal } from "./PreviewModal";
+import type { PreviewModalProps } from "./types";
+import {
+  SETTINGS,
+  fakeLayout,
+  makeItem,
+  makeMetadata,
+  makePairItem,
+  makeRawOnlyItem,
+  makeVideoItem,
+  setNaturalSize,
+} from "./testFixtures";
+
+vi.mock("../../lib/api", async () => {
+  const { createApiMock } = await import("./testFixtures");
+  return { api: createApiMock() };
+});
+
+const mockApi = vi.mocked(api);
+
+function threeItems(): PhotoItem[] {
+  return [makeItem(1), makePairItem(2), makeItem(3)];
+}
+
+function renderViewer(overrides: Partial<PreviewModalProps> = {}) {
+  const props: PreviewModalProps = {
+    items: threeItems(),
+    index: 1,
+    session: 7,
+    canDelete: true,
+    marks: {},
+    settings: SETTINGS,
+    onNavigate: vi.fn(),
+    onClose: vi.fn(),
+    onMark: vi.fn(),
+    onCopy: vi.fn(),
+    onMove: vi.fn(),
+    onDelete: vi.fn(),
+    onCropSaved: vi.fn(),
+    ...overrides,
+  };
+  const utils = render(<PreviewModal {...props} />);
+  return { ...utils, props };
+}
+
+/** Keys go to whatever has focus, as in the app. */
+function press(key: string, init: Partial<KeyboardEventInit> = {}) {
+  const target = document.activeElement && document.activeElement !== document.body ? document.activeElement : screen.getByRole("dialog");
+  fireEvent.keyDown(target, { key, ...init });
+}
+
+function previewImg(container: HTMLElement): HTMLImageElement | null {
+  return container.querySelector<HTMLImageElement>("img.pv-preview");
+}
+
+function loadPreview(container: HTMLElement, width = 3200, height = 2133) {
+  const img = previewImg(container);
+  if (!img) throw new Error("no preview image");
+  setNaturalSize(img, width, height);
+  fireEvent.load(img);
+}
+
+beforeEach(() => {
+  window.localStorage.clear();
+});
+
+afterEach(() => {
+  cleanup();
+  vi.clearAllMocks();
+  vi.useRealTimers();
+  clearMetadataCache();
+});
+
+describe("PreviewModal", () => {
+  it("shows the photo's name, position and capture time, and takes focus", () => {
+    const { container } = renderViewer();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    expect(document.activeElement).toBe(dialog);
+    const header = container.querySelector("header")!;
+    expect(header.getAttribute("data-tauri-drag-region")).toBe("deep");
+    expect(within(header).getByText("R0001235")).toBeTruthy();
+    expect(within(header).getByText("2 of 3")).toBeTruthy();
+    expect(within(header).getByText(/4 Nov 2026, 3:42/)).toBeTruthy();
+    expect(previewImg(container)?.getAttribute("src")).toBe("grab://localhost/7/preview/104?v=12345678-R0001235.JPG");
+    expect(container.querySelector("img.pv-thumb")?.getAttribute("src")).toBe("grab://localhost/7/thumb/104?v=12345678-R0001235.JPG");
+  });
+
+  it("navigates with the arrow keys, Home and End", () => {
+    const { props } = renderViewer();
+    press("ArrowRight");
+    expect(props.onNavigate).toHaveBeenLastCalledWith(2);
+    press("ArrowLeft");
+    expect(props.onNavigate).toHaveBeenLastCalledWith(0);
+    press("End");
+    expect(props.onNavigate).toHaveBeenLastCalledWith(2);
+    press("Home");
+    expect(props.onNavigate).toHaveBeenLastCalledWith(0);
+    expect(props.onNavigate).toHaveBeenCalledTimes(4);
+  });
+
+  it("stops at either end", () => {
+    const first = renderViewer({ index: 0 });
+    press("ArrowLeft");
+    press("Home");
+    expect(first.props.onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Previous photo" })).toBeNull();
+    cleanup();
+    const last = renderViewer({ index: 2 });
+    press("ArrowRight");
+    press("End");
+    expect(last.props.onNavigate).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Next photo" })).toBeNull();
+  });
+
+  it("navigates with the chevrons and the filmstrip", () => {
+    const { props } = renderViewer();
+    fireEvent.click(screen.getByRole("button", { name: "Next photo" }));
+    expect(props.onNavigate).toHaveBeenLastCalledWith(2);
+    fireEvent.click(screen.getByRole("button", { name: "Previous photo" }));
+    expect(props.onNavigate).toHaveBeenLastCalledWith(0);
+    const strip = screen.getByRole("navigation", { name: "Filmstrip" });
+    fireEvent.click(within(strip).getByRole("button", { name: "R0001236, 3 of 3" }));
+    expect(props.onNavigate).toHaveBeenLastCalledWith(2);
+    expect(within(strip).getByRole("button", { name: "R0001235, 2 of 3" }).getAttribute("aria-current")).toBe("true");
+  });
+
+  it("ignores shortcuts with modifier keys", () => {
+    const { props } = renderViewer();
+    press("ArrowRight", { metaKey: true });
+    press("c", { ctrlKey: true });
+    press("p", { altKey: true });
+    expect(props.onNavigate).not.toHaveBeenCalled();
+    expect(props.onMark).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+  });
+
+  it("marks with P, X and U", () => {
+    const { props } = renderViewer();
+    const id = props.items[1].id;
+    press("p");
+    expect(props.onMark).toHaveBeenLastCalledWith(id, "pick");
+    press("X");
+    expect(props.onMark).toHaveBeenLastCalledWith(id, "reject");
+    press("u");
+    expect(props.onMark).toHaveBeenLastCalledWith(id, null);
+  });
+
+  it("shows the current mark and toggles it from the toolbar", () => {
+    const items = threeItems();
+    const { props, rerender } = renderViewer({ items, marks: { [items[1].id]: "pick" } });
+    const stage = document.querySelector(".pv-stage-area") as HTMLElement;
+    expect(within(stage).getByText("Pick")).toBeTruthy();
+    const pick = screen.getByRole("button", { name: "Pick" });
+    expect(pick.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(pick);
+    expect(props.onMark).toHaveBeenLastCalledWith(items[1].id, null);
+    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
+    expect(props.onMark).toHaveBeenLastCalledWith(items[1].id, "reject");
+
+    rerender(<PreviewModal {...props} marks={{ [items[1].id]: "reject" }} />);
+    expect(within(stage).getByText("Reject")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reject" }).getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("closes with Escape and the close button", () => {
+    const { props } = renderViewer();
+    press("Escape");
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(props.onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("copies, moves and deletes the shown photo", () => {
+    const { props } = renderViewer();
+    const id = props.items[1].id;
+    fireEvent.click(screen.getByRole("button", { name: "Copy to computer" }));
+    expect(props.onCopy).toHaveBeenCalledWith([id]);
+    fireEvent.click(screen.getByRole("button", { name: "Move to computer" }));
+    expect(props.onMove).toHaveBeenCalledWith([id]);
+    fireEvent.click(screen.getByRole("button", { name: "Delete from camera" }));
+    expect(props.onDelete).toHaveBeenLastCalledWith([id]);
+    press("Delete");
+    press("Backspace");
+    expect(props.onDelete).toHaveBeenCalledTimes(3);
+  });
+
+  it("hides Move and Delete when the camera can't delete", () => {
+    const { props } = renderViewer({ canDelete: false });
+    expect(screen.queryByRole("button", { name: "Move to computer" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Delete from camera" })).toBeNull();
+    expect(screen.getByRole("button", { name: "Copy to computer" })).toBeTruthy();
+    press("Delete");
+    press("Backspace");
+    expect(props.onDelete).not.toHaveBeenCalled();
+  });
+
+  it("explains instead of deleting a protected photo", () => {
+    const items = [makeItem(1, { protected: true })];
+    const { props } = renderViewer({ items, index: 0 });
+    expect((screen.getByRole("button", { name: "Delete from camera" }) as HTMLButtonElement).disabled).toBe(true);
+    press("Delete");
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toContain("protected on the camera");
+    expect(screen.getByText("Protected")).toBeTruthy();
+  });
+
+  it("crossfades the preview over the thumbnail once it loads", () => {
+    const { container } = renderViewer();
+    const img = previewImg(container)!;
+    expect(img.hasAttribute("data-loaded")).toBe(false);
+    loadPreview(container);
+    expect(img.getAttribute("data-loaded")).toBe("true");
+    expect(container.querySelector("img.pv-thumb")?.getAttribute("data-hidden")).toBe("true");
+  });
+
+  it("shows a spinner only for slow loads", () => {
+    vi.useFakeTimers();
+    renderViewer();
+    expect(screen.queryByRole("img", { name: "Loading preview" })).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(350);
+    });
+    expect(screen.getByRole("img", { name: "Loading preview" })).toBeTruthy();
+  });
+
+  it("offers a retry when the preview fails", () => {
+    const { container } = renderViewer();
+    fireEvent.error(previewImg(container)!);
+    expect(screen.getByText("Couldn't load the preview.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByText("Couldn't load the preview.")).toBeNull();
+    expect(previewImg(container)?.getAttribute("src")).toBe(
+      `grab://localhost/7/preview/104?v=${encodeURIComponent("12345678-R0001235.JPG~retry1")}`,
+    );
+  });
+
+  it("waits briefly before requesting the preview while flicking through photos", () => {
+    vi.useFakeTimers();
+    const { container, props, rerender } = renderViewer();
+    rerender(<PreviewModal {...props} index={2} />);
+    expect(previewImg(container)).toBeNull();
+    expect(container.querySelector("img.pv-thumb")?.getAttribute("src")).toContain("/thumb/106");
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+    expect(previewImg(container)?.getAttribute("src")).toContain("/preview/106");
+  });
+
+  it("preloads the neighbours once the photo is showing", () => {
+    const created: string[] = [];
+    class FakeImage {
+      decoding = "auto";
+      complete = false;
+      naturalWidth = 0;
+      onerror: (() => void) | null = null;
+      set src(value: string) {
+        created.push(value);
+      }
+    }
+    vi.stubGlobal("Image", FakeImage);
+    try {
+      const { container } = renderViewer();
+      expect(created).toEqual([]);
+      loadPreview(container);
+      expect(created).toEqual([
+        "grab://localhost/7/preview/106?v=12345678-R0001236.JPG",
+        "grab://localhost/7/preview/102?v=12345678-R0001234.JPG",
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("explains videos and opens them in the default app", async () => {
+    const video = makeVideoItem(1);
+    const { container } = renderViewer({ items: [video], index: 0 });
+    expect(screen.getByText("Video preview isn't available.")).toBeTruthy();
+    expect(screen.getByText("Open it in your default app.")).toBeTruthy();
+    expect(previewImg(container)).toBeNull();
+    expect((screen.getByRole("button", { name: "Crop" }) as HTMLButtonElement).disabled).toBe(true);
+
+    const buttons = screen.getAllByRole("button", { name: "Open in default app" });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]);
+    expect(mockApi.openOriginal).toHaveBeenCalledWith(video.primary);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Open in default app" })[1]).toBeTruthy());
+  });
+
+  it("reports a file that fails to open", async () => {
+    mockApi.openOriginal.mockRejectedValueOnce({ kind: "notFound", message: "The file is no longer on the camera.", detail: null });
+    renderViewer({ items: [makeVideoItem(1)], index: 0 });
+    fireEvent.click(screen.getAllByRole("button", { name: "Open in default app" })[0]);
+    expect((await screen.findByRole("alert")).textContent).toContain("The file is no longer on the camera.");
+  });
+
+  it("offers the default app for RAW-only shots but still previews them", () => {
+    const { container } = renderViewer({ items: [makeRawOnlyItem(1)], index: 0 });
+    expect(screen.getByRole("button", { name: "Open in default app" })).toBeTruthy();
+    expect(previewImg(container)).not.toBeNull();
+    expect((screen.getByRole("button", { name: "Crop" }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("toggles the info panel with I and remembers it", async () => {
+    const items = threeItems();
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(items[1]));
+    renderViewer({ items, marks: { [items[1].id]: "reject" } });
+    expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
+    press("i");
+    const panel = screen.getByRole("complementary", { name: "Photo details" });
+    expect(window.localStorage.getItem(INFO_PANEL_KEY)).toBe("1");
+    expect(await within(panel).findByText("f/2.8")).toBeTruthy();
+    expect(within(panel).getByText("1/250 s")).toBeTruthy();
+    expect(within(panel).getByText("ISO 200")).toBeTruthy();
+    expect(within(panel).getByText("+0.7 EV")).toBeTruthy();
+    expect(within(panel).getByText("RICOH GR IV")).toBeTruthy();
+    expect(within(panel).getByText("GR LENS 18.3mm F2.8")).toBeTruthy();
+    expect(within(panel).getByText("18.3 mm")).toBeTruthy();
+    expect(within(panel).getByText("28 mm equivalent")).toBeTruthy();
+    expect(within(panel).getByText("6,000 x 4,000 px")).toBeTruthy();
+    expect(within(panel).getByText("DCIM/102RICOH")).toBeTruthy();
+    expect(within(panel).getByText("R0001235.JPG")).toBeTruthy();
+    expect(within(panel).getByText("R0001235.DNG")).toBeTruthy();
+    expect(within(panel).getByText("31.2 MB")).toBeTruthy();
+    expect(within(panel).getByText("Reject")).toBeTruthy();
+    expect(mockApi.itemMetadata).toHaveBeenCalledWith(104);
+
+    press("I");
+    expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
+    expect(window.localStorage.getItem(INFO_PANEL_KEY)).toBe("0");
+  });
+
+  it("opens the info panel straight away when it was left open", () => {
+    window.localStorage.setItem(INFO_PANEL_KEY, "1");
+    renderViewer();
+    expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
+    expect(screen.getByText(/Reading details from the camera/)).toBeTruthy();
+  });
+
+  it("shows metadata errors in the panel with a retry", async () => {
+    window.localStorage.setItem(INFO_PANEL_KEY, "1");
+    const items = threeItems();
+    mockApi.itemMetadata
+      .mockRejectedValueOnce({ kind: "busy", message: "The camera is busy.", detail: "PTP DeviceBusy (0x2019)" })
+      .mockResolvedValueOnce(makeMetadata(items[1]));
+    renderViewer({ items });
+    const panel = screen.getByRole("complementary", { name: "Photo details" });
+    expect((await within(panel).findByRole("alert")).textContent).toContain("The camera is busy.");
+    fireEvent.click(within(panel).getByRole("button", { name: "Retry" }));
+    expect(await within(panel).findByText("f/2.8")).toBeTruthy();
+  });
+
+  it("enters the crop editor with C and leaves it with Escape before closing", () => {
+    const { props } = renderViewer();
+    press("c");
+    expect(screen.getByRole("button", { name: "Save crop" })).toBeTruthy();
+    expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe("Crop R0001235");
+    // Viewer shortcuts are off while cropping.
+    press("ArrowRight");
+    press("p");
+    expect(props.onNavigate).not.toHaveBeenCalled();
+    expect(props.onMark).not.toHaveBeenCalled();
+    press("Escape");
+    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Crop" }));
+    press("Escape");
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the crop shortcuts working when focus falls back to the viewer", () => {
+    const { props } = renderViewer();
+    press("c");
+    // Clicking the title bar (or a control WebKit won't focus) focuses the dialog itself.
+    screen.getByRole("dialog").focus();
+    const box = screen.getByRole("group", { name: /^Crop area/ });
+    expect(document.activeElement).toBe(box);
+    press("Escape");
+    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+    expect(props.onClose).not.toHaveBeenCalled();
+  });
+
+  it("hands a saved crop to the shell and returns to the viewer", async () => {
+    const result = { path: "/Users/me/Pictures/GRab/R0001235_crop.jpg", width: 6000, height: 4000, deleted: [], deleteFailures: [] };
+    mockApi.cropAndSave.mockResolvedValueOnce(result);
+    const { props } = renderViewer();
+    fireEvent.click(screen.getByRole("button", { name: "Crop" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save crop" }));
+    await waitFor(() => expect(props.onCropSaved).toHaveBeenCalledWith(props.items[1].id, result));
+    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+  });
+
+  it("won't crop videos or unsupported files", () => {
+    renderViewer({ items: [makeVideoItem(1), makeItem(2, { format: "heif", filename: "R0001235.HEIC" })], index: 0 });
+    press("c");
+    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+    expect(screen.getByText("Crop works with JPEG, DNG and PNG photos.").closest("[role='status']")).toBeTruthy();
+  });
+
+  it("toggles 100% zoom with Z once the preview has loaded", () => {
+    const restore = fakeLayout({ ".pv-stage": { width: 1000, height: 700 } });
+    try {
+      const { container } = renderViewer();
+      const zoom = screen.getByRole("button", { name: "Zoom to 100%" }) as HTMLButtonElement;
+      expect(zoom.disabled).toBe(true);
+      press("z");
+      expect(container.querySelector(".pv-stage")?.hasAttribute("data-zoomed")).toBe(false);
+
+      loadPreview(container);
+      const canvas = container.querySelector<HTMLElement>(".pv-canvas")!;
+      // Fitted into 968 x 668 (16 px breathing room).
+      expect(parseFloat(canvas.style.width)).toBeCloseTo(968, 0);
+      press("z");
+      expect(container.querySelector(".pv-stage")?.getAttribute("data-zoomed")).toBe("true");
+      expect(canvas.style.width).toBe("3200px");
+      expect(screen.getByRole("button", { name: "Fit to window" }).getAttribute("aria-pressed")).toBe("true");
+      press("Z");
+      expect(container.querySelector(".pv-stage")?.hasAttribute("data-zoomed")).toBe(false);
+    } finally {
+      restore();
+    }
+  });
+
+  it("pans a zoomed photo by dragging, staying inside its edges", () => {
+    const restore = fakeLayout({ ".pv-stage": { width: 1000, height: 700 } });
+    try {
+      const { container } = renderViewer();
+      loadPreview(container, 3000, 2000);
+      const stage = container.querySelector<HTMLElement>(".pv-stage")!;
+      fireEvent.doubleClick(stage, { clientX: 500, clientY: 350 });
+      const canvas = container.querySelector<HTMLElement>(".pv-canvas")!;
+      // Zoomed around the middle: (1000 - 3000) / 2 and (700 - 2000) / 2.
+      expect(canvas.style.transform).toBe("translate3d(-1000px, -650px, 0)");
+      fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 500, clientY: 350 });
+      fireEvent.pointerMove(stage, { pointerId: 1, clientX: 5000, clientY: 340 });
+      fireEvent.pointerUp(stage, { pointerId: 1, clientX: 5000, clientY: 340 });
+      expect(canvas.style.transform).toBe("translate3d(0px, -660px, 0)");
+    } finally {
+      restore();
+    }
+  });
+
+  it("keeps Tab inside the viewer", () => {
+    renderViewer();
+    const close = screen.getByRole("button", { name: "Close" });
+    // From the dialog itself, Shift+Tab wraps to the last control.
+    press("Tab", { shiftKey: true });
+    const dialog = screen.getByRole("dialog");
+    const focusables = Array.from(dialog.querySelectorAll<HTMLButtonElement>("button")).filter(
+      (b) => b.tabIndex >= 0 && !b.disabled,
+    );
+    expect(document.activeElement).toBe(focusables[focusables.length - 1]);
+    press("Tab");
+    expect(document.activeElement).toBe(focusables[0]);
+    expect(focusables).toContain(close);
+  });
+
+  it("asks the shell to close when nothing is left to show", () => {
+    const { props } = renderViewer({ items: [], index: 0 });
+    expect(props.onClose).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("clamps an index that ran past the end", () => {
+    renderViewer({ index: 9 });
+    expect(screen.getByText("3 of 3")).toBeTruthy();
+  });
+
+  it("gives focus back when it closes", () => {
+    const opener = document.createElement("button");
+    document.body.appendChild(opener);
+    opener.focus();
+    const { unmount } = renderViewer();
+    expect(document.activeElement).not.toBe(opener);
+    unmount();
+    expect(document.activeElement).toBe(opener);
+    opener.remove();
+  });
+});
