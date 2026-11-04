@@ -91,13 +91,19 @@ pub async fn cancel_transfer(state: State<'_, AppState>, job_id: String) -> CmdR
 }
 
 #[tauri::command]
-pub async fn delete_files(state: State<'_, AppState>, handles: Vec<u32>) -> CmdResult<DeleteOutcome> {
+pub async fn delete_files(
+    state: State<'_, AppState>,
+    handles: Vec<u32>,
+) -> CmdResult<DeleteOutcome> {
     let _ = (state, handles);
     todo!("tauri-shell agent")
 }
 
 #[tauri::command]
-pub async fn crop_and_save(state: State<'_, AppState>, request: CropRequest) -> CmdResult<CropResult> {
+pub async fn crop_and_save(
+    state: State<'_, AppState>,
+    request: CropRequest,
+) -> CmdResult<CropResult> {
     let _ = (state, request);
     todo!("tauri-shell agent")
 }
@@ -105,7 +111,11 @@ pub async fn crop_and_save(state: State<'_, AppState>, request: CropRequest) -> 
 /// Download the original into the cache (if needed) and open it with the default app
 /// (videos, RAW files). Returns the cached path.
 #[tauri::command]
-pub async fn open_original(app: AppHandle, state: State<'_, AppState>, handle: u32) -> CmdResult<String> {
+pub async fn open_original(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    handle: u32,
+) -> CmdResult<String> {
     let _ = (app, state, handle);
     todo!("tauri-shell agent")
 }

@@ -42,20 +42,37 @@ impl Cache {
     }
 
     /// Read an entry if present.
-    pub async fn get(&self, kind: CacheKind, camera_key: &str, file: &CameraFile) -> Option<Vec<u8>> {
+    pub async fn get(
+        &self,
+        kind: CacheKind,
+        camera_key: &str,
+        file: &CameraFile,
+    ) -> Option<Vec<u8>> {
         let _ = (kind, camera_key, file);
         todo!("media-transfer agent")
     }
 
     /// Write atomically (temp file + rename).
-    pub async fn put(&self, kind: CacheKind, camera_key: &str, file: &CameraFile, bytes: &[u8]) -> CoreResult<PathBuf> {
+    pub async fn put(
+        &self,
+        kind: CacheKind,
+        camera_key: &str,
+        file: &CameraFile,
+        bytes: &[u8],
+    ) -> CoreResult<PathBuf> {
         let _ = (kind, camera_key, file, bytes);
         todo!("media-transfer agent")
     }
 
     /// Return the cached bytes or run `make` exactly once even if many callers ask for the
     /// same entry concurrently (in-flight de-duplication); the result is stored on success.
-    pub async fn get_or_make<F, Fut>(&self, kind: CacheKind, camera_key: &str, file: &CameraFile, make: F) -> CoreResult<Vec<u8>>
+    pub async fn get_or_make<F, Fut>(
+        &self,
+        kind: CacheKind,
+        camera_key: &str,
+        file: &CameraFile,
+        make: F,
+    ) -> CoreResult<Vec<u8>>
     where
         F: FnOnce() -> Fut + Send,
         Fut: Future<Output = CoreResult<Vec<u8>>> + Send,

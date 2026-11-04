@@ -86,6 +86,8 @@ impl Settings {
 
 /// ~/Pictures/GRab (falls back to ~/GRab when there is no Pictures dir).
 pub fn default_destination_dir() -> String {
-    let base = dirs::picture_dir().or_else(dirs::home_dir).unwrap_or_else(|| ".".into());
+    let base = dirs::picture_dir()
+        .or_else(dirs::home_dir)
+        .unwrap_or_else(|| ".".into());
     base.join("GRab").to_string_lossy().into_owned()
 }

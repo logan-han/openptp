@@ -36,7 +36,11 @@ impl MediaService {
 
     /// Oriented JPEG thumbnail, or `None` when nothing can be produced (e.g. a video without
     /// a camera thumbnail).
-    pub async fn thumbnail(&self, cam: &dyn Camera, file: &CameraFile) -> CoreResult<Option<Vec<u8>>> {
+    pub async fn thumbnail(
+        &self,
+        cam: &dyn Camera,
+        file: &CameraFile,
+    ) -> CoreResult<Option<Vec<u8>>> {
         let _ = (cam, file);
         todo!("media-transfer agent")
     }
@@ -49,7 +53,12 @@ impl MediaService {
 
     /// Path to the complete original in the cache, downloading it (verified against
     /// `file.size`) when missing. Concurrent callers share one download.
-    pub async fn original(&self, cam: &dyn Camera, file: &CameraFile, cancel: &CancelToken) -> CoreResult<PathBuf> {
+    pub async fn original(
+        &self,
+        cam: &dyn Camera,
+        file: &CameraFile,
+        cancel: &CancelToken,
+    ) -> CoreResult<PathBuf> {
         let _ = (cam, file, cancel);
         todo!("media-transfer agent")
     }

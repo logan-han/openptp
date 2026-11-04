@@ -13,8 +13,8 @@
 
 use std::sync::Arc;
 
-use crate::cancel::CancelToken;
 use crate::camera::Camera;
+use crate::cancel::CancelToken;
 use crate::media::MediaService;
 use crate::model::{CameraFile, DeleteOutcome, TransferEvent, TransferOutcome, TransferRequest};
 
@@ -40,7 +40,11 @@ pub async fn run_transfer(
 
 /// Delete files from the camera one by one, collecting failures (protected, unsupported,
 /// disconnected). Forgets cache entries of deleted files.
-pub async fn delete_files(cam: &dyn Camera, media: &MediaService, files: &[CameraFile]) -> DeleteOutcome {
+pub async fn delete_files(
+    cam: &dyn Camera,
+    media: &MediaService,
+    files: &[CameraFile],
+) -> DeleteOutcome {
     let _ = (cam, media, files);
     todo!("media-transfer agent")
 }

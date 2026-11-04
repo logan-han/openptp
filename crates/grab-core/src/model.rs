@@ -114,14 +114,16 @@ impl FileFormat {
     /// Classify by extension (case-insensitive). PTP format codes are unreliable for RAW files,
     /// so the extension wins; callers may fall back to the PTP code when this returns `Other`.
     pub fn from_filename(name: &str) -> FileFormat {
-        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_ascii_lowercase())
+            .unwrap_or_default();
         match ext.as_str() {
             "jpg" | "jpeg" | "jpe" => FileFormat::Jpeg,
             "dng" => FileFormat::Dng,
-            "pef" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "raf" | "orf"
-            | "rw2" | "rwl" | "srw" | "x3f" | "3fr" | "iiq" | "erf" | "mef" | "mos" | "kdc" => {
-                FileFormat::Raw
-            }
+            "pef" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "raf"
+            | "orf" | "rw2" | "rwl" | "srw" | "x3f" | "3fr" | "iiq" | "erf" | "mef" | "mos"
+            | "kdc" => FileFormat::Raw,
             "heic" | "heif" | "hif" => FileFormat::Heif,
             "tif" | "tiff" => FileFormat::Tiff,
             "png" => FileFormat::Png,
@@ -181,7 +183,10 @@ pub struct CameraFile {
 impl CameraFile {
     /// Filename without extension: "R0001234".
     pub fn stem(&self) -> &str {
-        self.filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(&self.filename)
+        self.filename
+            .rsplit_once('.')
+            .map(|(s, _)| s)
+            .unwrap_or(&self.filename)
     }
 }
 
@@ -368,7 +373,11 @@ pub struct TransferOutcome {
 
 /// Streamed to the frontend over a Tauri channel while a transfer runs.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum TransferEvent {
     Started {
         job_id: String,
@@ -419,7 +428,12 @@ pub struct NormRect {
 }
 
 impl NormRect {
-    pub const FULL: NormRect = NormRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+    pub const FULL: NormRect = NormRect {
+        x: 0.0,
+        y: 0.0,
+        width: 1.0,
+        height: 1.0,
+    };
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -495,9 +509,16 @@ mod tests {
 
     #[test]
     fn transfer_event_serialises_tagged_camel_case() {
-        let ev = TransferEvent::Started { job_id: "j1".into(), file_count: 2, bytes_total: 10 };
+        let ev = TransferEvent::Started {
+            job_id: "j1".into(),
+            file_count: 2,
+            bytes_total: 10,
+        };
         let json = serde_json::to_string(&ev).unwrap();
-        assert_eq!(json, r#"{"type":"started","jobId":"j1","fileCount":2,"bytesTotal":10}"#);
+        assert_eq!(
+            json,
+            r#"{"type":"started","jobId":"j1","fileCount":2,"bytesTotal":10}"#
+        );
     }
 
     #[test]

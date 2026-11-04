@@ -40,7 +40,11 @@ pub trait Camera: Send + Sync {
 
     /// Every file (not folder) on `storage_id`, walking folders recursively from the root.
     /// Order is unspecified. `progress` is called at least once per folder.
-    async fn list_files(&self, storage_id: u32, progress: ProgressFn<'_>) -> CoreResult<Vec<CameraFile>>;
+    async fn list_files(
+        &self,
+        storage_id: u32,
+        progress: ProgressFn<'_>,
+    ) -> CoreResult<Vec<CameraFile>>;
 
     /// The thumbnail the camera keeps for an object (usually a ~160x120 JPEG, not rotated).
     /// `Ok(None)` when the camera has none or doesn't support thumbnails.
