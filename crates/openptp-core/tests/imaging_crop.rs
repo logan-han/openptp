@@ -12,7 +12,8 @@ use openptp_core::imaging::fixtures::{
     JpegFixtureOptions,
 };
 use openptp_core::imaging::{
-    crop_image, crop_source_size, embedded_thumbnail, exif_summary, CropParams,
+    crop_image, crop_source_size, dng_preview, embedded_thumbnail, exif_summary, render_jpeg,
+    CropParams,
 };
 use openptp_core::model::{FileFormat, NormRect};
 
@@ -528,7 +529,7 @@ fn the_crop_source_size_is_what_a_full_crop_comes_out_as() {
 }
 
 #[test]
-fn png_crops_have_no_metadata() {
+fn png_crops_without_a_profile_have_no_metadata() {
     let png = synthetic_png(100, 80, 17);
     let out = crop_image(&png, FileFormat::Png, &full(3, false)).unwrap();
     assert_eq!((out.width, out.height), (80, 100));
@@ -538,6 +539,107 @@ fn png_crops_have_no_metadata() {
         markers(&decode_rgb(&out.jpeg)),
         expected_markers(1, 3, false)
     );
+}
+
+#[test]
+fn png_crops_keep_their_icc_profile() {
+    // A wide-gamut screenshot, say: without its profile it would be read as sRGB.
+    let icc = icc_like(3144);
+    let png = png_with_icc(&synthetic_png(100, 80, 17), &icc);
+    let out = crop_image(&png, FileFormat::Png, &full(1, false)).unwrap();
+    assert_eq!((out.width, out.height), (80, 100));
+    assert_eq!(icc_of(&out.jpeg), Some(icc));
+    assert!(!has_segment(&out.jpeg, 0xE1, b"Exif\0"));
+}
+
+#[test]
+fn dng_crops_keep_the_profile_of_the_preview_the_viewer_showed() {
+    let icc = icc_like(3144);
+    let preview = synthetic_jpeg_with(
+        320,
+        200,
+        16,
+        &FixtureExif {
+            with_thumbnail: false,
+            ..FixtureExif::default()
+        },
+        &JpegFixtureOptions {
+            icc_profile: Some(icc.clone()),
+            ..JpegFixtureOptions::default()
+        },
+    );
+    let exif = FixtureExif {
+        orientation: 6,
+        ..FixtureExif::default()
+    };
+    let dng = synthetic_dng(&preview, 320, 200, &exif);
+
+    // The viewer shows the DNG's preview through render_jpeg, which keeps the profile.
+    let shown = render_jpeg(&dng_preview(&dng).unwrap().jpeg, 6, 3200, 90).unwrap();
+    assert_eq!(icc_of(&shown).as_ref(), Some(&icc));
+
+    let out = crop_image(
+        &dng,
+        FileFormat::Dng,
+        &params(
+            NormRect {
+                x: 0.1,
+                y: 0.2,
+                width: 0.5,
+                height: 0.5,
+            },
+            1,
+            false,
+            90,
+        ),
+    )
+    .unwrap();
+    assert_eq!(icc_of(&out.jpeg), Some(icc));
+    // The rest of the DNG crop's metadata is as before.
+    let exif = kamadak(&out.jpeg);
+    assert_eq!(kamadak_uint(&exif, Tag::Orientation, In::PRIMARY), Some(1));
+
+    // A preview without a profile still gives a crop without one.
+    let plain = synthetic_dng(
+        &synthetic_jpeg(
+            160,
+            100,
+            3,
+            &FixtureExif {
+                with_thumbnail: false,
+                ..FixtureExif::default()
+            },
+        ),
+        160,
+        100,
+        &FixtureExif::default(),
+    );
+    let out = crop_image(&plain, FileFormat::Dng, &full(0, false)).unwrap();
+    assert_eq!(icc_of(&out.jpeg), None);
+}
+
+#[test]
+fn pictures_too_large_to_decode_say_so() {
+    // 40,000 x 30,000 RGB needs 3.6 GB, more than OpenPTP decodes. The size is refused from
+    // the frame header, before anything that big is allocated.
+    let huge = claiming_size(
+        &synthetic_jpeg(64, 48, 22, &FixtureExif::default()),
+        40_000,
+        30_000,
+    );
+    let crop = crop_image(&huge, FileFormat::Jpeg, &full(0, false)).unwrap_err();
+    let preview = render_jpeg(&huge, 1, 3200, 85).unwrap_err();
+    for err in [crop, preview] {
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{err:?}");
+        assert!(err.message.contains("too large"), "{}", err.message);
+        assert!(!err.message.contains("damaged"), "{}", err.message);
+        assert!(err.detail.as_deref().unwrap().contains("Jpeg"), "{err:?}");
+    }
+    // A damaged picture is still called that.
+    let damaged = synthetic_jpeg(64, 48, 22, &FixtureExif::default());
+    let err = crop_image(&damaged[..400], FileFormat::Jpeg, &full(0, false)).unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Image);
+    assert!(err.message.contains("damaged"), "{}", err.message);
 }
 
 #[test]

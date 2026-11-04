@@ -108,10 +108,11 @@ fn rgb_thumbnail(tiff: &Tiff, ifd: &Ifd) -> Option<Vec<u8>> {
 /// Performance target: a 26 MP JPEG to a 3200 px preview in < 600 ms (release, Apple M1).
 ///
 /// The filter is Lanczos3, applied before the rotation so the rotation moves fewer pixels.
-/// "Without metadata" means no EXIF, XMP or thumbnails; a JPEG source's ICC profile (up to
-/// 64 KiB) is kept so wide-gamut pictures keep their colours. The fast path applies only to
-/// complete baseline/progressive JPEGs with one or three components and no EXIF rotation of
-/// their own. Orientation values outside 1..=8 are treated as 1.
+/// "Without metadata" means no EXIF, XMP or thumbnails; the source's ICC profile (a JPEG's
+/// APP2 segments or a PNG's iCCP chunk, up to 64 KiB) is kept so wide-gamut pictures keep
+/// their colours. The fast path applies only to complete baseline/progressive JPEGs with one
+/// or three components and no EXIF rotation of their own. Orientation values outside 1..=8
+/// are treated as 1. A picture too big to decode is `Err(Unsupported)` saying so.
 pub fn render_jpeg(
     source: &[u8],
     orientation: u16,
@@ -131,13 +132,9 @@ pub fn render_jpeg(
         return Ok(source.to_vec());
     }
 
-    let icc = match kind {
-        SourceKind::Jpeg => {
-            jpeg_meta::icc_profile(source).filter(|p| p.len() <= MAX_PREVIEW_ICC_LEN)
-        }
-        SourceKind::Png => None,
-    };
-    let img = raster::flatten(raster::decode(source, kind)?);
+    let (img, icc) = raster::decode_with_icc(source, kind)?;
+    let icc = icc.filter(|p| p.len() <= MAX_PREVIEW_ICC_LEN);
+    let img = raster::flatten(img);
     let (w, h) = raster::fit_within(img.width(), img.height(), max_edge);
     let img = if (w, h) == img.dimensions() {
         img

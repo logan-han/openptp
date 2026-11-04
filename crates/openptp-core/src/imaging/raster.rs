@@ -4,9 +4,14 @@
 //! Heavy loops are delegated to `image`, `fast_image_resize` and `jpeg-encoder` so they run
 //! at full speed even in debug builds of the app, where dependencies are optimised.
 
+use std::io::Cursor;
+
 use fast_image_resize::images::{Image, ImageRef};
 use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
-use image::{DynamicImage, GenericImageView, ImageFormat, Rgb, RgbImage};
+use image::{
+    DynamicImage, GenericImageView, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits,
+    Rgb, RgbImage,
+};
 use jpeg_encoder::{ColorType, Encoder, SamplingFactor};
 
 use super::jpeg_meta;
@@ -14,6 +19,15 @@ use crate::error::{CoreError, CoreResult};
 
 /// The largest width or height a baseline JPEG can describe.
 pub(crate) const MAX_JPEG_DIMENSION: u32 = 65_535;
+
+/// Most memory a decoded picture may take: 2 GiB, an RGB picture of about 715 MP. The image
+/// crate's default of 512 MiB stops at about 179 MP, below the 200 MP of some phone modes and
+/// the 400 MP of in-camera high-resolution shots.
+pub(crate) const MAX_DECODED_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+
+const TOO_LARGE: &str = "This picture is too large for OpenPTP to preview or crop. Copy it to the computer to open it in another app.";
+const UNREADABLE: &str =
+    "Couldn't read this picture. The file may be damaged or in an unsupported format.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SourceKind {
@@ -33,16 +47,51 @@ pub(crate) fn sniff(bytes: &[u8]) -> Option<SourceKind> {
 }
 
 pub(crate) fn decode(bytes: &[u8], kind: SourceKind) -> CoreResult<DynamicImage> {
+    decode_with_icc(bytes, kind).map(|(img, _)| img)
+}
+
+/// Decode a JPEG or PNG within [`decode_limits`], with its ICC profile: a JPEG's APP2
+/// ICC_PROFILE segments or a PNG's iCCP chunk. A picture too big for the limits is an
+/// `Unsupported` error that says so, not a damaged file.
+pub(crate) fn decode_with_icc(
+    bytes: &[u8],
+    kind: SourceKind,
+) -> CoreResult<(DynamicImage, Option<Vec<u8>>)> {
     let format = match kind {
         SourceKind::Jpeg => ImageFormat::Jpeg,
         SourceKind::Png => ImageFormat::Png,
     };
-    image::load_from_memory_with_format(bytes, format).map_err(|e| {
-        CoreError::image(
-            "Couldn't read this picture. The file may be damaged or in an unsupported format.",
-        )
-        .with_detail(format!("decoding {format:?}: {e}"))
-    })
+    let failed = |err: ImageError| decode_error(format, &err);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(decode_limits());
+    let mut decoder = reader.into_decoder().map_err(failed)?;
+    let icc = match kind {
+        SourceKind::Jpeg => jpeg_meta::icc_profile(bytes),
+        SourceKind::Png => decoder.icc_profile().ok().flatten(),
+    };
+    // What `ImageReader::decode` does: the picture itself counts against the allowance.
+    let mut allowance = decode_limits();
+    allowance.reserve(decoder.total_bytes()).map_err(failed)?;
+    decoder.set_limits(allowance).map_err(failed)?;
+    let img = DynamicImage::from_decoder(decoder).map_err(failed)?;
+    Ok((img, icc))
+}
+
+/// The most a decode may take: JPEG's own size limit each way, [`MAX_DECODED_BYTES`] in all.
+pub(crate) fn decode_limits() -> Limits {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_JPEG_DIMENSION);
+    limits.max_image_height = Some(MAX_JPEG_DIMENSION);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    limits
+}
+
+fn decode_error(format: ImageFormat, err: &ImageError) -> CoreError {
+    let detail = format!("decoding {format:?}: {err}");
+    match err {
+        ImageError::Limits(_) => CoreError::unsupported(TOO_LARGE).with_detail(detail),
+        _ => CoreError::image(UNREADABLE).with_detail(detail),
+    }
 }
 
 /// 8-bit RGB, or 8-bit grey for greyscale sources, ready to encode as JPEG. Transparent
@@ -494,6 +543,32 @@ mod tests {
             image::load_from_memory(&jpeg).unwrap(),
             DynamicImage::ImageLuma8(_)
         ));
+    }
+
+    #[test]
+    fn decodes_the_largest_photos_and_calls_anything_bigger_too_large() {
+        // A 200 MP phone picture and a 400 MP in-camera high-resolution shot, as 8-bit RGB.
+        for (width, height) in [(16_320u64, 12_240u64), (24_000, 16_000)] {
+            assert!(
+                decode_limits().reserve(width * height * 3).is_ok(),
+                "{width}x{height}"
+            );
+            // The image crate's own default stops short of them.
+            assert!(Limits::default().reserve(width * height * 3).is_err());
+        }
+        assert!(decode_limits().reserve(40_000 * 30_000 * 3).is_err());
+
+        let limit = ImageError::Limits(image::error::LimitError::from_kind(
+            image::error::LimitErrorKind::InsufficientMemory,
+        ));
+        let err = decode_error(ImageFormat::Jpeg, &limit);
+        assert_eq!(err.kind, crate::error::ErrorKind::Unsupported);
+        assert_eq!(err.message, TOO_LARGE);
+        let damaged = image::load_from_memory_with_format(b"\xFF\xD8\xFF", ImageFormat::Jpeg)
+            .expect_err("three bytes aren't a picture");
+        let err = decode_error(ImageFormat::Jpeg, &damaged);
+        assert_eq!(err.kind, crate::error::ErrorKind::Image);
+        assert_eq!(err.message, UNREADABLE);
     }
 
     #[test]

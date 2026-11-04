@@ -267,8 +267,17 @@ fn render_keeps_the_icc_profile_and_handles_grey_pictures() {
     let mut decoder = image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(&out)).unwrap();
     assert_eq!(
         image::ImageDecoder::icc_profile(&mut decoder).unwrap(),
-        Some(icc)
+        Some(icc.clone())
     );
+
+    // A PNG's iCCP profile too, so the preview shows the colours its crop will have.
+    let png = png_with_icc(&synthetic_png(120, 90, 2), &icc);
+    let out = render_jpeg(&png, 1, 60, 85).unwrap();
+    assert_eq!(decode_rgb(&out).dimensions(), (60, 45));
+    assert_eq!(icc_of(&out), Some(icc));
+    // A profile too big for a preview is left out rather than failing it.
+    let png = png_with_icc(&synthetic_png(120, 90, 2), &icc_like(70_000));
+    assert_eq!(icc_of(&render_jpeg(&png, 1, 60, 85).unwrap()), None);
 
     let grey = image::DynamicImage::ImageLuma8(image::GrayImage::from_fn(64, 48, |x, y| {
         image::Luma([(x * 3 + y) as u8])
