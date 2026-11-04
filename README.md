@@ -29,14 +29,25 @@ The GR IV has no USB mass-storage mode, so it never shows up as a drive. Over US
 
 ## Screenshots
 
-<!--
-Screenshots live in docs/images/ and are taken with the demo camera:
-![The grid with RAW+JPEG pairs and culling marks](docs/images/grid.png)
-![The viewer with the info panel](docs/images/viewer.png)
-![The crop editor with the 35 mm and 50 mm presets](docs/images/crop.png)
--->
+Everything on the camera in one grid, with RAW+JPEG pairs, picks, a reject and a selection ready to move:
 
-_Screenshots are on the way. Until then, the demo camera shows every feature._
+![The grid of photos on a GR IV, grouped by day, with three picks, one reject and three photos selected](docs/images/grid.png)
+
+The viewer, with the exposure details and the file in the info panel:
+
+![A photo in the full-screen viewer, marked as a pick, with the info panel open](docs/images/viewer.png)
+
+The crop editor framing a shot like the GR's 35 mm crop mode:
+
+![The crop editor with the 35 mm preset selected and the save panel beside the photo](docs/images/crop.png)
+
+A finished move that kept a protected photo on the camera and says why:
+
+![The transfer summary over the grid: four files moved, and one protected file copied but not deleted from the camera](docs/images/transfer.png)
+
+Connecting while macOS's Image Capture holds the camera:
+
+![The connect screen explaining that Image Capture has the camera, with a button to release it and connect](docs/images/connect.png)
 
 ## Install
 

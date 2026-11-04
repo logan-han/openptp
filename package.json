@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "e2e": "playwright test",
     "e2e:install": "playwright install webkit chromium",
+    "screenshots": "GRAB_SCREENSHOTS=1 playwright test e2e/screenshots.spec.ts --project=webkit && node scripts/optimise-png.mjs docs/images",
     "tauri": "tauri"
   },
   "dependencies": {

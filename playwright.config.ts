@@ -4,9 +4,12 @@ import { defineConfig } from "@playwright/test";
 // GRAB_E2E_PORT picks another port when 1420 is taken (for example by `pnpm tauri dev`).
 const port = Number(process.env.GRAB_E2E_PORT ?? 1420);
 const baseURL = `http://localhost:${port}`;
+// The README screenshots (e2e/screenshots.spec.ts) only run from `pnpm screenshots`.
+const screenshots = Boolean(process.env.GRAB_SCREENSHOTS);
 
 export default defineConfig({
   testDir: "e2e",
+  testIgnore: screenshots ? [] : ["**/screenshots.spec.ts"],
   outputDir: "test-results",
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
