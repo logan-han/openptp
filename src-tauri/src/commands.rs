@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use openptp_core::model::{
     CameraDetails, CameraSummary, Catalog, CatalogProgress, CropRequest, CropResult, DeleteOutcome,
-    Diagnostics, FileFormat, ItemMetadata, ReleaseReport, TransferEvent, TransferRequest,
+    Diagnostics, FileFormat, ItemMetadata, TransferEvent, TransferRequest,
 };
 use openptp_core::settings::Settings;
 use openptp_core::transfer::EmitFn;
@@ -25,7 +25,7 @@ use tauri_plugin_opener::OpenerExt;
 use tracing::{error, info};
 
 use crate::panic_guard::catch_panic;
-use crate::state::{self, run_blocking, AppState};
+use crate::state::{run_blocking, AppState};
 use crate::throttle::{ProgressThrottle, PROGRESS_INTERVAL};
 
 type CmdResult<T> = Result<T, CoreError>;
@@ -63,12 +63,6 @@ pub async fn disconnect_camera(state: State<'_, AppState>) -> CmdResult<()> {
 #[tauri::command]
 pub async fn camera_details(state: State<'_, AppState>) -> CmdResult<Option<CameraDetails>> {
     guarded("camera_details", state.camera_details()).await
-}
-
-/// Stop whatever system service holds cameras (macOS ptpcamerad, Linux gvfs).
-#[tauri::command]
-pub async fn release_system_hold() -> CmdResult<ReleaseReport> {
-    guarded("release_system_hold", state::release_system_hold()).await
 }
 
 /// Enumerate `storage_ids` (all media storages when empty), build items with the current

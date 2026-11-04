@@ -9,7 +9,6 @@ import type {
   DeleteOutcome,
   Diagnostics,
   ItemMetadata,
-  ReleaseReport,
   Settings,
   TransferEvent,
   TransferRequest,
@@ -25,6 +24,14 @@ export interface OpenedOriginal {
   revealed: boolean;
 }
 
+/** Why a media URL gave no picture, as the backend answered it (see src-tauri/src/protocol.rs). */
+export interface MediaProblem {
+  /** 404 means there is nothing to show for this file, and asking again won't change that. */
+  status: number;
+  /** A plain sentence for the user. */
+  message: string;
+}
+
 /**
  * Everything the UI needs from the outside world. `tauriBackend` talks to the Rust app;
  * `mockBackend` is an in-browser fake used by `pnpm dev` in a normal browser, unit tests and
@@ -38,7 +45,6 @@ export interface Backend {
   connectCamera(id: string, releaseSystemHold: boolean): Promise<CameraDetails>;
   disconnectCamera(): Promise<void>;
   cameraDetails(): Promise<CameraDetails | null>;
-  releaseSystemHold(): Promise<ReleaseReport>;
 
   /** storageIds [] = all media storages. */
   loadCatalog(storageIds: number[], onProgress: (p: CatalogProgress) => void): Promise<Catalog>;
@@ -70,6 +76,11 @@ export interface Backend {
    */
   thumbnailUrl(session: number, handle: number, cacheBuster: string): string;
   previewUrl(session: number, handle: number, cacheBuster: string): string;
+  /**
+   * Why a thumbnail or preview URL gave no picture, asking the backend again. Null when it
+   * answers with a picture this time, or can't say.
+   */
+  mediaProblem(url: string): Promise<MediaProblem | null>;
 
   onCamerasChanged(cb: (cameras: CameraSummary[]) => void): Promise<Unlisten>;
   onCameraDisconnected(cb: (e: CameraDisconnectedEvent) => void): Promise<Unlisten>;

@@ -15,9 +15,25 @@ interface Props {
   platform?: Platform;
 }
 
+/**
+ * How the core words an exclusive-access error when an app holds the camera, rather than the
+ * system's camera service or the file manager (`exclusive_access_by` in camera/ptp/errors.rs).
+ * OpenPTP never stops another app, so releasing the camera can't help.
+ */
+const APP_HOLDS_CAMERA = / is using the camera\. Quit it, then connect again\.$/;
+
+/** A detail made only of shell commands, as the core gives for a Linux permission error. */
+const COMMANDS = /^(echo|sudo) /;
+
 /** What went wrong connecting, and the one thing to do about it. */
 export function ConnectError({ cameraId, cameraName, error, platform = thisPlatform }: Props) {
-  if (error.kind === "exclusiveAccess") return <ExclusiveAccess cameraId={cameraId} error={error} />;
+  if (error.kind === "exclusiveAccess") {
+    return APP_HOLDS_CAMERA.test(error.message) ? (
+      <HeldByApp cameraId={cameraId} error={error} />
+    ) : (
+      <ExclusiveAccess cameraId={cameraId} error={error} />
+    );
+  }
   if (error.kind === "permissionDenied") return <PermissionDenied cameraId={cameraId} error={error} platform={platform} />;
   return (
     <div className="connect-error" role="alert" data-testid="connect-error">
@@ -83,14 +99,36 @@ function ExclusiveAccess({ cameraId, error }: { cameraId: string; error: ApiErro
   );
 }
 
+/** An app holds the camera: the core names it, and only quitting it frees the camera. */
+function HeldByApp({ cameraId, error }: { cameraId: string; error: ApiError }) {
+  return (
+    <div className="connect-error" role="alert" data-testid="connect-error-app">
+      <div className="connect-error-head">
+        <Unlock size={16} aria-hidden />
+        <h3>Another app is using the camera</h3>
+      </div>
+      <p>{error.message}</p>
+      <div className="connect-error-actions">
+        <button type="button" className="btn" onClick={() => void actions.connect(cameraId)}>
+          <RotateCw size={14} aria-hidden />
+          Try again
+        </button>
+      </div>
+      {error.detail ? <TechnicalDetails detail={error.detail} /> : null}
+    </div>
+  );
+}
+
 /**
  * The core explains a permission error in its message. On Linux the detail is exactly the
  * commands that add a udev rule, ready to paste into a terminal, so it is shown that way; on
- * other systems the detail is the technical error, which is nothing to run.
+ * other systems, or when it isn't commands, the detail is the technical error, which is
+ * nothing to run.
  */
 function PermissionDenied({ cameraId, error, platform }: { cameraId: string; error: ApiError; platform: Platform }) {
   const [copied, setCopied] = useState(false);
-  const commands = platform === "linux" ? (error.detail?.trim() ?? "") : "";
+  const detail = error.detail?.trim() ?? "";
+  const commands = platform === "linux" && COMMANDS.test(detail) ? detail : "";
   return (
     <div className="connect-error" role="alert" data-testid="connect-error-permission">
       <div className="connect-error-head">
@@ -117,8 +155,8 @@ function PermissionDenied({ cameraId, error, platform }: { cameraId: string; err
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
-      ) : error.detail?.trim() ? (
-        <TechnicalDetails detail={error.detail} />
+      ) : detail ? (
+        <TechnicalDetails detail={detail} />
       ) : null}
       <div className="connect-error-actions">
         <button type="button" className="btn" onClick={() => void actions.connect(cameraId)}>

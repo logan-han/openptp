@@ -438,3 +438,61 @@ async fn a_self_test_only_ever_uses_the_demo_camera() {
     assert_eq!(now.session, demo.session);
     state.shutdown().await;
 }
+
+#[tokio::test]
+async fn each_connection_copies_only_the_originals_it_downloaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let pictures = tmp.path().join("Pictures");
+    let (events, _) = recorder();
+    let state = AppState::new(AppPaths::under(tmp.path()), Settings::default(), events).unwrap();
+
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    let catalog = state.load_catalog(&[], &no_progress()).await.unwrap();
+    let handle = deletable_jpegs(&catalog.items)[0].primary;
+    // Opening the original downloads it into the cache. Connecting began a connection, so
+    // transfers may copy that download instead of asking the camera again.
+    let (file, cached) = state.original(handle).await.unwrap();
+    let camera_key = state.link().current().await.unwrap().camera.cache_key();
+    assert_eq!(
+        state.media().connection_original(&camera_key, &file).await,
+        Some(cached.clone()),
+        "a download during this connection counts as the camera's file"
+    );
+    let camera_bytes = std::fs::read(&cached).unwrap();
+
+    // Connecting again: the copy is still in the cache but no longer counts, even though the
+    // camera lists the same file in the same place.
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    state.load_catalog(&[], &no_progress()).await.unwrap();
+    let (_, files) = state.link().lookup(&[handle]).await.unwrap();
+    assert_eq!(files, std::slice::from_ref(&file));
+    assert!(cached.is_file());
+    assert_eq!(
+        state.media().connection_original(&camera_key, &file).await,
+        None,
+        "a download from an earlier connection never counts"
+    );
+
+    // The cached copy may be another photo's by now (a card formatted in the camera with
+    // numbering reset gives a new photo the old name, size and handle). A copy reads the
+    // camera instead.
+    let other_photo: Vec<u8> = camera_bytes.iter().map(|byte| !byte).collect();
+    std::fs::write(&cached, &other_photo).unwrap();
+    let copy = transfer(
+        &state,
+        TransferRequest {
+            handles: vec![handle],
+            mode: TransferMode::Copy,
+            destination_dir: pictures.to_string_lossy().into_owned(),
+            layout: FolderLayout::Flat,
+            conflict: ConflictPolicy::SkipIdentical,
+        },
+    )
+    .await;
+    assert_eq!((copy.copied, copy.failed), (1, 0), "{:?}", copy.failures);
+    assert!(
+        std::fs::read(&copy.saved_paths[0]).unwrap() == camera_bytes,
+        "the copy holds the camera's file, not the cached one"
+    );
+    state.shutdown().await;
+}

@@ -19,7 +19,6 @@ import {
   type FileFailure,
   type FileStatus,
   type ItemMetadata,
-  type ReleaseReport,
   type Settings,
   type TransferEvent,
   type TransferOutcome,
@@ -283,18 +282,17 @@ const CANT_DELETE = "This camera doesn't allow deleting files over USB.";
 const DISCONNECTED = "The camera was disconnected.";
 
 /**
- * The permission error the core gives on Linux: the explanation as the message and exactly
- * the commands to paste into a terminal as the detail.
+ * The permission error the core gives on Linux: the explanation as the message
+ * (`release::linux_permission_message`) and, as the detail, exactly the commands to paste
+ * into a terminal, on one line (`release::linux_permission_help`).
  */
 function linuxPermissionError(vendorId: number): ApiError {
   const vid = hex4(vendorId);
+  const rule = `SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="${vid}", TAG+="uaccess"`;
   return apiError(
     "permissionDenied",
-    `Linux only lets your user open a USB camera when a udev rule allows it. The OpenPTP .deb and .rpm packages install one for standard PTP and MTP cameras. For other installs, or a camera that rule doesn't cover, add a rule for this camera's maker (USB vendor ${vid}) with the commands below, then unplug the camera and plug it back in.`,
-    [
-      `echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="${vid}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-openptp-camera-${vid}.rules`,
-      "sudo udevadm control --reload-rules",
-    ].join("\n"),
+    `Your user isn't allowed to access the camera over USB. Linux needs a udev rule for this camera's maker (USB vendor ${vid}). The OpenPTP .deb and .rpm packages install one for standard PTP and MTP cameras; for other installs, or a camera that rule doesn't cover, run the command, then unplug the camera and plug it back in.`,
+    `echo '${rule}' | sudo tee /etc/udev/rules.d/60-openptp-camera-${vid}.rules > /dev/null && sudo udevadm control --reload-rules`,
   );
 }
 
@@ -723,7 +721,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
         if (!releaseSystemHold) {
           throw apiError(
             "exclusiveAccess",
-            "Another app is using the camera.",
+            platform === "linux"
+              ? "Another app, usually the file manager, has the camera open."
+              : "macOS's Image Capture service (ptpcamerad) is using the camera.",
             platform === "linux"
               ? "LIBUSB_ERROR_BUSY: interface 0 claimed by gvfsd-gphoto2 (pid 2231)"
               : "kIOReturnExclusiveAccess (0xe00002c5): UsbExclusiveOwner = ptpcamerad (pid 523)",
@@ -748,17 +748,6 @@ export function createMockBackend(options: MockOptions): MockBackend {
       await sleep(60);
       if (!connected) return null;
       return details();
-    },
-
-    async releaseSystemHold(): Promise<ReleaseReport> {
-      await sleep(500);
-      const released = exclusiveArmed;
-      exclusiveArmed = false;
-      if (!released) return { actions: [], released: false };
-      return {
-        actions: [platform === "linux" ? "Unmounted the camera from gvfs (gvfsd-gphoto2)" : "Stopped ptpcamerad (pid 523)"],
-        released: true,
-      };
     },
 
     async loadCatalog(storageIds, onProgress): Promise<Catalog> {
@@ -972,6 +961,11 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
     thumbnailUrl: (_session, handle) => mediaUrl(handle, "thumb"),
     previewUrl: (_session, handle) => mediaUrl(handle, "preview"),
+    async mediaProblem(url) {
+      await sleep(20);
+      // The only picture the mock fails to give is the broken one for files without a picture.
+      return url === BROKEN_IMAGE ? { status: 404, message: "There's no picture for this file." } : null;
+    },
 
     async onCamerasChanged(cb) {
       return camerasChanged.on(cb);

@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use openptp_core::cache::Cache;
 use openptp_core::camera::discovery::{self, HotplugHandle};
-use openptp_core::camera::{release, OpenOptions, ProgressFn};
+use openptp_core::camera::{OpenOptions, ProgressFn};
 use openptp_core::media::MediaService;
 use openptp_core::model::{
     CameraDetails, CameraFile, CameraSummary, Catalog, CropRequest, CropResult, DeleteOutcome,
-    Diagnostics, ItemMetadata, ReleaseReport, TransferRequest, DEMO_CAMERA_ID,
+    Diagnostics, ItemMetadata, TransferRequest, DEMO_CAMERA_ID,
 };
 use openptp_core::settings::Settings;
 use openptp_core::transfer::{self, EmitFn};
@@ -198,8 +198,13 @@ impl AppState {
         let media = Arc::clone(&self.media);
         self.link
             .connect(move || async move {
-                // The previous connection is closed by now, its transfers stopped.
-                start_connection_epoch(&media);
+                // The previous connection is closed by now, its transfers stopped. Originals
+                // cached before this point stop counting as the camera's files: one cached
+                // during an earlier connection can belong to another photo with the same
+                // name, size and handle (a card formatted in the camera with numbering reset,
+                // or another card), so copies, moves and crops that delete the original
+                // download it again. Every attempt counts, even when the open then fails.
+                media.begin_connection();
                 discovery::open_camera(&id, &opts).await
             })
             .await
@@ -470,25 +475,9 @@ impl AppState {
     }
 }
 
-/// A new connection starts a new epoch of cached originals. One cached during an earlier
-/// connection can belong to another photo that has the same name, size and handle (a card
-/// formatted in the camera with numbering reset, or another card of the same camera), so only
-/// originals downloaded from now on may be the source of a copy or crop that ends in deleting
-/// from the camera. Called once per connect attempt, after the previous connection has been
-/// closed and before the next camera opens.
-fn start_connection_epoch(media: &MediaService) {
-    // MediaService's connection epoch, from openptp-core, starts here.
-    let _ = media;
-}
-
 /// Real cameras on USB. Enumeration blocks, so it runs on the blocking pool.
 pub async fn list_usb_cameras() -> CoreResult<Vec<CameraSummary>> {
     run_blocking(discovery::list_cameras).await?
-}
-
-/// Stop whatever system service holds cameras (macOS `ptpcamerad`, Linux gvfs).
-pub async fn release_system_hold() -> CoreResult<ReleaseReport> {
-    run_blocking(release::release_system_hold).await?
 }
 
 /// Evict cached originals beyond `limit_mb` and anything older than [`CACHE_MAX_AGE_DAYS`].

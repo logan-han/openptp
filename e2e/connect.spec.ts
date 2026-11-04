@@ -46,13 +46,13 @@ test.describe("connecting", () => {
       const panel = page.getByTestId("connect-error-permission");
       await expect(panel).toBeVisible();
       await expect(panel.getByRole("heading", { name: "OpenPTP isn't allowed to use the camera" })).toBeVisible();
-      await expect(panel).toContainText("Linux only lets your user open a USB camera when a udev rule allows it.");
+      await expect(panel).toContainText("Linux needs a udev rule for this camera's maker");
       const help = page.getByTestId("permission-help");
       await expect(help).toContainText("udevadm control --reload-rules");
-      // Every line runs as it is in a terminal: no explanation, no error text.
-      const lines = (await help.textContent())?.split("\n") ?? [];
-      expect(lines.length).toBeGreaterThan(0);
-      for (const line of lines) expect(line).toMatch(/^(echo|sudo) /);
+      // One line that runs as it is in a terminal: no explanation, no error text.
+      const text = (await help.textContent()) ?? "";
+      expect(text).not.toContain("\n");
+      for (const command of text.split(" && ")) expect(command).toMatch(/^(echo|sudo) /);
       await expect(panel.getByRole("button", { name: "Copy" })).toBeVisible();
       await expect(panel.getByRole("button", { name: "Try again" })).toBeVisible();
       await snap(page, testInfo, "connect-permission");

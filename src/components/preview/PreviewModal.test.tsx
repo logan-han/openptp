@@ -323,15 +323,50 @@ describe("PreviewModal", () => {
     expect(screen.getByRole("img", { name: "Loading preview" })).toBeTruthy();
   });
 
-  it("offers a retry when the preview fails", () => {
+  it("offers a retry when the preview fails", async () => {
     const { container } = renderViewer();
     fireEvent.error(previewImg(container)!);
-    expect(screen.getByText("Couldn't load the preview.")).toBeTruthy();
+    expect(await screen.findByText("Couldn't load the preview.")).toBeTruthy();
+    expect(mockApi.mediaProblem).toHaveBeenCalledWith(
+      `openptp://localhost/7/preview/104?v=${encodeURIComponent("12345678-IMG_1235.JPG")}`,
+    );
+    expect(screen.getByText("The camera may be busy or unplugged. Try again in a moment.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(screen.queryByText("Couldn't load the preview.")).toBeNull();
     expect(previewImg(container)?.getAttribute("src")).toBe(
       `openptp://localhost/7/preview/104?v=${encodeURIComponent("12345678-IMG_1235.JPG~retry1")}`,
     );
+  });
+
+  it("says why the backend can't show a preview, with no retry that can't help", async () => {
+    const tooLarge = "This picture is too large for OpenPTP to preview or crop. Copy it to the computer to open it in another app.";
+    mockApi.mediaProblem.mockResolvedValueOnce({ status: 404, message: tooLarge });
+    const { container } = renderViewer();
+    fireEvent.error(previewImg(container)!);
+    expect(await screen.findByText(tooLarge)).toBeTruthy();
+    expect(screen.getByText("Couldn't load the preview.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText(/camera may be busy/)).toBeNull();
+  });
+
+  it("offers a retry when the backend's reason is worth trying again for", async () => {
+    mockApi.mediaProblem.mockResolvedValueOnce({ status: 500, message: "The camera didn't respond in time." });
+    const { container } = renderViewer();
+    fireEvent.error(previewImg(container)!);
+    expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByText("The camera may be busy or unplugged. Try again in a moment.")).toBeTruthy();
+  });
+
+  it("offers a retry when the backend doesn't say why in time", () => {
+    vi.useFakeTimers();
+    mockApi.mediaProblem.mockReturnValueOnce(new Promise(() => {}));
+    const { container } = renderViewer();
+    fireEvent.error(previewImg(container)!);
+    expect(screen.queryByText("Couldn't load the preview.")).toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1000);
+    });
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   });
 
   it("waits briefly before requesting the preview while flicking through photos", () => {

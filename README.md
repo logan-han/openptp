@@ -101,7 +101,7 @@ To stop Photos opening every time you plug the camera in, open Image Capture wit
 
 ### Linux
 
-- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If OpenPTP says it doesn't have permission, unplug the camera and plug it back in. If it still says so, run the one-line rule for your camera that its message shows.
+- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If OpenPTP says it doesn't have permission, unplug the camera and plug it back in. If it still says so, run the one-line command its message shows, then unplug the camera and plug it back in once more.
 - The AppImage can't install that rule; [add it by hand](packaging/linux/README.md) once.
 - If OpenPTP says the camera is in use, your file manager has probably mounted it. **Release camera and connect** unmounts it for you. If that doesn't work, click the eject button next to the camera in the file manager's sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
 

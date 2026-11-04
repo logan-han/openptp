@@ -392,8 +392,16 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     const response = await fetch(url, { cache: "no-store" });
     d.status = response.status;
     d.contentType = response.headers.get("content-type");
-    d.body = await response.text();
+    const body = await response.text();
+    d.body = body;
     check(response.status === 404, `status ${response.status}, expected 404`);
+    // The viewer asks why a preview failed this way, and shows a 404's sentence.
+    const problem = await api.mediaProblem(url);
+    d.problem = problem;
+    check(
+      problem !== null && problem.status === 404 && problem.message !== "" && problem.message === body.trim(),
+      `the backend's reason came back as ${JSON.stringify(problem)}`,
+    );
   });
 
   await run.step("copy-two-items", async (d) => {

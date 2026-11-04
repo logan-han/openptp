@@ -32,7 +32,7 @@ If the camera appears there but not in OpenPTP, see the sections below, then [th
 
 **What OpenPTP does.** When OpenPTP finds the camera taken, it says so and offers **Release camera and connect**. That stops `ptpcamerad`, which runs as you so no admin password is needed, and opens the camera immediately. macOS restarts the service about a second later, but by then OpenPTP has the camera. To release it automatically every time, tick **Do this automatically** next to that button, or turn on **Release the camera from Image Capture automatically** in Settings. Once you disconnect in OpenPTP, macOS can use the camera again.
 
-Also quit Photos, Image Capture and any other photo app that is importing from the camera, or it will hold on to it.
+OpenPTP only ever stops your own `ptpcamerad`. When another app holds the camera, such as a photo editor that is importing from it, OpenPTP names that app and leaves it alone: quit it, then connect again. Also quit Photos and Image Capture while they're importing from the camera, or they will hold on to it.
 
 **Doing it by hand.** To see what's holding the camera:
 
@@ -64,13 +64,13 @@ Linux only lets root open USB devices unless a udev rule says otherwise. OpenPTP
 - **Using the AppImage?** Install the rule once by hand: [packaging/linux/README.md](../packaging/linux/README.md).
 - **Signed in over SSH or remote desktop?** The rule applies to the session at the computer, not to remote sessions.
 - **Distro without systemd-logind?** Use the group-based rule described in [packaging/linux/README.md](../packaging/linux/README.md#systems-without-systemd-logind).
-- **A camera the rule doesn't cover?** The rule matches cameras with a standard Still Image (PTP) interface and the MTP devices libmtp knows, which misses some cameras that only offer MTP. OpenPTP's permission message then shows a rule for your camera's maker (its USB vendor ID), with a **Copy** button: run it in a terminal, then unplug the camera and plug it back in.
+- **A camera the rule doesn't cover?** The rule matches cameras with a standard Still Image (PTP) interface and the MTP devices libmtp knows, which misses some cameras that only offer MTP. OpenPTP's permission message then shows one command line that adds a rule for your camera's maker (its USB vendor ID) and reloads the rules, with a **Copy** button: run it in a terminal, then unplug the camera and plug it back in.
 
 To check the rule worked, find the camera's bus and device numbers with `lsusb`, then run `getfacl /dev/bus/usb/001/007` (with your numbers). Your user should be listed with `rw-`.
 
 ## Camera in use by another app (Linux)
 
-Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by OpenPTP. OpenPTP offers **Release camera and connect**, which unmounts it from gvfs (tick **Do this automatically**, or turn on **Release the camera from the file manager automatically** in Settings, to skip the question). It doesn't stop KDE's KIO. If that doesn't work:
+Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by OpenPTP. OpenPTP offers **Release camera and connect**, which unmounts this camera from gvfs and stops your file manager's helper (`gvfsd-gphoto2`, `gvfsd-mtp` or a KIO worker) if it still has the camera open (tick **Do this automatically**, or turn on **Release the camera from the file manager automatically** in Settings, to skip the question). Other cameras and phones stay mounted. It doesn't stop KDE's KIO daemon (`kiod`), which serves more than cameras, or any other app: OpenPTP names what holds the camera instead. If that doesn't work:
 
 - **GNOME and other gvfs desktops**: click the eject button next to the camera in the Files sidebar, or unmount it from a terminal:
 

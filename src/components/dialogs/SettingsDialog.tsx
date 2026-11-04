@@ -17,7 +17,7 @@ const CONFLICTS: { value: ConflictPolicy; label: string; explain: string }[] = [
     value: "skipIdentical",
     label: "Skip it if it's the same file",
     explain:
-      "A file with the same name and size is treated as already imported and left alone (Move checks it matches before deleting from the camera). A different file with the same name is kept alongside, with a number added.",
+      "A file OpenPTP imported before (same name, size and time taken) is left alone, and so is one with the same name and the same contents. A different file with the same name is kept alongside, with a number added. Move checks the copy matches before deleting from the camera.",
   },
   {
     value: "rename",
@@ -27,7 +27,7 @@ const CONFLICTS: { value: ConflictPolicy; label: string; explain: string }[] = [
   {
     value: "overwrite",
     label: "Replace it",
-    explain: "The file from the camera replaces the one in the folder.",
+    explain: "The file from the camera replaces the one in the folder, but never one that a running transfer saved.",
   },
 ];
 

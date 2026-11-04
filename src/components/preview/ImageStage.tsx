@@ -7,6 +7,7 @@ import { RefreshCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, Ref } from "react";
 
+import { api } from "../../lib/api";
 import type { PhotoItem } from "../../lib/types";
 import { clamp, fitSize } from "./cropMath";
 import type { Point, Size } from "./cropMath";
@@ -39,10 +40,19 @@ export interface ImageStageProps {
 const FIT_INSET = 16;
 /** Spinners only appear for slow loads. */
 const SPINNER_DELAY_MS = 300;
+/** How long a failed preview waits for the backend to say why before offering a retry. */
+const PROBLEM_WAIT_MS = 1000;
 
 interface LoadState {
   status: "loading" | "loaded" | "error";
   size: Size | null;
+}
+
+/** What the backend said about a preview URL that gave no picture. */
+interface Problem {
+  url: string;
+  /** Its sentence when nothing can be shown for the file (a 404: too large, damaged, gone). */
+  message: string | null;
 }
 
 function naturalSize(img: HTMLImageElement): Size | null {
@@ -62,6 +72,7 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
   const [requested, setRequested] = useState(previewable && loadDelay <= 0);
   const [thumb, setThumb] = useState<LoadState>({ status: "loading", size: null });
   const [preview, setPreview] = useState<LoadState & { instant: boolean }>({ status: "loading", size: null, instant: false });
+  const [problem, setProblem] = useState<Problem | null>(null);
   const [zoomed, setZoomed] = useState(false);
   const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
   const [dragging, setDragging] = useState(false);
@@ -193,6 +204,15 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
     setRequested(true);
   };
 
+  // An <img> can't tell why it failed, so ask the backend. A 404 means nothing can be shown
+  // for this file and asking again won't change that, so its reason replaces the retry.
+  const explain = (url: string) => {
+    void api.mediaProblem(url).then(
+      (found) => setProblem({ url, message: found?.status === 404 && found.message ? found.message : null }),
+      () => setProblem({ url, message: null }),
+    );
+  };
+
   let canvasStyle: CSSProperties;
   if (isZoomed && zoomSize) {
     canvasStyle = {
@@ -213,6 +233,10 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
   const thumbUrl = thumbnailSrc(session, item);
   const previewUrl = previewable && requested ? previewSrc(session, item, attempt) : null;
   const previewLoaded = preview.status === "loaded";
+  const previewFailed = previewable && preview.status === "error";
+  const explained = problem !== null && problem.url === previewUrl;
+  const waitedForReason = useDelayedFlag(previewFailed && !explained, PROBLEM_WAIT_MS);
+  const reason = explained ? problem.message : null;
 
   return (
     <div
@@ -264,7 +288,10 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
               const size = naturalSize(e.currentTarget);
               setPreview((p) => (p.status === "loaded" ? p : { status: "loaded", size, instant: false }));
             }}
-            onError={() => setPreview({ status: "error", size: null, instant: false })}
+            onError={() => {
+              setPreview({ status: "error", size: null, instant: false });
+              explain(previewUrl);
+            }}
           />
         ) : null}
       </div>
@@ -277,21 +304,27 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
 
       {!previewable && placeholder ? <div className="pv-stage-centre">{placeholder}</div> : null}
 
-      {previewable && preview.status === "error" ? (
+      {previewFailed && (explained || waitedForReason) ? (
         <div className="pv-stage-centre">
-          <StateCard
-            tone="error"
-            icon={<TriangleAlert size={22} />}
-            title="Couldn't load the preview."
-            actions={
-              <button type="button" className="pv-btn" onClick={retry}>
-                <RefreshCw size={15} aria-hidden="true" />
-                Retry
-              </button>
-            }
-          >
-            The camera may be busy or unplugged. Try again in a moment.
-          </StateCard>
+          {reason ? (
+            <StateCard tone="error" icon={<TriangleAlert size={22} />} title="Couldn't load the preview.">
+              {reason}
+            </StateCard>
+          ) : (
+            <StateCard
+              tone="error"
+              icon={<TriangleAlert size={22} />}
+              title="Couldn't load the preview."
+              actions={
+                <button type="button" className="pv-btn" onClick={retry}>
+                  <RefreshCw size={15} aria-hidden="true" />
+                  Retry
+                </button>
+              }
+            >
+              The camera may be busy or unplugged. Try again in a moment.
+            </StateCard>
+          )}
         </div>
       ) : null}
     </div>

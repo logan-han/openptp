@@ -47,7 +47,6 @@ pub fn run() {
             commands::connect_camera,
             commands::disconnect_camera,
             commands::camera_details,
-            commands::release_system_hold,
             commands::load_catalog,
             commands::item_metadata,
             commands::start_transfer,

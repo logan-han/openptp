@@ -36,7 +36,6 @@ export const tauriBackend: Backend = {
   connectCamera: (id, releaseSystemHold) => call("connect_camera", { id, releaseSystemHold }),
   disconnectCamera: () => call("disconnect_camera"),
   cameraDetails: () => call("camera_details"),
-  releaseSystemHold: () => call("release_system_hold"),
 
   loadCatalog: (storageIds, onProgress) => {
     const channel = new Channel<CatalogProgress>();
@@ -67,6 +66,16 @@ export const tauriBackend: Backend = {
 
   thumbnailUrl: (session, handle, v) => mediaUrl("thumb", session, handle, v),
   previewUrl: (session, handle, v) => mediaUrl("preview", session, handle, v),
+  mediaProblem: async (url) => {
+    try {
+      // A failure carries a plain sentence as its body and is never cached.
+      const response = await fetch(url, { cache: "no-store" });
+      if (response.ok) return null;
+      return { status: response.status, message: (await response.text()).trim() };
+    } catch {
+      return null;
+    }
+  },
 
   onCamerasChanged: (cb) => listen("cameras-changed", (e) => cb(e.payload as never)),
   onCameraDisconnected: (cb) => listen("camera-disconnected", (e) => cb(e.payload as never)),

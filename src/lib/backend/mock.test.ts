@@ -121,11 +121,11 @@ describe("mock backend", () => {
     expect(err.kind).toBe("permissionDenied");
     expect(err.message).toContain("udev rule");
     expect(err.message).toContain("unplug the camera and plug it back in");
-    const lines = (err.detail ?? "").split("\n");
-    expect(lines.length).toBeGreaterThan(0);
-    for (const line of lines) expect(line).toMatch(/^(echo|sudo) /);
-    expect(err.detail).toContain('ATTR{idVendor}=="1209"');
-    expect(err.detail).toContain("udevadm");
+    // As release::linux_permission_help gives it: one line, so pasting it never feeds the
+    // second command to sudo's password prompt.
+    expect(err.detail).toBe(
+      `echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1209", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-openptp-camera-1209.rules > /dev/null && sudo udevadm control --reload-rules`,
+    );
   });
 
   it("reports permission problems elsewhere with a technical detail only", async () => {
