@@ -1,0 +1,19 @@
+[workspace]
+resolver = "2"
+members = ["crates/grab-core", "src-tauri"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90"
+license = "MIT"
+repository = "https://github.com/logan-han/grab"
+
+[profile.dev.package."*"]
+# Image decoding/encoding is painfully slow unoptimised; keep deps fast in dev builds.
+opt-level = 2
+
+[profile.release]
+lto = "thin"
+codegen-units = 4
+strip = true

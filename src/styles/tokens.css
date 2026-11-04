@@ -1,0 +1,98 @@
+/*
+ * Design tokens shared by every component. Photo-first: neutral greys so pictures carry the
+ * colour, one warm accent for primary actions, red only for destructive actions and rejects.
+ * Components must use these variables, never raw colours.
+ */
+:root {
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Inter, Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, "Cascadia Mono", "DejaVu Sans Mono", monospace;
+
+  --radius-lg: 12px;
+  --radius: 8px;
+  --radius-sm: 5px;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-lg: 15px;
+  --text-xl: 20px;
+
+  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+
+  --titlebar-height: 52px;
+  /* Space for the macOS traffic lights when the title bar is overlaid. */
+  --traffic-light-inset: 0px;
+
+  /* Dark (default) */
+  --bg: #111112;
+  --bg-elev: #19191b;
+  --bg-elev-2: #222225;
+  --bg-hover: #2a2a2e;
+  --bg-active: #333338;
+  --border: #2c2c30;
+  --border-strong: #3d3d43;
+  --text: #ededef;
+  --text-dim: #a3a3ab;
+  --text-faint: #6d6d76;
+  --accent: #f2a33a;
+  --accent-hover: #ffb44f;
+  --accent-contrast: #1d1203;
+  --accent-soft: rgba(242, 163, 58, 0.16);
+  --danger: #ef5350;
+  --danger-hover: #ff6b68;
+  --danger-soft: rgba(239, 83, 80, 0.16);
+  --success: #3ccf7a;
+  --warning: #f5b83d;
+  --info: #7aa7ff;
+  --pick: #3ccf7a;
+  --reject: #ef5350;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px #7aa7ff;
+  --selection: #7aa7ff;
+  --selection-soft: rgba(122, 167, 255, 0.18);
+  --shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  --scrim: rgba(0, 0, 0, 0.55);
+  --viewer-bg: #0b0b0c;
+}
+
+:root[data-theme="light"] {
+  --bg: #f4f4f5;
+  --bg-elev: #ffffff;
+  --bg-elev-2: #f0f0f2;
+  --bg-hover: #e8e8eb;
+  --bg-active: #dcdce0;
+  --border: #e1e1e5;
+  --border-strong: #c9c9cf;
+  --text: #19191c;
+  --text-dim: #55555d;
+  --text-faint: #8b8b93;
+  --accent: #d9851a;
+  --accent-hover: #c27412;
+  --accent-contrast: #ffffff;
+  --accent-soft: rgba(217, 133, 26, 0.14);
+  --danger: #d93b38;
+  --danger-hover: #c22f2c;
+  --danger-soft: rgba(217, 59, 56, 0.12);
+  --success: #1f9d55;
+  --warning: #b7791f;
+  --info: #2f6fdf;
+  --pick: #1f9d55;
+  --reject: #d93b38;
+  --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px #2f6fdf;
+  --selection: #2f6fdf;
+  --selection-soft: rgba(47, 111, 223, 0.14);
+  --shadow: 0 12px 40px rgba(0, 0, 0, 0.16);
+  --scrim: rgba(0, 0, 0, 0.35);
+  --viewer-bg: #1a1a1c;
+}
+
+:root[data-platform="macos"] {
+  --traffic-light-inset: 78px;
+}

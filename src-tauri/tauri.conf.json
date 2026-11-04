@@ -1,0 +1,68 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "GRab",
+  "version": "0.1.0",
+  "identifier": "life.han.grab",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "GRab",
+        "width": 1280,
+        "height": 840,
+        "minWidth": 920,
+        "minHeight": 600,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "dragDropEnabled": false
+      }
+    ],
+    "security": {
+      "csp": {
+        "default-src": "'self'",
+        "img-src": "'self' grab: http://grab.localhost data: blob:",
+        "media-src": "'self' grab: http://grab.localhost blob:",
+        "style-src": "'self' 'unsafe-inline'",
+        "script-src": "'self'",
+        "connect-src": "ipc: http://ipc.localhost grab: http://grab.localhost",
+        "font-src": "'self' data:"
+      }
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["app", "dmg", "deb", "rpm", "appimage"],
+    "category": "Photography",
+    "shortDescription": "Move, cull and crop photos straight off your camera",
+    "longDescription": "GRab connects to PTP/MTP cameras such as the Ricoh GR IV over USB. Browse and preview what's on the camera, move photos to your computer (copy, verify, then delete), delete the bad ones in place, and crop before saving.",
+    "copyright": "Copyright © 2026 Logan Han",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    },
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/lib/udev/rules.d/60-grab-camera.rules": "../packaging/linux/60-grab-camera.rules"
+        }
+      },
+      "rpm": {
+        "files": {
+          "/usr/lib/udev/rules.d/60-grab-camera.rules": "../packaging/linux/60-grab-camera.rules"
+        }
+      }
+    }
+  }
+}

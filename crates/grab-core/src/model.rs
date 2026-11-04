@@ -1,0 +1,522 @@
+//! Data types shared by the core, the Tauri commands and (mirrored in `src/lib/types.ts`)
+//! the frontend. Everything is serialised camelCase. Keep this file and `types.ts` in sync.
+//!
+//! Dates are strings: `YYYY-MM-DDTHH:MM:SS` in camera local time (PTP datetimes carry no
+//! reliable zone), optionally followed by an offset such as `+10:00` when the camera gave one.
+
+use serde::{Deserialize, Serialize};
+
+/// The id the app uses for the built-in demo camera.
+pub const DEMO_CAMERA_ID: &str = "demo";
+
+// ---------------------------------------------------------------------------------------------
+// Cameras & storages
+// ---------------------------------------------------------------------------------------------
+
+/// A camera that can be connected (from USB enumeration, no session needed).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraSummary {
+    /// Stable for the life of the USB connection: `usb-<location id hex>` or `demo`.
+    pub id: String,
+    pub manufacturer: Option<String>,
+    /// Product string, e.g. "RICOH GR IV". Falls back to "Camera (25fb:2123)".
+    pub model: String,
+    pub serial: Option<String>,
+    pub vendor_id: u16,
+    pub product_id: u16,
+    /// Human description of the negotiated link, e.g. "USB 2.0 (480 Mbit/s)".
+    pub usb_speed: Option<String>,
+    /// True when the link is USB 1.1 or slower (bad cable / port); UI shows a warning.
+    pub slow_link: bool,
+    pub is_demo: bool,
+    /// True for models we know and test against (Ricoh GR III/IIIx/IV families).
+    pub known_model: bool,
+}
+
+/// What the connected camera can do over USB, from its PTP DeviceInfo.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Capabilities {
+    /// DeleteObject (0x100B). Without it "Move" degrades to "Copy" and "Delete" is disabled.
+    pub can_delete: bool,
+    /// GetPartialObject (0x101B) or GetPartialObject64 (0x95C1).
+    pub can_partial_read: bool,
+    /// GetThumb (0x100A).
+    pub can_thumbnail: bool,
+    /// SendObjectInfo + SendObject.
+    pub can_upload: bool,
+    /// Every supported operation code as "0x100B"-style hex, for the diagnostics view.
+    pub supported_operations: Vec<String>,
+    /// PTP vendor extension description, e.g. "microsoft.com: 1.0".
+    pub vendor_extension: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StorageKind {
+    Internal,
+    Removable,
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageSummary {
+    /// PTP StorageID, e.g. 0x00010001 (SD) or 0x00080001 (GR IV internal memory).
+    pub id: u32,
+    /// Friendly label: "SD card", "Internal memory", or the camera's description.
+    pub label: String,
+    pub kind: StorageKind,
+    pub capacity_bytes: u64,
+    pub free_bytes: u64,
+    pub read_only: bool,
+    /// False for non-photo stores such as the GR's read-only "Software License" store.
+    /// Hidden in the UI unless `Settings::show_hidden_storages`.
+    pub is_media: bool,
+}
+
+/// Everything known about the connected camera.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraDetails {
+    pub summary: CameraSummary,
+    /// DeviceInfo.DeviceVersion, e.g. "1.11".
+    pub firmware: Option<String>,
+    pub battery_percent: Option<u8>,
+    pub capabilities: Capabilities,
+    pub storages: Vec<StorageSummary>,
+    /// Bumps on every successful connect; part of every media URL so the webview never shows a
+    /// stale image from a previous session.
+    pub session: u64,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Files & catalogue
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileFormat {
+    Jpeg,
+    Dng,
+    /// Other RAW formats (PEF, CR3, NEF, ARW, RAF, ORF, RW2, ...).
+    Raw,
+    Heif,
+    Tiff,
+    Png,
+    Video,
+    Audio,
+    Other,
+}
+
+impl FileFormat {
+    /// Classify by extension (case-insensitive). PTP format codes are unreliable for RAW files,
+    /// so the extension wins; callers may fall back to the PTP code when this returns `Other`.
+    pub fn from_filename(name: &str) -> FileFormat {
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        match ext.as_str() {
+            "jpg" | "jpeg" | "jpe" => FileFormat::Jpeg,
+            "dng" => FileFormat::Dng,
+            "pef" | "cr2" | "cr3" | "crw" | "nef" | "nrw" | "arw" | "srf" | "sr2" | "raf" | "orf"
+            | "rw2" | "rwl" | "srw" | "x3f" | "3fr" | "iiq" | "erf" | "mef" | "mos" | "kdc" => {
+                FileFormat::Raw
+            }
+            "heic" | "heif" | "hif" => FileFormat::Heif,
+            "tif" | "tiff" => FileFormat::Tiff,
+            "png" => FileFormat::Png,
+            "mov" | "mp4" | "m4v" | "avi" | "mts" | "m2ts" | "3gp" | "mkv" => FileFormat::Video,
+            "wav" | "mp3" | "m4a" | "aac" => FileFormat::Audio,
+            _ => FileFormat::Other,
+        }
+    }
+
+    pub fn is_raw(self) -> bool {
+        matches!(self, FileFormat::Dng | FileFormat::Raw)
+    }
+
+    pub fn is_image(self) -> bool {
+        matches!(
+            self,
+            FileFormat::Jpeg
+                | FileFormat::Dng
+                | FileFormat::Raw
+                | FileFormat::Heif
+                | FileFormat::Tiff
+                | FileFormat::Png
+        )
+    }
+
+    /// Whether GRab can render a preview / crop for this format.
+    pub fn is_previewable(self) -> bool {
+        matches!(self, FileFormat::Jpeg | FileFormat::Dng | FileFormat::Png)
+    }
+}
+
+/// One file (PTP object that is not a folder) on the camera.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraFile {
+    pub handle: u32,
+    pub storage_id: u32,
+    /// Parent folder handle, normalised so the storage root is always 0
+    /// (the GR IV reports 0xFFFFFFFF for root objects).
+    pub parent: u32,
+    /// Folder path below the storage root, `/`-separated, no leading slash: "DCIM/102RICOH".
+    pub folder: String,
+    /// "R0001234.JPG"
+    pub filename: String,
+    pub format: FileFormat,
+    pub size: u64,
+    pub captured_at: Option<String>,
+    pub modified_at: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// PTP ProtectionStatus says read-only (the "protect" flag set in the camera).
+    pub protected: bool,
+    /// ObjectInfo advertises a thumbnail.
+    pub has_thumbnail: bool,
+}
+
+impl CameraFile {
+    /// Filename without extension: "R0001234".
+    pub fn stem(&self) -> &str {
+        self.filename.rsplit_once('.').map(|(s, _)| s).unwrap_or(&self.filename)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ItemKind {
+    Photo,
+    Video,
+    Other,
+}
+
+/// One tile in the grid: a shot, possibly made of several files (RAW + JPEG pair).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhotoItem {
+    /// "<storage_id>:<primary handle>", unique within a session.
+    pub id: String,
+    pub storage_id: u32,
+    pub folder: String,
+    /// Shared stem, e.g. "R0001234".
+    pub base_name: String,
+    pub kind: ItemKind,
+    pub captured_at: Option<String>,
+    /// Handle used for thumbnail/preview/crop: the JPEG if present, else the RAW, else first file.
+    pub primary: u32,
+    /// All files of this shot, primary first.
+    pub files: Vec<CameraFile>,
+    pub total_size: u64,
+    /// Any file is write-protected.
+    pub protected: bool,
+    pub has_raw: bool,
+    pub has_jpeg: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogProgress {
+    pub storage_id: u32,
+    /// Objects (files + folders) inspected so far on this storage.
+    pub scanned: u32,
+    pub folders_scanned: u32,
+    pub current_folder: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Catalog {
+    pub session: u64,
+    pub items: Vec<PhotoItem>,
+    pub file_count: u32,
+    pub storages: Vec<StorageSummary>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CatalogOptions {
+    /// Group RAW + JPEG files that share a stem in the same folder into one item.
+    pub pair_raw_jpeg: bool,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Metadata
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExifSummary {
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub lens: Option<String>,
+    pub focal_length_mm: Option<f32>,
+    pub focal_length_35mm: Option<u32>,
+    pub f_number: Option<f32>,
+    /// Formatted, e.g. "1/250" or "2.5\"".
+    pub exposure_time: Option<String>,
+    pub iso: Option<u32>,
+    pub exposure_bias: Option<f32>,
+    pub captured_at: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    /// EXIF orientation 1..=8.
+    pub orientation: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemMetadata {
+    pub file: CameraFile,
+    pub exif: Option<ExifSummary>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Transfers, deletes, edits
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum TransferMode {
+    Copy,
+    /// Copy, verify, then delete from the camera.
+    Move,
+}
+
+/// Sub-folder layout under the destination folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FolderLayout {
+    /// Everything straight into the destination folder.
+    Flat,
+    /// `2026-11-04/` from the capture date (falls back to modified date, then today).
+    #[default]
+    ByDate,
+    /// `2026/2026-11-04/`
+    ByYearThenDate,
+    /// Keep the camera folder name: `102RICOH/`
+    CameraFolders,
+}
+
+/// What to do when the destination file already exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictPolicy {
+    /// Same name and same size: treat as already imported (Copy skips it; Move verifies the
+    /// bytes match before deleting the camera copy). Different size: keep both by renaming.
+    #[default]
+    SkipIdentical,
+    /// Always keep both: "R0001234-1.JPG".
+    Rename,
+    /// Replace the existing file.
+    Overwrite,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferRequest {
+    /// File handles (not item ids). The frontend expands items to all their files.
+    pub handles: Vec<u32>,
+    pub mode: TransferMode,
+    pub destination_dir: String,
+    pub layout: FolderLayout,
+    pub conflict: ConflictPolicy,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum FileStatus {
+    Copied,
+    /// Copied, verified and deleted from the camera.
+    Moved,
+    /// Already at the destination (SkipIdentical) and left alone.
+    Skipped,
+    /// Copied but the camera refused the delete (protected / unsupported).
+    CopiedNotDeleted,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileFailure {
+    pub handle: u32,
+    pub filename: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TransferOutcome {
+    pub job_id: String,
+    pub mode: TransferMode,
+    pub copied: u32,
+    pub moved: u32,
+    pub skipped: u32,
+    pub not_deleted: u32,
+    pub failed: u32,
+    pub bytes_transferred: u64,
+    pub cancelled: bool,
+    pub destination_dir: String,
+    pub failures: Vec<FileFailure>,
+    /// Handles that no longer exist on the camera (moved). The UI drops them from the grid.
+    pub removed_handles: Vec<u32>,
+    /// Local paths written (or found identical), in request order.
+    pub saved_paths: Vec<String>,
+}
+
+/// Streamed to the frontend over a Tauri channel while a transfer runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum TransferEvent {
+    Started {
+        job_id: String,
+        file_count: u32,
+        bytes_total: u64,
+    },
+    Progress {
+        job_id: String,
+        /// 0-based index of the file being transferred.
+        file_index: u32,
+        file_count: u32,
+        current_file: String,
+        bytes_done: u64,
+        bytes_total: u64,
+        file_bytes_done: u64,
+        file_bytes_total: u64,
+    },
+    FileDone {
+        job_id: String,
+        handle: u32,
+        filename: String,
+        status: FileStatus,
+        path: Option<String>,
+        message: Option<String>,
+    },
+    Finished {
+        job_id: String,
+        outcome: TransferOutcome,
+    },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeleteOutcome {
+    pub deleted: Vec<u32>,
+    pub failed: Vec<FileFailure>,
+}
+
+/// Rectangle in normalised coordinates (0..=1) of the image *as displayed*: after EXIF
+/// orientation, then `rotate_quarter_turns`, then `flip_horizontal`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormRect {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl NormRect {
+    pub const FULL: NormRect = NormRect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 };
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CropRequest {
+    /// Source file handle: a JPEG, or a DNG (its embedded preview is used).
+    pub handle: u32,
+    pub rect: NormRect,
+    /// Clockwise quarter turns 0..=3 applied after EXIF orientation.
+    pub rotate_quarter_turns: u8,
+    /// Mirror left-right, applied after the rotation.
+    pub flip_horizontal: bool,
+    /// JPEG quality 1..=100.
+    pub quality: u8,
+    pub destination_dir: String,
+    /// Output file name; default "<stem><crop suffix>.jpg". Never overwrites: renames on clash.
+    pub file_name: Option<String>,
+    /// Files to delete from the camera after the crop is safely written (usually all files of
+    /// the item for "Save crop & delete original"). Empty keeps the originals.
+    pub delete_handles: Vec<u32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CropResult {
+    pub path: String,
+    pub width: u32,
+    pub height: u32,
+    pub deleted: Vec<u32>,
+    pub delete_failures: Vec<FileFailure>,
+}
+
+// ---------------------------------------------------------------------------------------------
+// System helpers & diagnostics
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReleaseReport {
+    /// Plain-English list of what was done, e.g. "Stopped ptpcamerad (pid 523)".
+    pub actions: Vec<String>,
+    /// Something was found holding the camera and was stopped/unmounted.
+    pub released: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Diagnostics {
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub log_path: Option<String>,
+    pub cache_dir: Option<String>,
+    pub camera: Option<CameraDetails>,
+    /// Last lines of the log file, oldest first.
+    pub recent_log: Vec<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn formats_from_extension() {
+        assert_eq!(FileFormat::from_filename("R0001234.JPG"), FileFormat::Jpeg);
+        assert_eq!(FileFormat::from_filename("R0001234.DNG"), FileFormat::Dng);
+        assert_eq!(FileFormat::from_filename("IMGP0001.PEF"), FileFormat::Raw);
+        assert_eq!(FileFormat::from_filename("R0001235.MOV"), FileFormat::Video);
+        assert_eq!(FileFormat::from_filename("README"), FileFormat::Other);
+        assert!(FileFormat::Dng.is_raw());
+        assert!(FileFormat::Jpeg.is_previewable());
+    }
+
+    #[test]
+    fn transfer_event_serialises_tagged_camel_case() {
+        let ev = TransferEvent::Started { job_id: "j1".into(), file_count: 2, bytes_total: 10 };
+        let json = serde_json::to_string(&ev).unwrap();
+        assert_eq!(json, r#"{"type":"started","jobId":"j1","fileCount":2,"bytesTotal":10}"#);
+    }
+
+    #[test]
+    fn stem_strips_extension() {
+        let f = CameraFile {
+            handle: 1,
+            storage_id: 1,
+            parent: 0,
+            folder: "DCIM/100RICOH".into(),
+            filename: "R0001234.JPG".into(),
+            format: FileFormat::Jpeg,
+            size: 1,
+            captured_at: None,
+            modified_at: None,
+            width: None,
+            height: None,
+            protected: false,
+            has_thumbnail: true,
+        };
+        assert_eq!(f.stem(), "R0001234");
+    }
+}

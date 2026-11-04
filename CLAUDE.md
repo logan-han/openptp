@@ -1,0 +1,19 @@
+# GRab
+
+Tauri 2 app (Rust + React/TS) to move, cull and crop photos on PTP/MTP cameras (Ricoh GR IV first) on macOS and Linux. Read `docs/ARCHITECTURE.md` before changing anything.
+
+## Commands
+
+- Rust: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all`
+- Frontend: `pnpm install`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm e2e` (Playwright against the mock backend)
+- App: `pnpm tauri dev`, `pnpm tauri build`
+- Hardware check (read-only): `cargo run -p grab-core --example probe`
+- Cargo may not be on PATH in non-interactive shells: `export PATH="$HOME/.cargo/bin:$PATH"`.
+
+## Conventions
+
+- Australian English in UI text, docs and comments. No em-dashes.
+- `crates/grab-core/src/model.rs` + `settings.rs` are the source of truth for types; keep `src/lib/types.ts` in sync.
+- UI colours, spacing and type come from `src/styles/tokens.css` variables only.
+- User-facing errors: plain sentences in `CoreError.message`, technical detail in `CoreError.detail`.
+- Never delete from a camera before the local copy is verified (see "Data safety rules" in the architecture doc).

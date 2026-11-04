@@ -1,0 +1,26 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Node / Vite
+node_modules/
+/dist/
+*.local
+.vite/
+
+# Tauri
+/src-tauri/gen/schemas/
+/src-tauri/target/
+
+# Tests
+/test-results/
+/playwright-report/
+/blob-report/
+/e2e/.screenshots/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.swp

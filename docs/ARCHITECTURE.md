@@ -1,0 +1,92 @@
+# GRab architecture
+
+GRab is a desktop app (macOS + Linux) for getting photos off a USB camera, built for the Ricoh GR IV: browse what's on the camera, preview, **move** (copy, verify, delete), delete bad shots in place, and crop before saving. Think OpenMTP, but for PTP cameras.
+
+## Why this exists
+
+The GR IV has no USB mass-storage mode. It speaks PTP (Picture Transfer Protocol, with MTP extensions in "MTP" mode) over a USB Still Image interface. Windows has a full MTP shell integration; macOS only offers Image Capture/Photos (via `ptpcamerad`), and Linux relies on gvfs/KIO, which are flaky with this camera (libmtp issue #392: DNG transfers fail in MTP mode).
+
+## Stack
+
+| Layer | Tech |
+|---|---|
+| USB + PTP | [`mtp-rs`](https://github.com/vdavid/mtp-rs) 0.37, pure Rust on `nusb` (no libusb/libgphoto2) |
+| Core logic | `crates/grab-core` (Rust library, no UI) |
+| App shell | Tauri 2 (`src-tauri`) |
+| UI | React 19 + TypeScript + Vite, zustand, @tanstack/react-virtual, lucide-react |
+
+## Layout
+
+```
+crates/grab-core/src/
+  model.rs            shared serde types (mirrored in src/lib/types.ts)
+  error.rs            CoreError { kind, message, detail } (serialised to the UI)
+  cancel.rs           CancelToken
+  camera/mod.rs       Camera trait (async) + OpenOptions
+  camera/ptp.rs       PtpCamera: real cameras via mtp-rs PtpDevice/PtpSession
+  camera/mock.rs      MockCamera: a folder on disk (demo mode, tests)
+  camera/discovery.rs list_cameras, open_camera, watch_cameras (hotplug)
+  camera/release.rs   free the camera from ptpcamerad (macOS) / gvfs (Linux)
+  catalog.rs          files -> grid items (RAW+JPEG pairing, sorting)
+  imaging/            pure byte-in/byte-out image code: crop, EXIF, DNG previews, thumbs, fixtures
+  cache.rs            on-disk cache (thumbs, previews, metadata, originals)
+  media.rs            MediaService: thumbnail/preview/original/metadata pipelines
+  naming.rs           destination folders, filename sanitising, conflict resolution
+  transfer.rs         copy/move jobs, delete
+  editing.rs          crop-and-save orchestration
+  settings.rs         Settings (JSON in the app config dir)
+  demo.rs             generated demo photos
+src-tauri/src/
+  lib.rs              builder: logging, state, hotplug, grab:// protocol, commands
+  commands.rs         #[tauri::command]s (the UI contract)
+  protocol.rs         grab://localhost/<session>/{thumb,preview}/<handle>
+  state.rs, events.rs
+src/
+  lib/types.ts        TS mirror of model.rs/settings.rs
+  lib/backend/        Backend interface; tauri.ts (real) and mock.ts (in-browser fake)
+  lib/api.ts          picks the backend
+  components/preview/ viewer + crop editor (contract in preview/types.ts)
+  styles/tokens.css   design tokens
+```
+
+## Contracts
+
+- **Rust <-> UI types**: `model.rs` + `settings.rs` are the source of truth, `src/lib/types.ts` mirrors them (camelCase via serde).
+- **Commands**: `src-tauri/src/commands.rs`. Tauri maps snake_case args to camelCase in JS. Errors reject with `ApiError` (`{kind, message, detail}`).
+- **Events**: `cameras-changed` (payload `CameraSummary[]`), `camera-disconnected` (`{id, reason}`).
+- **Streaming**: `load_catalog` and `start_transfer` take a Tauri `Channel` for progress.
+- **Media URLs**: `grab://localhost/<session>/thumb/<handle>?v=<size-filename>` and `.../preview/...`. `session` changes on every connect, so the webview never shows a stale image.
+
+## Ricoh GR IV facts (from libgphoto2 PRs #1305/#1306 and libmtp #392)
+
+- USB `25fb:2123`, one interface, class 06/01/01 (Still Image), bulk OUT 0x01, bulk IN 0x81, interrupt IN 0x82, 512-byte packets (USB 2.0 High Speed). Firmware 1.11 seen in the field.
+- Has a USB connection setting (MTP or PTP); both present the same Still Image interface.
+- Storages: internal memory (53 GB, e.g. `0x00080001`), SD card (`0x00010001`), and on the GR III a read-only "Software License" store (generic hierarchical) that is not media.
+- Files live in `DCIM/1xxRICOH/` (e.g. `R0001234.JPG`, `R0001234.DNG`, `.MOV`). One user had 1,910 files in internal memory.
+- **Root objects report ParentObject = 0xFFFFFFFF** (the "ask for root" sentinel) instead of 0. Normalise to 0.
+- **Refuses the class Device Reset request (0x66)** with a pipe error. If a host process died mid data phase, the camera keeps pushing the rest, and every reply is one transaction late. `mtp-rs` drains leftover data on OpenSession (#43). A USB port reset is the last resort.
+- **macOS `ptpcamerad`** claims the interface at plug-in and starts cataloguing. SIP prevents unloading it; `killall -9 ptpcamerad` works without root, and launchd relaunches it about 1 s later. Killing it mid-catalogue is exactly what strands a data phase.
+- The GR III (MTP mode) did *not* list DeleteObject (0x100B) or SendObject. **Always gate delete/move on DeviceInfo.OperationsSupported** and explain when the camera can't delete over USB. GetPartialObject (0x101B) and GetThumb (0x100A) were supported.
+
+## Data safety rules
+
+1. Delete from the camera only after the local copy is complete, fsynced, size-verified and renamed into place.
+2. Write `.<name>.grab-part` then rename; clean up temp files on failure or cancel.
+3. Never overwrite unless the user picked Overwrite.
+4. Crop never touches the original unless "delete original" was chosen, and only after the crop is on disk.
+5. Read-only diagnostics (`examples/probe.rs`) never write to the camera.
+
+## Concurrency
+
+PTP is one transaction at a time. `mtp-rs` sessions serialise operations internally. Downloads use GetPartialObject windows (when supported) so previews and thumbnails can interleave with a running transfer and cancellation never interrupts a data phase. The UI limits concurrent thumbnail requests and prioritises visible tiles.
+
+## Platform notes
+
+- **macOS**: exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera" (stops `ptpcamerad` and retries the open in a tight loop). `UsbExclusiveOwner` in the IORegistry names the holder.
+- **Linux**: permission errors need a udev rule (`packaging/linux/60-grab-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let GRab stop `gvfsd-gphoto2`/`gvfsd-mtp`.
+
+## Testing without a camera
+
+- `MockCamera` + `demo.rs` give a realistic fake GR IV for Rust tests and the in-app demo camera.
+- `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives.
+- `cargo run -p grab-core --example probe` is the first thing to run against real hardware.
