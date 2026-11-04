@@ -42,26 +42,34 @@
     "shortDescription": "Move, cull and crop photos straight off your camera",
     "longDescription": "GRab connects to PTP/MTP cameras such as the Ricoh GR IV over USB. Browse and preview what's on the camera, move photos to your computer (copy, verify, then delete), delete the bad ones in place, and crop before saving.",
     "copyright": "Copyright © 2026 Logan Han",
+    "publisher": "Logan Han",
+    "homepage": "https://github.com/logan-han/grab",
     "icon": [
       "icons/32x32.png",
+      "icons/64x64.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
+      "icons/icon.png",
       "icons/icon.icns",
       "icons/icon.ico"
     ],
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "11.0",
+      "signingIdentity": "-"
     },
     "linux": {
       "deb": {
+        "section": "graphics",
         "files": {
           "/usr/lib/udev/rules.d/60-grab-camera.rules": "../packaging/linux/60-grab-camera.rules"
-        }
+        },
+        "postInstallScript": "../packaging/linux/post-install.sh"
       },
       "rpm": {
         "files": {
           "/usr/lib/udev/rules.d/60-grab-camera.rules": "../packaging/linux/60-grab-camera.rules"
-        }
+        },
+        "postInstallScript": "../packaging/linux/post-install.sh"
       }
     }
   }

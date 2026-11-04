@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>GRab</title>
+  <!--
+    GRab app icon. Source of truth for every generated icon: run scripts/generate-icons.sh
+    after editing.
+
+    Layout follows the macOS app icon grid: a 824 px continuous-corner square (corner
+    parameter 185.4 px) centred on a 1024 px canvas, leaving 100 px for the drop shadow.
+    The tile is the camera's matte graphite front; the lens carries an amber ring in the
+    app's accent colour. Keep shapes bold: the lens and ring must still read at 16 px.
+  -->
+  <defs>
+    <path id="tile" d="M383.41 100 L640.59 100 C722.19 100 763 100 799.79 112.14 L806.92 113.89 C854.88 131.34 892.66 169.12 910.11 217.08 L911.86 224.21 C924 261 924 301.81 924 383.41 L924 640.59 C924 722.19 924 763 911.86 799.79 L910.11 806.92 C892.66 854.88 854.88 892.66 806.92 910.11 L799.79 911.86 C763 924 722.19 924 640.59 924 L383.41 924 C301.81 924 261 924 224.21 911.86 L217.08 910.11 C169.12 892.66 131.34 854.88 113.89 806.92 L112.14 799.79 C100 763 100 722.19 100 640.59 L100 383.41 C100 301.81 100 261 112.14 224.21 L113.89 217.08 C131.34 169.12 169.12 131.34 217.08 113.89 L224.21 112.14 C261 100 301.81 100 383.41 100 Z"/>
+    <clipPath id="tile-clip">
+      <use href="#tile"/>
+    </clipPath>
+    <clipPath id="glass-clip">
+      <circle cx="512" cy="512" r="172"/>
+    </clipPath>
+
+    <!-- Matte graphite front, lit from above. -->
+    <linearGradient id="tile-fill" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#46464e"/>
+      <stop offset="0.45" stop-color="#2a2a30"/>
+      <stop offset="1" stop-color="#18181b"/>
+    </linearGradient>
+    <!-- Rim light, strongest along the top edge, so the tile stays defined on a dark dock. -->
+    <linearGradient id="tile-edge" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffffff" stop-opacity="0.42"/>
+      <stop offset="0.3" stop-color="#ffffff" stop-opacity="0.12"/>
+      <stop offset="0.8" stop-color="#ffffff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#ffffff" stop-opacity="0.16"/>
+    </linearGradient>
+    <filter id="tile-shadow" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="10" stdDeviation="10" flood-color="#000000" flood-opacity="0.3"/>
+    </filter>
+
+    <!-- Lens barrel: brushed metal bezel. -->
+    <linearGradient id="bezel" x1="0" y1="206" x2="0" y2="818" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#9a9aa3"/>
+      <stop offset="0.42" stop-color="#55555d"/>
+      <stop offset="1" stop-color="#1f1f23"/>
+    </linearGradient>
+    <filter id="lens-shadow" x="-25%" y="-25%" width="150%" height="155%" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="16" stdDeviation="18" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+
+    <!-- Amber ring in the app accent colour. -->
+    <linearGradient id="ring" x1="0" y1="250" x2="0" y2="774" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#ffc867"/>
+      <stop offset="0.5" stop-color="#f2a33a"/>
+      <stop offset="1" stop-color="#d47a12"/>
+    </linearGradient>
+    <linearGradient id="ring-highlight" x1="0" y1="250" x2="0" y2="774" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fff4dc" stop-opacity="0.9"/>
+      <stop offset="0.4" stop-color="#fff4dc" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Inner barrel and coated glass. -->
+    <linearGradient id="barrel" x1="0" y1="296" x2="0" y2="728" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#0c0c0e"/>
+      <stop offset="1" stop-color="#232328"/>
+    </linearGradient>
+    <radialGradient id="glass" cx="512" cy="512" r="172" fx="478" fy="470" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#2b3956"/>
+      <stop offset="0.35" stop-color="#151c2b"/>
+      <stop offset="0.75" stop-color="#07090e"/>
+      <stop offset="1" stop-color="#020203"/>
+    </radialGradient>
+    <filter id="soft" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <filter id="softer" x="-50%" y="-50%" width="200%" height="200%">
+      <feGaussianBlur stdDeviation="2"/>
+    </filter>
+
+    <!-- AF assist lamp. -->
+    <radialGradient id="lamp" cx="774" cy="250" r="28" fx="766" fy="242" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4a4a52"/>
+      <stop offset="1" stop-color="#0b0b0d"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Tile -->
+  <use href="#tile" fill="url(#tile-fill)" filter="url(#tile-shadow)"/>
+  <use href="#tile" fill="none" stroke="url(#tile-edge)" stroke-width="6" clip-path="url(#tile-clip)"/>
+
+  <!-- AF assist lamp -->
+  <circle cx="774" cy="250" r="28" fill="url(#lamp)"/>
+  <circle cx="774" cy="250" r="28" fill="none" stroke="#000000" stroke-opacity="0.5" stroke-width="3"/>
+
+  <!-- Lens -->
+  <circle cx="512" cy="512" r="306" fill="url(#bezel)" filter="url(#lens-shadow)"/>
+  <g fill="none" stroke="#ffffff" stroke-opacity="0.07" stroke-width="2">
+    <circle cx="512" cy="512" r="298"/>
+    <circle cx="512" cy="512" r="290"/>
+    <circle cx="512" cy="512" r="282"/>
+    <circle cx="512" cy="512" r="274"/>
+  </g>
+  <circle cx="512" cy="512" r="304" fill="none" stroke="#ffffff" stroke-opacity="0.18" stroke-width="3"/>
+
+  <!-- Amber ring -->
+  <circle cx="512" cy="512" r="266" fill="#0d0d0f"/>
+  <circle cx="512" cy="512" r="262" fill="url(#ring)"/>
+  <circle cx="512" cy="512" r="259" fill="none" stroke="url(#ring-highlight)" stroke-width="5"/>
+
+  <!-- Inner barrel -->
+  <circle cx="512" cy="512" r="216" fill="url(#barrel)"/>
+  <circle cx="512" cy="512" r="214" fill="none" stroke="#000000" stroke-opacity="0.6" stroke-width="5"/>
+  <circle cx="512" cy="512" r="194" fill="none" stroke="#ffffff" stroke-opacity="0.08" stroke-width="3"/>
+
+  <!-- Glass -->
+  <circle cx="512" cy="512" r="172" fill="url(#glass)"/>
+  <g clip-path="url(#glass-clip)">
+    <circle cx="512" cy="512" r="118" fill="#000000" fill-opacity="0.35"/>
+    <circle cx="512" cy="512" r="118" fill="none" stroke="#9fb4ff" stroke-opacity="0.1" stroke-width="3"/>
+    <ellipse cx="452" cy="440" rx="104" ry="62" transform="rotate(-38 452 440)" fill="#ffffff" fill-opacity="0.16" filter="url(#soft)"/>
+    <path d="M635.64 545.13 A128 128 0 0 1 545.13 635.64" fill="none" stroke="#a78bff" stroke-opacity="0.45" stroke-width="10" stroke-linecap="round" filter="url(#softer)"/>
+    <circle cx="446" cy="444" r="21" fill="#ffffff" fill-opacity="0.9" filter="url(#softer)"/>
+    <circle cx="592" cy="590" r="8" fill="#ffffff" fill-opacity="0.35"/>
+  </g>
+</svg>

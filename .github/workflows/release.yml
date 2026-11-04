@@ -1,0 +1,201 @@
+# Builds GRab for macOS and Linux and attaches the bundles to a draft GitHub release.
+#
+# Push a tag (git tag v0.1.0 && git push origin v0.1.0) or run the workflow by hand. The tag
+# must match the version in src-tauri/tauri.conf.json, package.json and Cargo.toml. Review the
+# draft on the Releases page, then publish it.
+#
+# macOS builds are ad-hoc signed unless the optional Apple secrets below are set:
+#   Signing:       APPLE_CERTIFICATE (base64 .p12, one line), APPLE_CERTIFICATE_PASSWORD,
+#                  APPLE_SIGNING_IDENTITY (optional, defaults to "Developer ID Application")
+#   Notarisation:  APPLE_ID, APPLE_PASSWORD (app-specific password), APPLE_TEAM_ID
+#             or:  APPLE_API_ISSUER, APPLE_API_KEY (key ID), APPLE_API_KEY_P8 (.p8 contents)
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Never cancel a release half way through uploading; queue a second run instead.
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  draft:
+    name: Draft release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the version numbers agree
+        id: version
+        run: |
+          app=$(jq -r .version src-tauri/tauri.conf.json)
+          npm=$(jq -r .version package.json)
+          cargo=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          echo "tauri.conf.json $app, package.json $npm, Cargo.toml $cargo"
+          if [ "$app" != "$npm" ] || [ "$app" != "$cargo" ]; then
+            echo "::error::Set the same version in src-tauri/tauri.conf.json, package.json and Cargo.toml."
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$app" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the app version $app (expected v$app)."
+            exit 1
+          fi
+          echo "tag=v$app" >> "$GITHUB_OUTPUT"
+
+      - name: Create or reuse the draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          # A tag that already exists must point at this commit, or the release would describe
+          # different code from the bundles built here.
+          if tagged=$(gh api "repos/$GITHUB_REPOSITORY/commits/tags/$TAG" --jq .sha 2>/dev/null); then
+            if [ "$tagged" != "$GITHUB_SHA" ]; then
+              echo "::error::Tag $TAG already points at $tagged, not $GITHUB_SHA. Bump the version or build from the tag."
+              exit 1
+            fi
+          fi
+
+          id=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          if [ -n "$id" ]; then
+            if [ "$(gh api "repos/$GITHUB_REPOSITORY/releases/$id" --jq .draft)" != true ]; then
+              echo "::error::Release $TAG is already published. Bump the version to release again."
+              exit 1
+            fi
+            echo "Reusing draft release $TAG ($id)"
+          else
+            notes=$(sed -e "s|VERSION|${TAG#v}|g" \
+              -e "s|REPO_URL|$GITHUB_SERVER_URL/$GITHUB_REPOSITORY|g" .github/release-notes.md)
+            id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/releases" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="GRab ${TAG#v}" \
+              -F draft=true \
+              -F prerelease=false \
+              -f body="$notes" \
+              --jq .id)
+            echo "Created draft release $TAG ($id)"
+          fi
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+      - name: Attach the udev rule for AppImage users
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: gh release upload "$TAG" packaging/linux/60-grab-camera.rules --clobber
+
+  build:
+    name: Build ${{ matrix.name }}
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS (universal)
+            runner: macos-latest
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin --bundles app,dmg
+          # Ubuntu 22.04's older glibc (2.35) keeps the x86_64 bundles working on older
+          # distros. GitHub retires this runner on 17 April 2027; after that, build inside an
+          # ubuntu:22.04 container instead.
+          - name: Linux x86_64
+            runner: ubuntu-22.04
+            rust-targets: ""
+            args: --bundles deb,rpm,appimage
+          - name: Linux aarch64
+            runner: ubuntu-24.04-arm
+            rust-targets: ""
+            args: --bundles deb,rpm,appimage
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    env:
+      # linuxdeploy is itself an AppImage; extract it instead of needing FUSE on the runner.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - if: runner.os == 'Linux'
+        uses: ./.github/actions/linux-deps
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust-targets }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      # Optional hook: without these secrets the app is ad-hoc signed (bundle.macOS.signingIdentity
+      # is "-") and not notarised. Variables are only exported when set, because an empty
+      # APPLE_CERTIFICATE or APPLE_ID makes the Tauri bundler try, and fail, to use it.
+      - name: Configure Apple signing and notarisation (optional)
+        if: runner.os == 'macOS'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_P8: ${{ secrets.APPLE_API_KEY_P8 }}
+        run: |
+          if [ -z "$APPLE_CERTIFICATE" ]; then
+            echo "No APPLE_CERTIFICATE secret: building an ad-hoc signed app without notarisation."
+            exit 0
+          fi
+          {
+            echo "APPLE_CERTIFICATE=$(printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \r\n')"
+            echo "APPLE_CERTIFICATE_PASSWORD=$APPLE_CERTIFICATE_PASSWORD"
+            echo "APPLE_SIGNING_IDENTITY=${APPLE_SIGNING_IDENTITY:-Developer ID Application}"
+          } >> "$GITHUB_ENV"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_PASSWORD" ] && [ -n "$APPLE_TEAM_ID" ]; then
+            {
+              echo "APPLE_ID=$APPLE_ID"
+              echo "APPLE_PASSWORD=$APPLE_PASSWORD"
+              echo "APPLE_TEAM_ID=$APPLE_TEAM_ID"
+            } >> "$GITHUB_ENV"
+            echo "Signing with a Developer ID certificate and notarising with an Apple ID."
+          elif [ -n "$APPLE_API_ISSUER" ] && [ -n "$APPLE_API_KEY" ] && [ -n "$APPLE_API_KEY_P8" ]; then
+            key_path="$RUNNER_TEMP/AuthKey_$APPLE_API_KEY.p8"
+            printf '%s\n' "$APPLE_API_KEY_P8" > "$key_path"
+            {
+              echo "APPLE_API_ISSUER=$APPLE_API_ISSUER"
+              echo "APPLE_API_KEY=$APPLE_API_KEY"
+              echo "APPLE_API_KEY_PATH=$key_path"
+            } >> "$GITHUB_ENV"
+            echo "Signing with a Developer ID certificate and notarising with an App Store Connect API key."
+          else
+            echo "::warning::Signing without notarisation. Add APPLE_ID, APPLE_PASSWORD and APPLE_TEAM_ID (or an App Store Connect API key) to notarise."
+          fi
+
+      - name: Build and upload to the draft release
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.draft.outputs.release_id }}
+          args: --ci ${{ matrix.args }}
+          uploadUpdaterJson: false
+          retryAttempts: 1

@@ -1,0 +1,224 @@
+# Checks every push and pull request to main. Linux runners do the everyday work; the macOS
+# build (10x the minutes on a private repo) only runs when started by hand.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      macos:
+        description: Also build the macOS app (macOS minutes cost 10x)
+        type: boolean
+        default: true
+      macos_target:
+        description: macOS target
+        type: choice
+        default: aarch64-apple-darwin
+        options:
+          - aarch64-apple-darwin
+          - x86_64-apple-darwin
+          - universal-apple-darwin
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request cancels the run it supersedes.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  rust:
+    name: Rust (fmt, clippy, test)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/linux-deps
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Only main writes the cache; pull requests restore it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Check formatting
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+  frontend:
+    name: Frontend (typecheck, unit, build, e2e)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck
+        run: pnpm typecheck
+
+      - name: Unit tests
+        run: pnpm test
+
+      - name: Build
+        run: pnpm build
+
+      - name: Get Playwright version
+        id: playwright
+        run: echo "version=$(pnpm exec playwright --version | awk '{print $2}')" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Playwright browsers
+        id: playwright-cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+
+      - name: Install Playwright browsers
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: pnpm exec playwright install --with-deps
+
+      - name: Install Playwright system dependencies
+        if: steps.playwright-cache.outputs.cache-hit == 'true'
+        run: pnpm exec playwright install-deps
+
+      - name: End-to-end tests
+        id: e2e
+        run: pnpm e2e
+
+      - name: Upload Playwright report
+        if: failure() && steps.e2e.outcome == 'failure'
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  linux-bundles:
+    name: Linux bundles (deb, rpm, AppImage)
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    needs: [rust, frontend]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      # linuxdeploy is itself an AppImage; extract it instead of needing FUSE on the runner.
+      APPIMAGE_EXTRACT_AND_RUN: 1
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/linux-deps
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: bundle
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build bundles
+        run: pnpm tauri build --ci --bundles deb,rpm,appimage
+
+      - name: Check the packages ship the udev rule
+        run: |
+          rule=usr/lib/udev/rules.d/60-grab-camera.rules
+          for deb in target/release/bundle/deb/*.deb; do
+            dpkg-deb --contents "$deb" | grep -q "$rule\$" || { echo "::error::$deb is missing /$rule"; exit 1; }
+          done
+          for rpm in target/release/bundle/rpm/*.rpm; do
+            rpm -qlp "$rpm" | grep -qx "/$rule" || { echo "::error::$rpm is missing /$rule"; exit 1; }
+          done
+
+      - name: Upload bundles
+        uses: actions/upload-artifact@v7
+        with:
+          name: grab-linux-x86_64-${{ github.sha }}
+          path: |
+            target/release/bundle/deb/*.deb
+            target/release/bundle/rpm/*.rpm
+            target/release/bundle/appimage/*.AppImage
+          retention-days: 14
+          if-no-files-found: error
+
+  macos:
+    name: macOS app
+    if: github.event_name == 'workflow_dispatch' && inputs.macos
+    needs: [rust, frontend]
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ inputs.macos_target == 'universal-apple-darwin' && 'aarch64-apple-darwin,x86_64-apple-darwin' || inputs.macos_target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-${{ inputs.macos_target }}
+
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build app and disk image
+        env:
+          TARGET: ${{ inputs.macos_target }}
+        run: pnpm tauri build --ci --target "$TARGET" --bundles app,dmg
+
+      - name: Upload disk image
+        uses: actions/upload-artifact@v7
+        with:
+          name: grab-macos-${{ inputs.macos_target }}-${{ github.sha }}
+          path: target/${{ inputs.macos_target }}/release/bundle/dmg/*.dmg
+          retention-days: 14
+          if-no-files-found: error

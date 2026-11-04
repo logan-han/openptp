@@ -1,0 +1,85 @@
+# Camera access on Linux
+
+USB device nodes (`/dev/bus/usb/BBB/DDD`) belong to root, so a normal user can't open a camera without help. [`60-grab-camera.rules`](60-grab-camera.rules) is a udev rule that tags cameras with `uaccess`, which tells systemd-logind to give the person signed in at the computer read and write access. It matches:
+
+- Ricoh cameras (USB vendor IDs `25fb` and `05ca`), including the GR III, GR IIIx and GR IV
+- any other camera with a standard PTP (Still Image) interface
+
+The .deb and .rpm packages install it as `/usr/lib/udev/rules.d/60-grab-camera.rules` and remove it when GRab is uninstalled. The AppImage can't install anything, so AppImage users add the rule once by hand.
+
+## Install the rule by hand (AppImage)
+
+1. Download `60-grab-camera.rules` from the release page (it's attached next to the AppImage), or take it from this folder.
+2. Install it and reload udev:
+
+   ```sh
+   sudo install -m 0644 60-grab-camera.rules /etc/udev/rules.d/60-grab-camera.rules
+   sudo udevadm control --reload-rules
+   sudo udevadm trigger --action=change --subsystem-match=usb
+   ```
+
+3. If GRab still says it doesn't have permission, unplug the camera and plug it back in.
+
+No file to hand? This writes the same rule in one go:
+
+```sh
+sudo tee /etc/udev/rules.d/60-grab-camera.rules >/dev/null <<'EOF'
+ACTION=="remove", GOTO="grab_camera_end"
+SUBSYSTEM!="usb", GOTO="grab_camera_end"
+ENV{DEVTYPE}!="usb_device", GOTO="grab_camera_end"
+ATTR{idVendor}=="25fb", TAG+="uaccess"
+ATTR{idVendor}=="05ca", TAG+="uaccess"
+ENV{ID_USB_INTERFACES}=="*:060101:*", TAG+="uaccess"
+LABEL="grab_camera_end"
+EOF
+sudo udevadm control --reload-rules
+sudo udevadm trigger --action=change --subsystem-match=usb
+```
+
+## Check that it worked
+
+With the camera plugged in and switched on:
+
+```sh
+lsusb | grep -i -e ricoh -e 25fb
+```
+
+Note the bus and device numbers (for example `Bus 001 Device 007`), then:
+
+```sh
+getfacl /dev/bus/usb/001/007
+```
+
+The output should include a line for your user, such as `user:alex:rw-`. If it doesn't:
+
+- Check the rule is in place: `udevadm info /dev/bus/usb/001/007 | grep TAGS` should show `uaccess`.
+- `uaccess` only applies to the active session at the computer itself, not over SSH. Remote desktop sessions may not count as local either.
+
+## Systems without systemd-logind
+
+`uaccess` needs systemd's udev and logind, which almost every desktop distro uses (Ubuntu, Debian, Fedora, openSUSE, Arch and their derivatives). Without them, grant access through a group instead: in your copy of the rule, replace each `TAG+="uaccess"` with `MODE="0660", GROUP="plugdev"`, then add yourself to that group and sign out and back in:
+
+```sh
+sudo groupadd -f plugdev
+sudo usermod -aG plugdev "$USER"
+```
+
+## Remove the rule
+
+For a hand-installed rule:
+
+```sh
+sudo rm /etc/udev/rules.d/60-grab-camera.rules
+sudo udevadm control --reload-rules
+```
+
+The packages remove theirs on uninstall. Tauri names the package after the app, so it's `g-rab`: `sudo apt remove g-rab` or `sudo dnf remove g-rab`.
+
+## Files here
+
+| File | Purpose |
+|---|---|
+| `60-grab-camera.rules` | The udev rule, shipped in the .deb and .rpm and attached to each release |
+| `post-install.sh` | Post-install script for the .deb and .rpm: re-applies udev rules so a camera that's already plugged in works without replugging |
+
+`scripts/linux-docker-build.sh` builds the packages in Docker and checks they contain the rule; see [docs/DEVELOPMENT.md](../../docs/DEVELOPMENT.md).
