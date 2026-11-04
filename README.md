@@ -4,40 +4,46 @@
 
 # OpenPTP
 
-Move, cull and crop photos straight off your Ricoh GR, on macOS and Linux.
+Move, cull and crop photos on any camera that speaks PTP or MTP over USB, on macOS and Linux. Like [OpenMTP](https://github.com/ganeshrvel/openmtp), but for cameras.
 
-OpenPTP connects to the camera over USB, shows everything on it, and gets your photos onto the computer safely: copy, check, and only then delete from the camera. It also previews RAW files, deletes bad shots in place and crops before saving.
-
-Made for the Ricoh GR IV. It also knows the GR III and GR IIIx, and other cameras that speak PTP or MTP over USB should work too.
+OpenPTP shows everything on the camera and gets your photos onto the computer safely: copy, check, and only then delete from the camera. It also previews photos full screen, deletes bad shots in place and crops before saving.
 
 ## Why
 
-The GR IV has no USB mass-storage mode, so it never shows up as a drive. Over USB it only speaks PTP/MTP, the protocols cameras and phones use for file transfer. Windows handles that in File Explorer, but macOS only offers Image Capture and Photos, and Linux file managers (gvfs, KIO) are slow and unreliable with the GR. OpenPTP is a proper file manager for the camera.
+Many cameras have no USB mass-storage mode, so they never show up as a drive. Over USB they only speak PTP or MTP, the protocols cameras and phones use to share files. Windows handles those in File Explorer, but macOS and Linux have no good way to move, delete and crop the files on a camera: macOS only offers Image Capture and Photos, and Linux file managers (gvfs, KIO) can be slow and unreliable with cameras. OpenPTP is a proper file manager for your camera.
 
 ## Features
 
-- **Browse** the camera's internal memory and SD card in one fast grid.
-- **Preview** photos full screen, RAW (DNG) files included, with exposure details.
+- **Browse** all of the camera's storage, memory cards and internal memory alike, in one fast grid.
+- **Preview** photos full screen with their exposure details, DNG RAW files included.
 - **Move** photos to the computer: copy, verify, then delete from the camera. Or just **Copy**.
 - **Delete** bad shots on the camera without copying them first.
 - **Cull** with pick and reject marks as you go.
-- **Crop** before saving, with presets that match the GR's 35 mm and 50 mm crop modes.
+- **Crop** before saving: freely, to a fixed shape such as 1:1 or 16:9, or to frame like a 35, 50, 85 or 135 mm lens (full-frame equivalents), worked out from each photo's own focal length.
 - **RAW+JPEG pairs** show as one shot and move together.
-- **Organise** copies into folders by date, by year then date, by camera folder, or all in one folder.
-- **Demo camera** to try everything without a camera.
+- **Organise** copies into folders by date, by year then date, in the camera's own folders, or all in one folder.
+- **Demo camera**: "OpenPTP Demo Camera" holds sample photos, so you can try everything without a camera.
 - **Private**: no network access, no accounts, no telemetry.
+
+## Compatibility
+
+OpenPTP should work with any camera that has a USB Still Image (PTP) or MTP interface. It checks what each camera supports when it connects: on a camera that can't delete over USB, for example, Move and Delete are turned off and OpenPTP says why.
+
+It was developed against the Ricoh GR IV and handles that camera's documented USB quirks (see the [device notes](docs/ARCHITECTURE.md#device-notes-ricoh-gr-iv)). It hasn't been verified on real hardware yet, the GR IV included. Reports for any camera are welcome, whether it works or not: [open an issue](https://github.com/logan-han/openptp/issues) with the camera's model, firmware and USB mode, plus the [probe output](docs/TROUBLESHOOTING.md#logs-and-the-read-only-probe) if something went wrong.
+
+Previews and crops work on JPEG, PNG and DNG files, and RAW+JPEG pairs use the JPEG. Other RAW formats (such as CR3, NEF and ARW) and HEIF show only a thumbnail.
 
 ## Screenshots
 
 Everything on the camera in one grid, with RAW+JPEG pairs, picks, a reject and a selection ready to move:
 
-![The grid of photos on a GR IV, grouped by day, with three picks, one reject and three photos selected](docs/images/grid.png)
+![The grid of photos on the camera, grouped by day, with three picks, one reject and three photos selected](docs/images/grid.png)
 
 The viewer, with the exposure details and the file in the info panel:
 
 ![A photo in the full-screen viewer, marked as a pick, with the info panel open](docs/images/viewer.png)
 
-The crop editor framing a shot like the GR's 35 mm crop mode:
+The crop editor framing a shot like a 35 mm lens:
 
 ![The crop editor with the 35 mm preset selected and the save panel beside the photo](docs/images/crop.png)
 
@@ -83,8 +89,8 @@ xattr -dr com.apple.quarantine /Applications/OpenPTP.app
 
 ### Camera settings
 
-- **USB connection mode**: the GR's setup menu has a USB connection setting with MTP and PTP. Either works with OpenPTP; if one gives you trouble, try the other.
-- **Cable**: use a USB-C cable that carries data. Charge-only cables power the camera but the computer never sees it. Plug straight into the computer rather than through a hub.
+- **USB mode**: if your camera has a USB mode setting, choose MTP or PTP. OpenPTP speaks both; if one gives you trouble, try the other. In a mass-storage (card reader) mode the camera shows up as a drive in Finder or your file manager instead, and OpenPTP won't see it.
+- **Cable**: use a USB cable that carries data. A charge-only cable may charge the camera, but the computer never sees it. Plug straight into the computer rather than through a hub.
 - Make sure the camera is switched on.
 
 ### macOS
@@ -95,7 +101,7 @@ To stop Photos opening every time you plug the camera in, open Image Capture wit
 
 ### Linux
 
-- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If OpenPTP says it doesn't have permission, unplug the camera and plug it back in.
+- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If OpenPTP says it doesn't have permission, unplug the camera and plug it back in. If it still says so, run the one-line rule for your camera that its message shows.
 - The AppImage can't install that rule; [add it by hand](packaging/linux/README.md) once.
 - If OpenPTP says the camera is in use, your file manager has probably mounted it. **Release camera and connect** unmounts it for you. If that doesn't work, click the eject button next to the camera in the file manager's sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
 
@@ -103,7 +109,7 @@ More help: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Using OpenPTP
 
-Connect the camera, pick it in OpenPTP, and the grid fills with everything on it. Select shots with the mouse or keyboard, then **Move**, **Copy** or **Delete**. Press Space to look closer, mark keepers and rejects as you go, and crop from the viewer.
+Connect the camera, pick it in OpenPTP, and the grid fills with everything on it. Select shots with the mouse or keyboard, then **Move**, **Copy** or **Delete**. Press Space to look closer, mark keepers and rejects as you go, and crop from the viewer. No camera to hand? Click **Try the demo camera** on the connect screen.
 
 ### Keyboard shortcuts
 
@@ -168,8 +174,8 @@ OpenPTP works entirely offline. It makes no network requests and has no accounts
 
 - [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, slow transfers, logs and bug reports.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing, the demo camera and releasing.
-- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works and what it knows about the GR.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works, how it talks to cameras, and device notes for the cameras it was developed against.
 
 ## Licence
 
-[MIT](LICENSE). OpenPTP is an independent project, not affiliated with or endorsed by Ricoh.
+[MIT](LICENSE). OpenPTP is an independent project, not affiliated with or endorsed by any camera maker. Camera names are trademarks of their owners.

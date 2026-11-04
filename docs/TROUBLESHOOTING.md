@@ -15,14 +15,14 @@
 OpenPTP lists a camera as soon as the computer sees it on USB. If nothing shows up:
 
 1. **Switch the camera on.**
-2. **Try another cable.** Many USB-C cables only carry power. A charge-only cable charges the camera, but the computer never sees it.
+2. **Try another cable.** Many USB cables only carry power. A charge-only cable may charge the camera, but the computer never sees it.
 3. **Plug straight into the computer**, not through a hub, dock or monitor, and try another port.
-4. **Check the camera's USB connection setting.** Set it to MTP or PTP. If one doesn't work, try the other.
+4. **Check the camera's USB mode**, if it has that setting. Set it to MTP or PTP, and if one doesn't work, try the other. In a mass-storage (card reader) mode the camera shows up as a drive instead, and OpenPTP doesn't list it.
 
 To check whether the computer sees the camera at all:
 
-- macOS: `ioreg -p IOUSB -w0 | grep -i ricoh`, or open System Information and look under USB.
-- Linux: `lsusb | grep -i -e ricoh -e 25fb`. The GR IV shows up as `25fb:2123`.
+- macOS: open System Information and look under USB, or run `ioreg -p IOUSB -w0` and look for the camera's name.
+- Linux: run `lsusb` and look for the camera's maker. Each line also shows the bus and device numbers and the USB vendor and product IDs.
 
 If the camera appears there but not in OpenPTP, see the sections below, then [the logs](#logs-and-the-read-only-probe).
 
@@ -64,6 +64,7 @@ Linux only lets root open USB devices unless a udev rule says otherwise. OpenPTP
 - **Using the AppImage?** Install the rule once by hand: [packaging/linux/README.md](../packaging/linux/README.md).
 - **Signed in over SSH or remote desktop?** The rule applies to the session at the computer, not to remote sessions.
 - **Distro without systemd-logind?** Use the group-based rule described in [packaging/linux/README.md](../packaging/linux/README.md#systems-without-systemd-logind).
+- **A camera the rule doesn't cover?** The rule matches cameras with a standard Still Image (PTP) interface, which misses some that only offer MTP. OpenPTP's permission message then shows a rule for your camera's maker (its USB vendor ID), with a **Copy** button: run it in a terminal, then unplug the camera and plug it back in.
 
 To check the rule worked, find the camera's bus and device numbers with `lsusb`, then run `getfacl /dev/bus/usb/001/007` (with your numbers). Your user should be listed with `rw-`.
 
@@ -86,9 +87,9 @@ Desktop file managers mount cameras automatically: GNOME Files and other GTK des
 
 ## Camera stuck or not responding
 
-PTP cameras handle one request at a time. If an app was stopped half way through reading from the camera (for example `ptpcamerad` being killed mid-scan, or a crash), the camera can be left part way through sending a file, and every answer after that arrives one step late. The GR can't be reset over USB, so:
+PTP cameras handle one request at a time. If an app was stopped half way through reading from the camera (for example `ptpcamerad` being killed mid-scan, or a crash), the camera can be left part way through sending a file, and every answer after that arrives one step late. Not every camera accepts a reset over USB (the GR IV refuses it), so:
 
-1. **OpenPTP recovers automatically.** When it opens the camera it clears out anything left over from an earlier request, and as a last resort it resets the USB connection.
+1. **OpenPTP recovers automatically.** When it opens the camera it clears out anything left over from an earlier request. If the camera still doesn't answer, OpenPTP asks it to reset and, as a last resort, resets the USB connection.
 2. **If OpenPTP still reports the camera isn't responding**, disconnect in OpenPTP, unplug the cable, switch the camera off and on again, and plug it back in.
 3. **If the camera itself is frozen**, take the battery out for a few seconds.
 
@@ -109,11 +110,11 @@ Deleting can also fail for single photos:
 
 ## Slow transfers
 
-The GR IV connects at USB 2.0 High Speed (480 Mbit/s), so transfers top out around 35 to 40 MB/s whatever port it's plugged into. A typical RAW file takes about a second.
+Many cameras connect at USB 2.0 High Speed (480 Mbit/s), so transfers top out around 35 to 40 MB/s whatever port they're plugged into. At that rate a 30 MB RAW file takes about a second. Cameras with USB 3 can go faster on a USB 3 cable and port.
 
 If OpenPTP warns about a slow connection, the camera has fallen back to USB 1.1 (about 1 MB/s). That's almost always the cable or the port:
 
-- Use a short, good-quality USB-C data cable.
+- Use a short, good-quality USB data cable.
 - Plug straight into the computer instead of a hub, dock or monitor.
 - Try another port.
 
@@ -150,7 +151,9 @@ killall -9 ptpcamerad; ./target/debug/examples/probe --list 20
 Open an issue at [github.com/logan-han/openptp/issues](https://github.com/logan-han/openptp/issues) and include:
 
 - OpenPTP version, and your operating system and version
-- Camera model and firmware version (shown in the title bar and in Diagnostics), and its USB connection mode (MTP or PTP)
+- Camera model and firmware version (shown in the title bar and in Diagnostics), and its USB mode (MTP or PTP) if it has that setting
 - What you did, what you expected, and what happened instead
 - The log file, or the latest lines from the diagnostics view
 - For camera problems, the probe output
+
+OpenPTP hasn't been verified on real hardware yet, so a report that it works with your camera helps too: open an issue with the camera model, firmware version and USB mode.

@@ -2,8 +2,10 @@
 
 USB device nodes (`/dev/bus/usb/BBB/DDD`) belong to root, so a normal user can't open a camera without help. [`60-openptp-camera.rules`](60-openptp-camera.rules) is a udev rule that tags cameras with `uaccess`, which tells systemd-logind to give the person signed in at the computer read and write access. It matches:
 
-- Ricoh cameras (USB vendor IDs `25fb` and `05ca`), including the GR III, GR IIIx and GR IV
-- any other camera with a standard PTP (Still Image) interface
+- any camera with a standard Still Image (PTP) interface (USB class 06, subclass 01, protocol 01), whatever its maker
+- by USB vendor ID, Ricoh Imaging devices (`25fb`, which includes current Pentax bodies) and older Ricoh devices (`05ca`)
+
+Other cameras that only offer MTP on a vendor-specific interface aren't matched. If OpenPTP says it doesn't have permission to open one, its message shows a rule for that camera's USB vendor ID, ready to copy into a terminal.
 
 The .deb and .rpm packages install it as `/usr/lib/udev/rules.d/60-openptp-camera.rules` and remove it when OpenPTP is uninstalled. The AppImage can't install anything, so AppImage users add the rule once by hand.
 
@@ -41,10 +43,10 @@ sudo udevadm trigger --action=change --subsystem-match=usb
 With the camera plugged in and switched on:
 
 ```sh
-lsusb | grep -i -e ricoh -e 25fb
+lsusb
 ```
 
-Note the bus and device numbers (for example `Bus 001 Device 007`), then:
+Find the camera in the list and note its bus and device numbers (for example `Bus 001 Device 007`), then:
 
 ```sh
 getfacl /dev/bus/usb/001/007

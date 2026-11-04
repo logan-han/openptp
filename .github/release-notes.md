@@ -10,4 +10,4 @@
 
 The .deb and .rpm packages install the udev rule for you. The package is called `openptp`, so `sudo apt remove openptp` or `sudo dnf remove openptp` uninstalls it.
 
-Before connecting, set the camera's USB connection mode to MTP or PTP and use a USB-C cable that carries data. See the [README](REPO_URL#readme) for first-connection tips on macOS and Linux.
+OpenPTP should work with any camera that speaks PTP or MTP over USB; see [Compatibility](REPO_URL#compatibility). Before connecting, set the camera's USB mode to MTP or PTP if it has that setting, and use a USB cable that carries data. See the [README](REPO_URL#readme) for first-connection tips on macOS and Linux.
