@@ -198,6 +198,54 @@ pub fn has_segment(jpeg: &[u8], marker: u8, prefix: &[u8]) -> bool {
         .any(|(m, p)| *m == marker && p.starts_with(prefix))
 }
 
+/// The ICC profile of a JPEG, read back by the `image` crate's decoder.
+pub fn icc_of(jpeg: &[u8]) -> Option<Vec<u8>> {
+    let mut decoder =
+        image::codecs::jpeg::JpegDecoder::new(std::io::Cursor::new(jpeg)).expect("a JPEG");
+    image::ImageDecoder::icc_profile(&mut decoder).expect("readable ICC segments")
+}
+
+/// Bytes standing in for an ICC profile: nothing reads them as one, so any change shows.
+pub fn icc_like(len: u32) -> Vec<u8> {
+    (0..len).map(|i| (i * 7 % 251) as u8).collect()
+}
+
+/// `png` (8-bit RGB) again, with `icc` in an iCCP chunk.
+pub fn png_with_icc(png: &[u8], icc: &[u8]) -> Vec<u8> {
+    let rgb = image::load_from_memory(png).expect("a PNG").to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+    image::ImageEncoder::set_icc_profile(&mut encoder, icc.to_vec()).expect("PNG takes ICC");
+    image::ImageEncoder::write_image(
+        encoder,
+        rgb.as_raw(),
+        rgb.width(),
+        rgb.height(),
+        image::ExtendedColorType::Rgb8,
+    )
+    .expect("encoding an in-memory PNG");
+    out
+}
+
+/// `jpeg` with a frame header that claims `width` x `height`, as a picture too big to decode
+/// would have. Only the headers are read before such a size is refused.
+pub fn claiming_size(jpeg: &[u8], width: u16, height: u16) -> Vec<u8> {
+    let mut out = jpeg.to_vec();
+    let mut pos = 2;
+    loop {
+        assert_eq!(out[pos], 0xFF, "expected a marker at {pos}");
+        let marker = out[pos + 1];
+        assert_ne!(marker, 0xDA, "no baseline frame header");
+        let len = usize::from(u16::from_be_bytes([out[pos + 2], out[pos + 3]]));
+        if marker == 0xC0 {
+            out[pos + 5..pos + 7].copy_from_slice(&height.to_be_bytes());
+            out[pos + 7..pos + 9].copy_from_slice(&width.to_be_bytes());
+            return out;
+        }
+        pos += 2 + len;
+    }
+}
+
 /// Parsed EXIF of a JPEG via kamadak-exif, an independent reader.
 pub fn kamadak(jpeg: &[u8]) -> exif::Exif {
     exif::Reader::new()

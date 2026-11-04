@@ -3,21 +3,35 @@
 //!    size equals the camera's size, under its final name.
 //! 2. Never leave partial files under a final name: write `.<name>.openptp-part` in the target
 //!    folder, fsync, then rename. Remove the temp file on any failure or cancel.
-//! 3. Never overwrite unless the policy says so.
+//! 3. Never overwrite unless the policy says so, and never a file this job (or another running
+//!    one) just saved.
 //! 4. One file failing doesn't stop the job; a disconnect does (remaining files fail fast).
+//! 5. Never ask the camera to delete a file the catalogue lists as protected.
 //!
-//! Reuses `MediaService::original` cache entries when present and size-verified (no second
-//! download). Sets the local mtime to the capture time (camera local time interpreted in the
-//! computer's time zone). Move with an identical file already present: verify the bytes match
-//! (download + compare) before deleting the camera copy.
+//! Copies a cached original instead of downloading again only when it was downloaded during
+//! this connection (`MediaService::connection_original`): an entry from an earlier session can
+//! hold another photo that had the same handle. Sets the local mtime to the capture time
+//! (camera local time interpreted in the computer's time zone).
+//!
+//! `SkipIdentical`: a same-named, same-sized file that also carries this file's capture time
+//! as its mtime is one OpenPTP saved before, so Copy skips it without downloading (as does a
+//! Move on a camera that can't delete). Any other same-named, same-sized file is downloaded
+//! and compared byte for byte: the same bytes are skipped, different ones are kept as well
+//! under a numbered name. A Move always compares the bytes before deleting the camera copy,
+//! and keeps the camera copy when they differ: the same name and size with different content
+//! needs a person to look at it.
+//!
+//! Files the camera gave no exact size for (ObjectInfo's 0xFFFFFFFF, 4 GiB or more, on a
+//! camera without GetObjectPropValue) are downloaded to the end of the camera's data phase
+//! and kept at the length that arrived. Before such a copy is trusted, a ranged read just
+//! past its end must come back empty; one that returns more data means the copy is short, and
+//! it is discarded. A Move deletes the camera copy only when that read confirmed the end;
+//! when the camera can't read there (no GetPartialObject64), the copy is kept on the computer
+//! and the file stays on the camera, since rule 1 can't be met without a size.
 //!
 //! How a file is put in place: a hard link (atomic, never replaces) and removal of the temp
 //! name, or on filesystems without hard links an exclusive placeholder that a rename then
-//! replaces; `Overwrite` renames over the old file. The folder is synced afterwards. With
-//! `SkipIdentical`, a Move whose bytes differ from the same-named, same-sized file already
-//! there saves the new file under a numbered name and keeps the camera copy: the same name
-//! and size with different content needs a person to look at it. A file that is already on
-//! the computer is never downloaded again just to be skipped.
+//! replaces; `Overwrite` renames over the old file. The folder is synced afterwards.
 
 mod local;
 
@@ -37,9 +51,9 @@ use crate::model::{
     CameraFile, ConflictPolicy, DeleteOutcome, FileFailure, FileStatus, FolderLayout,
     TransferEvent, TransferMode, TransferOutcome, TransferRequest,
 };
-use crate::naming::{self, ConflictResolution};
+use crate::naming;
 
-use self::local::{CopyError, Settled};
+use self::local::{CopyError, Placements, Settled};
 
 pub type EmitFn = Arc<dyn Fn(TransferEvent) + Send + Sync>;
 
@@ -48,6 +62,9 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
 const DISCONNECTED: &str = "The camera was disconnected.";
 const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
+const PROTECTED: &str = "This file is protected on the camera.";
+const KEPT_PROTECTED: &str = "Copied, and kept on the camera because it's protected there.";
+const KEPT_NO_SIZE: &str = "Copied, but kept on the camera: the camera didn't report this file's size, so OpenPTP couldn't check that the copy is complete.";
 
 /// Run a transfer to completion. `files` are the catalogue entries for `req.handles` (same
 /// order; unknown handles were already rejected by the caller). Emits `Started`, periodic
@@ -141,9 +158,11 @@ pub async fn run_transfer(
 /// Delete files from the camera one by one, collecting failures (protected, unsupported,
 /// disconnected). Forgets cache entries of deleted files.
 ///
-/// A file that is already gone from the camera counts as deleted. Once the camera says it
-/// can't delete over USB, or is disconnected, the remaining files fail with that reason
-/// without asking it again. A file listed twice is deleted once.
+/// A file the catalogue lists as protected fails with `WriteProtected` without the camera
+/// being asked: not every device enforces its own protect flag over USB. A file that is
+/// already gone from the camera counts as deleted. Once the camera says it can't delete over
+/// USB, or is disconnected, the remaining files fail with that reason without asking it
+/// again. A file listed twice is deleted once.
 pub async fn delete_files(
     cam: &dyn Camera,
     media: &MediaService,
@@ -159,6 +178,11 @@ pub async fn delete_files(
         }
         if let Some(reason) = &stopped {
             outcome.failed.push(failure(file, reason));
+            continue;
+        }
+        if file.protected {
+            debug!(file = %file.filename, "protected; not asking the camera to delete it");
+            outcome.failed.push(failure(file, &protected(file)));
             continue;
         }
         match cam.delete(file.handle).await {
@@ -210,6 +234,19 @@ fn not_deleted(reason: &CoreError) -> CoreError {
     }
 }
 
+/// What a Move on a camera that can't delete says about a file the computer already has.
+fn already_here(reason: &CoreError) -> String {
+    format!("This file is already on the computer. {}", reason.message)
+}
+
+/// Why a protected file isn't deleted: the catalogue says so, so the camera isn't asked.
+fn protected(file: &CameraFile) -> CoreError {
+    CoreError::new(ErrorKind::WriteProtected, PROTECTED).with_detail(format!(
+        "{} is protected on the camera (ProtectionStatus), so OpenPTP didn't ask the camera to delete it",
+        file.filename
+    ))
+}
+
 /// What happened to one file.
 struct Done {
     status: FileStatus,
@@ -250,8 +287,20 @@ impl Done {
 
 enum Deletion {
     Deleted,
-    /// Still on the camera, for this reason.
+    /// Still on the camera; what the job reports for the file.
     Kept(CoreError),
+}
+
+/// How sure the job is that a copy has all of the camera's file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EndCheck {
+    /// The camera reported the file's size and the copy has exactly that many bytes.
+    Sized,
+    /// The camera reported no size, but a ranged read just past the copy's end came back
+    /// empty.
+    Confirmed,
+    /// The camera reported no size and the end couldn't be confirmed; why, for the detail.
+    Unconfirmed(String),
 }
 
 /// Throttled progress reporting.
@@ -321,6 +370,8 @@ struct Job {
     no_deletes: Option<CoreError>,
     /// Set once the camera is gone: the remaining files fail without asking it.
     disconnected: bool,
+    /// The files this job saved, which `Overwrite` must never replace.
+    placements: Placements,
 }
 
 impl Job {
@@ -374,6 +425,7 @@ impl Job {
             },
             no_deletes: None,
             disconnected: false,
+            placements: Placements::new(),
         }
     }
 
@@ -414,48 +466,41 @@ impl Job {
         }
         .map_err(|err| fsutil::local_error(LocalOp::CreateFolder, &dir, &err))?;
 
-        let resolution = {
-            let (dir, name, size, policy) = (dir.clone(), name.clone(), file.size, self.policy);
-            blocking(move || naming::resolve_conflict(&dir, &name, size, policy)).await?
-        }
-        .map_err(|err| fsutil::local_error(LocalOp::Write, &dir, &err))?;
-        if let ConflictResolution::Identical(existing) = &resolution {
-            if self.mode == TransferMode::Copy {
-                return Ok(Done::skipped(existing.clone(), None));
-            }
-            if let Some(reason) = &self.no_deletes {
-                // Nothing will be deleted, so there is no point downloading to compare.
-                let message = format!("This file is already on the computer. {}", reason.message);
-                return Ok(Done::skipped(existing.clone(), Some(message)));
+        // Nothing to download for a file saved here before: Copy has nothing to add, and a Move
+        // that can't delete has nothing to compare for.
+        if self.mode == TransferMode::Copy || self.no_deletes.is_some() {
+            if let Some(existing) = self.imported_before(file, &dir, &name).await? {
+                return Ok(match &self.no_deletes {
+                    Some(reason) if self.mode == TransferMode::Move => {
+                        Done::skipped(existing, Some(already_here(reason)))
+                    }
+                    _ => Done::skipped(existing, None),
+                });
             }
         }
 
-        let part = self.fetch(file, &dir, &name).await?;
+        let (part, len) = self.fetch(file, &dir, &name).await?;
+        let end = self.check_end(file, len).await?;
         let settled = {
             let part_path = part.path().to_path_buf();
-            let (dir, name, size, policy) = (dir.clone(), name.clone(), file.size, self.policy);
-            let compare_bytes = self.mode == TransferMode::Move;
-            blocking(move || {
-                local::settle(
-                    &part_path,
-                    &dir,
-                    &name,
-                    size,
-                    policy,
-                    compare_bytes,
-                    &created,
-                )
-            })
-            .await?
+            let (dir, name, policy) = (dir.clone(), name.clone(), self.policy);
+            let job = self.placements.job();
+            blocking(move || local::settle(&part_path, &dir, &name, len, policy, &created, job))
+                .await?
         }
         .map_err(|err| fsutil::local_error(LocalOp::Write, &dir, &err))?;
 
         match settled {
             Settled::Identical(existing) => {
                 drop(part);
-                match self.mode {
-                    TransferMode::Copy => Ok(Done::skipped(existing, None)),
-                    TransferMode::Move => Ok(self.delete_after_copy(file, existing, 0).await),
+                match (self.mode, &self.no_deletes) {
+                    (TransferMode::Copy, _) => Ok(Done::skipped(existing, None)),
+                    (TransferMode::Move, Some(reason)) => {
+                        Ok(Done::skipped(existing, Some(already_here(reason))))
+                    }
+                    (TransferMode::Move, None) => {
+                        Ok(self.delete_after_copy(file, existing, 0, &end).await)
+                    }
                 }
             }
             Settled::Placed {
@@ -464,21 +509,26 @@ impl Job {
             } => {
                 part.disarm();
                 debug!(file = %file.filename, path = %path.display(), "saved");
+                let saved_as = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
                 if self.mode == TransferMode::Copy {
+                    let message = passed_differing.then(|| {
+                        format!(
+                            "A different file with the same name and size is already there, so this one was saved as {saved_as}."
+                        )
+                    });
                     return Ok(Done {
                         status: FileStatus::Copied,
                         path: Some(path),
-                        message: None,
+                        message,
                         problem: None,
-                        written: file.size,
+                        written: len,
                         removed: false,
                     });
                 }
                 if passed_differing {
-                    let saved_as = path
-                        .file_name()
-                        .map(|n| n.to_string_lossy().into_owned())
-                        .unwrap_or_default();
                     let problem = CoreError::new(
                         ErrorKind::Io,
                         format!(
@@ -489,20 +539,80 @@ impl Job {
                         "{}: same name and size as the new file, different bytes",
                         dir.join(&name).display()
                     ));
-                    return Ok(Done::not_deleted(path, problem, file.size));
+                    return Ok(Done::not_deleted(path, problem, len));
                 }
-                Ok(self.delete_after_copy(file, path, file.size).await)
+                Ok(self.delete_after_copy(file, path, len, &end).await)
+            }
+        }
+    }
+
+    /// The copy of `file` an earlier import saved in `dir` (see `local::find_imported`), for
+    /// `SkipIdentical` and a camera that reported the file's exact size.
+    async fn imported_before(
+        &self,
+        file: &CameraFile,
+        dir: &Path,
+        name: &str,
+    ) -> CoreResult<Option<PathBuf>> {
+        if self.policy != ConflictPolicy::SkipIdentical {
+            return Ok(None);
+        }
+        let Some(size) = file.exact_size() else {
+            return Ok(None);
+        };
+        let capture = fsutil::capture_time(file);
+        let (in_dir, named) = (dir.to_path_buf(), name.to_owned());
+        blocking(move || local::find_imported(&in_dir, &named, size, capture))
+            .await?
+            .map_err(|err| fsutil::local_error(LocalOp::Write, dir, &err))
+    }
+
+    /// For a file the camera gave no size for, whether the `len` bytes that arrived are all of
+    /// it: a ranged read just past them must come back empty. A read that returns more means
+    /// the copy is short, which fails the file.
+    async fn check_end(&self, file: &CameraFile, len: u64) -> CoreResult<EndCheck> {
+        if file.exact_size().is_some() {
+            return Ok(EndCheck::Sized);
+        }
+        match self.cam.read_range(file.handle, len, 1).await {
+            Ok(more) if more.is_empty() => {
+                debug!(file = %file.filename, len, "the camera confirmed the end of the file");
+                Ok(EndCheck::Confirmed)
+            }
+            Ok(_) => Err(CoreError::new(
+                ErrorKind::Protocol,
+                "The camera stopped sending the file before the end.",
+            )
+            .with_detail(format!(
+                "{}: {len} bytes arrived, but the camera has more after them",
+                file.filename
+            ))),
+            Err(err) if matches!(err.kind, ErrorKind::Disconnected | ErrorKind::NotConnected) => {
+                Err(err)
+            }
+            Err(err) => {
+                debug!(file = %file.filename, error = %err, "couldn't confirm the end of the file");
+                let why = err.detail.unwrap_or(err.message);
+                Ok(EndCheck::Unconfirmed(format!(
+                    "{}: ObjectInfo gave no exact size and reading past the {len} bytes that arrived failed ({why})",
+                    file.filename
+                )))
             }
         }
     }
 
     /// The file's bytes in a part file in `dir`, complete, flushed and size-checked, with
-    /// the capture time as mtime: copied from the cached original when there is one, else
-    /// downloaded.
-    async fn fetch(&mut self, file: &CameraFile, dir: &Path, name: &str) -> CoreResult<TempPath> {
+    /// the capture time as mtime, and their length: copied from the cached original when
+    /// this connection downloaded it, else downloaded.
+    async fn fetch(
+        &mut self,
+        file: &CameraFile,
+        dir: &Path,
+        name: &str,
+    ) -> CoreResult<(TempPath, u64)> {
         let mtime = fsutil::capture_time(file);
-        if let Some(part) = self.copy_cached(file, dir, name, mtime).await? {
-            return Ok(part);
+        if let Some(cached) = self.copy_cached(file, dir, name, mtime).await? {
+            return Ok(cached);
         }
 
         let (part, out) = create_part(dir, name).await?;
@@ -539,30 +649,35 @@ impl Job {
             .await?
             .map_err(|err| fsutil::local_error(LocalOp::Write, part.path(), &err))?;
         if on_disk != written {
-            return Err(size_mismatch(file, on_disk));
+            return Err(size_mismatch(file, on_disk, written));
         }
-        Ok(part)
+        Ok((part, written))
     }
 
-    /// A part file made from the cached original, when the cache has the whole file.
+    /// A part file made from the cached original and its length, when this connection
+    /// downloaded the whole file into the cache. A copy cached in an earlier session is never
+    /// used: it can be another photo that had the same handle, name and size.
     async fn copy_cached(
         &mut self,
         file: &CameraFile,
         dir: &Path,
         name: &str,
         mtime: Option<std::time::SystemTime>,
-    ) -> CoreResult<Option<TempPath>> {
-        let Some(cached) = self.media.cached_original(&self.camera_key, file).await else {
+    ) -> CoreResult<Option<(TempPath, u64)>> {
+        let Some(size) = file.exact_size() else {
+            return Ok(None);
+        };
+        let Some(cached) = self.media.connection_original(&self.camera_key, file).await else {
             return Ok(None);
         };
         let (part, out) = create_part(dir, name).await?;
         let part_path = part.path().to_path_buf();
         let from = cached.clone();
         match blocking(move || local::copy_into_part(&from, out, &part_path, mtime)).await? {
-            Ok(len) if len == file.size => {
+            Ok(len) if len == size => {
                 debug!(file = %file.filename, "copied from the cache instead of the camera");
-                self.progress.report(&self.emit, file.size);
-                Ok(Some(part))
+                self.progress.report(&self.emit, size);
+                Ok(Some((part, len)))
             }
             Ok(len) => {
                 warn!(file = %file.filename, len, "the cached copy changed size; downloading instead");
@@ -578,8 +693,14 @@ impl Job {
         }
     }
 
-    async fn delete_after_copy(&mut self, file: &CameraFile, path: PathBuf, written: u64) -> Done {
-        match self.delete_from_camera(file).await {
+    async fn delete_after_copy(
+        &mut self,
+        file: &CameraFile,
+        path: PathBuf,
+        written: u64,
+        end: &EndCheck,
+    ) -> Done {
+        match self.delete_from_camera(file, end).await {
             Deletion::Deleted => Done {
                 status: FileStatus::Moved,
                 path: Some(path),
@@ -588,14 +709,29 @@ impl Job {
                 written,
                 removed: true,
             },
-            Deletion::Kept(reason) => Done::not_deleted(path, not_deleted(&reason), written),
+            Deletion::Kept(problem) => Done::not_deleted(path, problem, written),
         }
     }
 
-    /// Only called once the computer's copy is in place, complete and flushed.
-    async fn delete_from_camera(&mut self, file: &CameraFile) -> Deletion {
+    /// Only called once the computer's copy is in place, complete and flushed. Keeps the
+    /// camera copy without asking the camera when it can't delete, when the file is
+    /// protected, or when the copy couldn't be checked against a size (`end`).
+    async fn delete_from_camera(&mut self, file: &CameraFile, end: &EndCheck) -> Deletion {
         if let Some(reason) = &self.no_deletes {
-            return Deletion::Kept(reason.clone());
+            return Deletion::Kept(not_deleted(reason));
+        }
+        if file.protected {
+            debug!(file = %file.filename, "protected; keeping it on the camera");
+            let reason = protected(file);
+            let mut kept = CoreError::new(ErrorKind::WriteProtected, KEPT_PROTECTED);
+            kept.detail = reason.detail;
+            return Deletion::Kept(kept);
+        }
+        if let EndCheck::Unconfirmed(why) = end {
+            warn!(file = %file.filename, why = %why, "copied, but the end couldn't be checked; keeping it on the camera");
+            return Deletion::Kept(
+                CoreError::new(ErrorKind::Protocol, KEPT_NO_SIZE).with_detail(why.clone()),
+            );
         }
         match self.cam.delete(file.handle).await {
             Ok(()) => {
@@ -614,7 +750,7 @@ impl Job {
                     ErrorKind::Disconnected | ErrorKind::NotConnected => self.disconnected = true,
                     _ => {}
                 }
-                Deletion::Kept(err)
+                Deletion::Kept(not_deleted(&err))
             }
         }
     }
@@ -688,13 +824,13 @@ fn writer_stopped(dir: &Path) -> CoreError {
         .with_detail(format!("{}: the file writer stopped", dir.display()))
 }
 
-fn size_mismatch(file: &CameraFile, on_disk: u64) -> CoreError {
+fn size_mismatch(file: &CameraFile, on_disk: u64, expected: u64) -> CoreError {
     CoreError::new(
         ErrorKind::Io,
         "The copy on the computer came out the wrong size, so it was discarded.",
     )
     .with_detail(format!(
-        "{}: {on_disk} bytes on disk, expected {}",
-        file.filename, file.size
+        "{}: {on_disk} bytes on disk, expected {expected}",
+        file.filename
     ))
 }

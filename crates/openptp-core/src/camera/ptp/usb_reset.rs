@@ -2,8 +2,13 @@
 //! session can't be opened even after `mtp-rs` drained a dead process's leftover data phase and
 //! the camera refused the Still Image class reset (some cameras, such as the Ricoh GR IV, answer
 //! that with a pipe error).
+//!
+//! Finding the camera's device among nusb's listing also tells a release where it is on the
+//! bus ([`release_target`]).
 
 use nusb::MaybeFuture;
+
+use crate::camera::release::ReleaseTarget;
 
 /// Which device to reset. `location_id` is the `mtp-rs` location (see [`topology_location_id`]).
 #[derive(Debug, Clone)]
@@ -67,6 +72,39 @@ pub(crate) fn choose(candidates: &[Candidate], target: &ResetTarget) -> Option<u
         _ => None,
     }
 }
+
+/// The camera `target` names as a release target: its ids and serial, plus where it is on
+/// the bus (Linux bus and device number, macOS IOKit location) when it is found the same way
+/// a reset finds it. Blocking; run it off the async runtime.
+pub(crate) fn release_target(target: &ResetTarget) -> ReleaseTarget {
+    let mut release =
+        ReleaseTarget::for_model(target.vendor_id, target.product_id, target.serial.clone());
+    let devices: Vec<nusb::DeviceInfo> = match nusb::list_devices().wait() {
+        Ok(devices) => devices.collect(),
+        Err(err) => {
+            tracing::debug!(%err, "couldn't list USB devices to find the camera's place");
+            return release;
+        }
+    };
+    let candidates: Vec<Candidate> = devices.iter().map(candidate).collect();
+    if let Some(index) = choose(&candidates, target) {
+        fill_place(&devices[index], &mut release);
+    }
+    release
+}
+
+#[cfg(target_os = "linux")]
+fn fill_place(info: &nusb::DeviceInfo, release: &mut ReleaseTarget) {
+    release.bus_device = Some((u32::from(info.busnum()), u32::from(info.device_address())));
+}
+
+#[cfg(target_os = "macos")]
+fn fill_place(info: &nusb::DeviceInfo, release: &mut ReleaseTarget) {
+    release.io_location = Some(info.location_id());
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn fill_place(_info: &nusb::DeviceInfo, _release: &mut ReleaseTarget) {}
 
 /// Reset the camera's USB port. Blocking; run it off the async runtime. The caller must have
 /// dropped its own handles first: macOS refuses a reset while an interface is claimed.

@@ -37,10 +37,14 @@ pub struct CroppedImage {
 ///   the uncropped picture); an ICC profile (APP2 ICC_PROFILE) is copied verbatim. XMP and
 ///   MPF segments are dropped.
 /// - `FileFormat::Dng`: crops the largest embedded preview (see `dng::dng_preview`), using
-///   the DNG's IFD0 orientation. EXIF is rebuilt minimally if practical (Make, Model,
+///   the DNG's IFD0 orientation, and keeps the preview's ICC profile, so the crop has the
+///   colours the viewer showed. EXIF is rebuilt minimally if practical (Make, Model,
 ///   DateTimeOriginal), otherwise omitted.
-/// - `FileFormat::Png`: decoded and cropped, no metadata.
+/// - `FileFormat::Png`: decoded and cropped; its ICC profile (iCCP) is kept, nothing else.
 /// - Anything else: `Err(Unsupported)`.
+///
+/// A picture too big to decode (more than 2 GiB of pixels, about 715 MP of RGB) is
+/// `Err(Unsupported)` saying so, rather than reported as a damaged file.
 ///
 /// Rect edges are rounded to the nearest pixel of the displayed frame. The work is done as
 /// one crop of the stored pixels followed by a single combined rotation/mirror of the
@@ -68,12 +72,12 @@ pub fn crop_image(
             let orientation = orientation_of(source).unwrap_or(1);
             let exif =
                 jpeg_meta::exif_tiff(source).filter(|t| t.len() <= jpeg_meta::MAX_EXIF_TIFF_LEN);
-            let img = raster::decode(source, SourceKind::Jpeg)?;
+            let (img, icc) = raster::decode_with_icc(source, SourceKind::Jpeg)?;
             (
                 img,
                 Transform::from_exif(orientation).then(user),
                 exif.map(ExifSource::Jpeg),
-                jpeg_meta::icc_profile(source),
+                icc,
             )
         }
         FileFormat::Dng => {
@@ -81,12 +85,12 @@ pub fn crop_image(
                 CoreError::unsupported("This RAW file has no embedded preview to crop.")
                     .with_detail("no decodable JPEG preview found")
             })?;
-            let img = raster::decode(&preview.jpeg, SourceKind::Jpeg)?;
+            let (img, icc) = raster::decode_with_icc(&preview.jpeg, SourceKind::Jpeg)?;
             (
                 img,
                 Transform::from_exif(preview.orientation).then(user),
                 Some(ExifSource::Dng(source)),
-                None,
+                icc,
             )
         }
         FileFormat::Png => {
@@ -94,7 +98,8 @@ pub fn crop_image(
                 return Err(CoreError::image("This file isn't a readable PNG.")
                     .with_detail("missing PNG signature"));
             }
-            (raster::decode(source, SourceKind::Png)?, user, None, None)
+            let (img, icc) = raster::decode_with_icc(source, SourceKind::Png)?;
+            (img, user, None, icc)
         }
         other => {
             return Err(
@@ -186,7 +191,8 @@ pub fn crop_source_size(head: &[u8], format: FileFormat) -> Option<(u32, u32)> {
 }
 
 /// Applies `transform` and crops to `rect` (in the transformed frame) by cropping the stored
-/// pixels first, so only the kept area is converted and rotated.
+/// pixels first, so only the kept area is converted and rotated. The full picture is freed
+/// as soon as the kept area is copied out, so at most two full-size buffers exist at once.
 fn crop_pixels(img: DynamicImage, transform: Transform, rect: &NormRect) -> DynamicImage {
     let (sw, sh) = img.dimensions();
     let (dw, dh) = transform.output_size(sw, sh);
@@ -195,7 +201,9 @@ fn crop_pixels(img: DynamicImage, transform: Transform, rect: &NormRect) -> Dyna
     let cropped = if (src.width(), src.height()) == (sw, sh) {
         img
     } else {
-        img.crop_imm(src.x0, src.y0, src.width(), src.height())
+        let kept = img.crop_imm(src.x0, src.y0, src.width(), src.height());
+        drop(img);
+        kept
     };
     transform.apply(raster::flatten(cropped))
 }

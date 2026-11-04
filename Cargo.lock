@@ -2585,6 +2585,7 @@ dependencies = [
  "image",
  "jpeg-encoder",
  "kamadak-exif",
+ "libc",
  "mtp-rs",
  "nusb",
  "serde",

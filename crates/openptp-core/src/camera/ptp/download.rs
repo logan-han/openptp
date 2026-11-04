@@ -16,6 +16,11 @@ pub(crate) const WINDOW: u32 = 8 * 1024 * 1024;
 
 const SATURATED_SIZE: u64 = u32::MAX as u64;
 
+/// The first offset GetPartialObject's 32-bit parameter can't name. No window crosses it, so
+/// a 32-bit read never runs past 4 GiB and the window after it starts where
+/// GetPartialObject64 takes over.
+const OFFSET32_END: u64 = 1 << 32;
+
 /// How to read a whole object.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Plan {
@@ -80,9 +85,10 @@ pub(crate) trait ObjectStream: Send {
     async fn cancel(&mut self) -> CoreResult<()>;
 }
 
-/// Read the object in `window`-sized ranges. With a known size, stop when it is reached (a short
-/// window mid-file is legal and reading carries on); with an unknown size, the first short
-/// window is the end. The total is checked against a known size.
+/// Read the object in `window`-sized ranges, the one before the 4 GiB mark ending there
+/// ([`OFFSET32_END`]). With a known size, stop when it is reached (a short window mid-file is
+/// legal and reading carries on); with an unknown size, the first short window is the end.
+/// The total is checked against a known size.
 pub(crate) async fn windowed(
     source: &dyn RangeSource,
     size: Option<u64>,
@@ -95,10 +101,8 @@ pub(crate) async fn windowed(
     let mut short_windows = 0u32;
     loop {
         cancel.check()?;
-        let want = match size {
-            Some(total) if offset >= total => break,
-            Some(total) => u32::try_from(total - offset).map_or(window, |left| left.min(window)),
-            None => window,
+        let Some(want) = window_len(offset, size, window) else {
+            break;
         };
         let mut data = source.read_at(offset, want).await?;
         if data.len() > want as usize {
@@ -129,6 +133,20 @@ pub(crate) async fn windowed(
     }
     check_total(offset, size)?;
     Ok(offset)
+}
+
+/// How much the window at `offset` asks for: `window` bytes, fewer at a known end, and never
+/// past [`OFFSET32_END`]. `None` once a known size is reached.
+fn window_len(offset: u64, size: Option<u64>, window: u32) -> Option<u32> {
+    let want = match size {
+        Some(total) if offset >= total => return None,
+        Some(total) => u32::try_from(total - offset).map_or(window, |left| left.min(window)),
+        None => window,
+    };
+    Some(match OFFSET32_END.checked_sub(offset) {
+        Some(left) if left > 0 => u32::try_from(left).map_or(want, |left| left.min(want)),
+        _ => want,
+    })
 }
 
 /// Feed a GetObject stream to `sink`, checking `cancel` between chunks. Cancelling, or a sink
@@ -342,6 +360,30 @@ mod tests {
             .unwrap_err();
         assert_eq!(err.kind, ErrorKind::Io);
         assert_eq!(source.calls().len(), 1);
+    }
+
+    #[test]
+    fn windows_never_cross_the_4_gib_mark() {
+        let mark = OFFSET32_END;
+        // The window that would cross it stops there, and the next starts there with the
+        // 64-bit read, whether or not the size is known.
+        for size in [None, Some(mark + 5_000)] {
+            assert_eq!(window_len(mark - 100, size, WINDOW), Some(100), "{size:?}");
+            assert_eq!(partial_op(mark - 100, true, true), Some(PartialOp::Read32));
+            assert_eq!(partial_op(mark, true, true), Some(PartialOp::Read64));
+        }
+        assert_eq!(window_len(mark, None, WINDOW), Some(WINDOW));
+        assert_eq!(window_len(mark, Some(mark + 5_000), WINDOW), Some(5_000));
+        // Windows that end at the mark or lie beyond it are whole.
+        assert_eq!(
+            window_len(mark - u64::from(WINDOW), None, WINDOW),
+            Some(WINDOW)
+        );
+        assert_eq!(window_len(0, None, WINDOW), Some(WINDOW));
+        assert_eq!(window_len(3 * mark, None, WINDOW), Some(WINDOW));
+        assert_eq!(window_len(10, Some(10), WINDOW), None);
+        assert_eq!(window_len(0, Some(35), 10), Some(10));
+        assert_eq!(window_len(30, Some(35), 10), Some(5));
     }
 
     #[tokio::test]

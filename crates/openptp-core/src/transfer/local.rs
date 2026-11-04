@@ -1,13 +1,25 @@
 //! The computer side of a transfer: destination folders, copying a cached original into a
 //! part file, and putting a finished part file in its place under the conflict policy.
 //! Everything here is blocking; the job runs it on the blocking thread pool.
+//!
+//! Every file a running job places is remembered by its identity on disk (device and inode,
+//! so every name of it counts, including one that differs only in case on a case-insensitive
+//! disk). `Overwrite` never replaces such a file: two camera files that land on one name in
+//! the same job (numbering that restarted, "100MEDIA" on two cards, names that differ only in
+//! case) both stay, the second under a numbered name, because the first may already be gone
+//! from the camera. Jobs running side by side see each other's files too.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
-use crate::cache::fsutil;
+use tracing::debug;
+
+use crate::cache::fsutil::{self, FileId};
 use crate::model::ConflictPolicy;
 use crate::naming::{self, ConflictResolution};
 
@@ -15,6 +27,59 @@ use crate::naming::{self, ConflictResolution};
 const TAKEN_RETRIES: u32 = 16;
 /// Read size when copying a cached original.
 const COPY_CHUNK: usize = 1024 * 1024;
+
+/// Files placed by running jobs, and the job that placed each. Also held while a file is put
+/// in place, so a check and the rename after it can't be overtaken by another job.
+static PLACED: LazyLock<Mutex<HashMap<PlacedFile, u64>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static NEXT_JOB: AtomicU64 = AtomicU64::new(1);
+
+/// How a placed file is recognised: its identity on disk, or its path where the platform
+/// has no identities.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum PlacedFile {
+    Id(FileId),
+    Path(PathBuf),
+}
+
+impl PlacedFile {
+    fn of(path: &Path, meta: &fs::Metadata) -> PlacedFile {
+        match fsutil::file_id(meta) {
+            Some(id) => PlacedFile::Id(id),
+            None => PlacedFile::Path(path.to_path_buf()),
+        }
+    }
+}
+
+fn lock_placed() -> MutexGuard<'static, HashMap<PlacedFile, u64>> {
+    PLACED.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One job's claim on the files it places; dropping it (the job ended) lets later jobs
+/// overwrite them as the policy says.
+#[derive(Debug)]
+pub(super) struct Placements {
+    job: u64,
+}
+
+impl Placements {
+    pub(super) fn new() -> Placements {
+        Placements {
+            job: NEXT_JOB.fetch_add(1, Ordering::Relaxed),
+        }
+    }
+
+    /// The token `settle` records placed files under.
+    pub(super) fn job(&self) -> u64 {
+        self.job
+    }
+}
+
+impl Drop for Placements {
+    fn drop(&mut self) {
+        lock_placed().retain(|_, placer| *placer != self.job);
+    }
+}
 
 /// Create `dir` and its missing parents. Returns the folders created, outermost first, so
 /// their parents can be synced once a file is in place.
@@ -71,6 +136,38 @@ pub(super) fn finish_part(out: &File, part: &Path, mtime: Option<SystemTime>) ->
     Ok(out.metadata()?.len())
 }
 
+/// The file OpenPTP saved from this camera file in an earlier import, if `dir` has one: the
+/// first of "name.ext", "name-1.ext", ... that is a regular file of `size` bytes whose
+/// modification time is `capture`, the time OpenPTP gives every file it saves. Another
+/// file that only shares the name and size (another camera's, or one made after the card
+/// was formatted) doesn't count, and neither does any file when the camera gave no time.
+pub(super) fn find_imported(
+    dir: &Path,
+    name: &str,
+    size: u64,
+    capture: Option<SystemTime>,
+) -> io::Result<Option<PathBuf>> {
+    if capture.is_none() || !naming::is_plain_name(name) {
+        return Ok(None);
+    }
+    for n in 0..naming::max_candidates() {
+        let candidate = dir.join(naming::numbered_filename(name, n));
+        match fs::symlink_metadata(&candidate) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(err),
+            Ok(meta)
+                if meta.is_file()
+                    && meta.len() == size
+                    && fsutil::has_capture_time(&meta, capture) =>
+            {
+                return Ok(Some(candidate));
+            }
+            Ok(_) => {}
+        }
+    }
+    Ok(None)
+}
+
 /// Where a finished part file ended up.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Settled {
@@ -78,32 +175,31 @@ pub(super) enum Settled {
     Placed {
         path: PathBuf,
         /// A same-named file of the same size but different content was passed over
-        /// (`SkipIdentical` with byte comparison), so the new file has a numbered name.
+        /// (`SkipIdentical`), so the new file has a numbered name.
         passed_differing: bool,
     },
-    /// This existing file is the same (by size, or by bytes when comparing); the part file
-    /// isn't needed.
+    /// This existing file has the same bytes; the part file isn't needed.
     Identical(PathBuf),
 }
 
 /// Put the part file at its final name under `policy`, never replacing anything unless the
-/// policy is `Overwrite`.
+/// policy is `Overwrite`, and never a file a running job placed (see the module docs).
 ///
 /// Names are tried in order ("name.ext", "name-1.ext", ...). With `SkipIdentical`, an
-/// existing file of the same size is identical, or with `compare_bytes` only when its bytes
-/// match too; a differing one is passed over. A name taken while this runs is looked at
-/// again. Once placed, the folder is synced (and the parents of `created` folders), and the
-/// placed file is checked to be a regular file of `size` bytes.
+/// existing file of the same size is identical when its bytes match; a differing one is
+/// passed over. A name taken while this runs is looked at again. The placed file is recorded
+/// for `job`. Once placed, the folder is synced (and the parents of `created` folders), and
+/// the placed file is checked to be a regular file of `size` bytes.
 pub(super) fn settle(
     part: &Path,
     dir: &Path,
     name: &str,
     size: u64,
     policy: ConflictPolicy,
-    compare_bytes: bool,
     created: &[PathBuf],
+    job: u64,
 ) -> io::Result<Settled> {
-    let settled = place(part, dir, name, size, policy, compare_bytes)?;
+    let settled = place(part, dir, name, size, policy, job)?;
     if let Settled::Placed { path, .. } = &settled {
         fsutil::sync_dir(dir);
         for folder in created.iter().rev() {
@@ -122,17 +218,36 @@ fn place(
     name: &str,
     size: u64,
     policy: ConflictPolicy,
-    compare_bytes: bool,
+    job: u64,
 ) -> io::Result<Settled> {
+    // The registry is held from the check (or the free name) until the file is in place and
+    // recorded, so another job can neither replace it nor be replaced by it in between.
+    let record = |path: &Path, placed: &mut HashMap<PlacedFile, u64>| {
+        if let Ok(meta) = fs::symlink_metadata(path) {
+            placed.insert(PlacedFile::of(path, &meta), job);
+        }
+    };
     if policy == ConflictPolicy::Overwrite {
         let (ConflictResolution::Write(target) | ConflictResolution::Identical(target)) =
             naming::resolve_conflict(dir, name, size, policy)?;
-        // A rename replaces the old file in one step: readers see the old or the new file.
-        fs::rename(part, &target)?;
-        return Ok(Settled::Placed {
-            path: target,
-            passed_differing: false,
+        let mut placed = lock_placed();
+        let brought_in = fs::symlink_metadata(&target).is_ok_and(|meta| {
+            meta.is_file() && placed.contains_key(&PlacedFile::of(&target, &meta))
         });
+        if !brought_in {
+            // A rename replaces the old file in one step: readers see the old or the new file.
+            fs::rename(part, &target)?;
+            record(&target, &mut placed);
+            return Ok(Settled::Placed {
+                path: target,
+                passed_differing: false,
+            });
+        }
+        drop(placed);
+        debug!(
+            path = %target.display(),
+            "not replacing a file a running transfer saved; using a numbered name"
+        );
     }
     let mut passed_differing = false;
     let mut retries = 0;
@@ -141,12 +256,14 @@ fn place(
         let candidate = dir.join(naming::numbered_filename(name, n));
         match fs::symlink_metadata(&candidate) {
             Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                let mut placed = lock_placed();
                 match fsutil::place_new(part, &candidate) {
                     Ok(()) => {
+                        record(&candidate, &mut placed);
                         return Ok(Settled::Placed {
                             path: candidate,
                             passed_differing,
-                        })
+                        });
                     }
                     Err(err)
                         if err.kind() == io::ErrorKind::AlreadyExists
@@ -164,7 +281,7 @@ fn place(
                     && meta.is_file()
                     && meta.len() == size =>
             {
-                if !compare_bytes || fsutil::files_equal(part, &candidate)? {
+                if fsutil::files_equal(part, &candidate)? {
                     return Ok(Settled::Identical(candidate));
                 }
                 passed_differing = true;
@@ -220,19 +337,23 @@ mod tests {
     }
 
     #[test]
-    fn identical_by_bytes_or_size() {
+    fn identical_means_the_same_bytes() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
+        let job = Placements::new();
         fs::write(dir.join("A.JPG"), b"abcd").unwrap();
+        // The same size isn't enough: the different file is passed over and kept.
         let p = part(dir, b"abce");
-        // Size only: same size counts as identical.
         assert_eq!(
-            place(&p, dir, "A.JPG", 4, ConflictPolicy::SkipIdentical, false).unwrap(),
-            Settled::Identical(dir.join("A.JPG"))
-        );
-        // Bytes: the different file is passed over and kept.
-        assert_eq!(
-            place(&p, dir, "A.JPG", 4, ConflictPolicy::SkipIdentical, true).unwrap(),
+            place(
+                &p,
+                dir,
+                "A.JPG",
+                4,
+                ConflictPolicy::SkipIdentical,
+                job.job()
+            )
+            .unwrap(),
             Settled::Placed {
                 path: dir.join("A-1.JPG"),
                 passed_differing: true
@@ -243,9 +364,174 @@ mod tests {
         // Next time the copy under the numbered name is found.
         let p = part(dir, b"abce");
         assert_eq!(
-            place(&p, dir, "A.JPG", 4, ConflictPolicy::SkipIdentical, true).unwrap(),
+            place(
+                &p,
+                dir,
+                "A.JPG",
+                4,
+                ConflictPolicy::SkipIdentical,
+                job.job()
+            )
+            .unwrap(),
             Settled::Identical(dir.join("A-1.JPG"))
         );
+    }
+
+    #[test]
+    fn imported_files_carry_the_capture_time() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let capture = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_793_000_000);
+        let set = |name: &str, bytes: &[u8], time: SystemTime| {
+            fs::write(dir.join(name), bytes).unwrap();
+            filetime::set_file_mtime(dir.join(name), filetime::FileTime::from_system_time(time))
+                .unwrap();
+        };
+        // Same name and size, but another time: someone else's file.
+        set(
+            "A.JPG",
+            b"abcd",
+            capture + std::time::Duration::from_secs(60),
+        );
+        assert_eq!(find_imported(dir, "A.JPG", 4, Some(capture)).unwrap(), None);
+        // A numbered copy with the capture time is the earlier import. FAT rounds to 2 s.
+        set(
+            "A-1.JPG",
+            b"wxyz",
+            capture + std::time::Duration::from_secs(1),
+        );
+        assert_eq!(
+            find_imported(dir, "A.JPG", 4, Some(capture)).unwrap(),
+            Some(dir.join("A-1.JPG"))
+        );
+        assert_eq!(find_imported(dir, "A.JPG", 5, Some(capture)).unwrap(), None);
+        // Without a capture time nothing can be told apart.
+        assert_eq!(find_imported(dir, "A.JPG", 4, None).unwrap(), None);
+        assert_eq!(find_imported(dir, "B.JPG", 4, Some(capture)).unwrap(), None);
+    }
+
+    #[test]
+    fn overwrite_never_replaces_what_a_running_job_saved() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let job = Placements::new();
+        let p = part(dir, b"first");
+        let first = settle(
+            &p,
+            dir,
+            "A.JPG",
+            5,
+            ConflictPolicy::Overwrite,
+            &[],
+            job.job(),
+        )
+        .unwrap();
+        assert_eq!(
+            first,
+            Settled::Placed {
+                path: dir.join("A.JPG"),
+                passed_differing: false
+            }
+        );
+        // Another camera file with the same name in the same job gets the next free name.
+        let p = part(dir, b"second");
+        let second = settle(
+            &p,
+            dir,
+            "A.JPG",
+            6,
+            ConflictPolicy::Overwrite,
+            &[],
+            job.job(),
+        )
+        .unwrap();
+        assert_eq!(
+            second,
+            Settled::Placed {
+                path: dir.join("A-1.JPG"),
+                passed_differing: false
+            }
+        );
+        // So does one from a job running beside it.
+        let other = Placements::new();
+        let p = part(dir, b"third!!");
+        let third = settle(
+            &p,
+            dir,
+            "A.JPG",
+            7,
+            ConflictPolicy::Overwrite,
+            &[],
+            other.job(),
+        )
+        .unwrap();
+        assert_eq!(
+            third,
+            Settled::Placed {
+                path: dir.join("A-2.JPG"),
+                passed_differing: false
+            }
+        );
+        assert_eq!(fs::read(dir.join("A.JPG")).unwrap(), b"first");
+        assert_eq!(fs::read(dir.join("A-1.JPG")).unwrap(), b"second");
+        // Once those jobs are over, a later job replaces the file as asked.
+        drop((job, other));
+        let later = Placements::new();
+        let p = part(dir, b"later");
+        settle(
+            &p,
+            dir,
+            "A.JPG",
+            5,
+            ConflictPolicy::Overwrite,
+            &[],
+            later.job(),
+        )
+        .unwrap();
+        assert_eq!(fs::read(dir.join("A.JPG")).unwrap(), b"later");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn overwrite_knows_a_saved_file_by_any_name() {
+        // A case-insensitive disk shows one file under both names; a hard link does the same
+        // on any disk.
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let job = Placements::new();
+        let p = part(dir, b"first");
+        settle(
+            &p,
+            dir,
+            "A.JPG",
+            5,
+            ConflictPolicy::Overwrite,
+            &[],
+            job.job(),
+        )
+        .unwrap();
+        if !dir.join("a.jpg").exists() {
+            fs::hard_link(dir.join("A.JPG"), dir.join("a.jpg")).unwrap();
+        }
+        let p = part(dir, b"second");
+        let second = settle(
+            &p,
+            dir,
+            "a.jpg",
+            6,
+            ConflictPolicy::Overwrite,
+            &[],
+            job.job(),
+        )
+        .unwrap();
+        assert_eq!(
+            second,
+            Settled::Placed {
+                path: dir.join("a-1.jpg"),
+                passed_differing: false
+            }
+        );
+        assert_eq!(fs::read(dir.join("A.JPG")).unwrap(), b"first");
     }
 
     #[test]
@@ -254,8 +540,18 @@ mod tests {
         let dir = tmp.path();
         fs::write(dir.join("A.JPG"), b"old").unwrap();
         let p = part(dir, b"new!");
+        let job = Placements::new();
         assert_eq!(
-            settle(&p, dir, "A.JPG", 4, ConflictPolicy::Overwrite, false, &[]).unwrap(),
+            settle(
+                &p,
+                dir,
+                "A.JPG",
+                4,
+                ConflictPolicy::Overwrite,
+                &[],
+                job.job()
+            )
+            .unwrap(),
             Settled::Placed {
                 path: dir.join("A.JPG"),
                 passed_differing: false
@@ -292,7 +588,8 @@ mod tests {
         let dir = tmp.path();
         let p = part(dir, b"12345");
         // The caller expected 6 bytes: placing works, the check after it fails.
-        let err = settle(&p, dir, "A.JPG", 6, ConflictPolicy::Rename, false, &[]).unwrap_err();
+        let job = Placements::new();
+        let err = settle(&p, dir, "A.JPG", 6, ConflictPolicy::Rename, &[], job.job()).unwrap_err();
         assert!(err.to_string().contains("expected 6"), "{err}");
     }
 }

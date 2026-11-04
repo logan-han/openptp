@@ -1,5 +1,7 @@
 //! What DeviceInfo and StorageInfo mean for the app: capabilities, storage labels, battery.
 
+use std::collections::{HashMap, HashSet};
+
 use mtp_rs::ptp::{
     AccessCapability, DeviceInfo, DevicePropDesc, FilesystemType, PropertyValue, StorageInfo,
     StorageType,
@@ -79,7 +81,11 @@ pub(crate) fn is_present_storage(id: u32) -> bool {
     id & 0xFFFF != 0
 }
 
-/// The app's view of one storage.
+/// The app's view of one storage. Its kind comes from StorageType alone; its label from the
+/// card type the description names, word by word ("SSD" is no SD card), else "Memory card"
+/// for a removable store and "Internal memory" for a fixed one, unless the description says
+/// something more specific. Labels are made distinct across a camera's stores by
+/// [`distinct_labels`].
 pub(crate) fn storage_summary(id: u32, info: &StorageInfo) -> StorageSummary {
     let description = info.description.trim();
     let lower = description.to_lowercase();
@@ -97,22 +103,22 @@ pub(crate) fn storage_summary(id: u32, info: &StorageInfo) -> StorageSummary {
         StorageKind::Removable
     } else if fixed {
         StorageKind::Internal
-    } else if description.contains("SD") {
-        StorageKind::Removable
     } else {
         StorageKind::Other
     };
 
-    let label = if !licence && (removable || description.contains("SD")) {
-        "SD card".to_string()
-    } else if fixed && (lower.contains("internal") || lower.contains("memory")) {
-        "Internal memory".to_string()
-    } else if !description.is_empty() {
-        description.to_string()
-    } else if fixed {
-        "Internal memory".to_string()
-    } else {
-        format!("Storage {id:#010x}")
+    let words = words(description);
+    let has = |word: &str| words.iter().any(|w| w == word);
+    let label = match card_type(&words).filter(|_| !licence) {
+        Some(card) => card.to_string(),
+        None if removable && !licence => "Memory card".to_string(),
+        None if fixed && has("ssd") => "Internal SSD".to_string(),
+        None if fixed && (lower.contains("internal") || lower.contains("memory")) => {
+            "Internal memory".to_string()
+        }
+        None if !description.is_empty() => description.to_string(),
+        None if fixed => "Internal memory".to_string(),
+        None => format!("Storage {id:#010x}"),
     };
 
     // Deleting is the only change OpenPTP makes, so a store that allows deletion isn't read-only.
@@ -147,6 +153,74 @@ pub(crate) fn storage_summary(id: u32, info: &StorageInfo) -> StorageSummary {
         free_bytes,
         read_only,
         is_media,
+    }
+}
+
+/// The words of a storage description, lower case, with a slot number run into one dropped:
+/// "SD Card 2" and "SD2" both have the word "sd".
+fn words(description: &str) -> Vec<String> {
+    description
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .map(|word| {
+            word.to_ascii_lowercase()
+                .trim_end_matches(|c: char| c.is_ascii_digit())
+                .to_string()
+        })
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// The kind of memory card a description names, as the app calls it.
+fn card_type(words: &[String]) -> Option<&'static str> {
+    let has = |names: &[&str]| words.iter().any(|w| names.contains(&w.as_str()));
+    if has(&["cfexpress"]) {
+        Some("CFexpress card")
+    } else if has(&["xqd"]) {
+        Some("XQD card")
+    } else if has(&["cfast"]) {
+        Some("CFast card")
+    } else if has(&["compactflash", "cf"]) {
+        Some("CF card")
+    } else if has(&["microsd", "microsdhc", "microsdxc", "microsduc"]) {
+        Some("microSD card")
+    } else if has(&["sd", "sdhc", "sdxc", "sduc"]) {
+        Some("SD card")
+    } else {
+        None
+    }
+}
+
+/// Make every storage's label distinct: stores that share one are numbered in storage id
+/// order, "SD card (slot 1)" and "SD card (slot 2)" for cards in two slots, "(1)" and "(2)"
+/// for anything else. A label that still repeats (a camera's own description can read like
+/// a numbered one) gets the storage id.
+pub(crate) fn distinct_labels(storages: &mut [StorageSummary]) {
+    let mut order: Vec<usize> = (0..storages.len()).collect();
+    order.sort_by_key(|&i| storages[i].id);
+    let mut sharing: HashMap<String, usize> = HashMap::new();
+    for storage in storages.iter() {
+        *sharing.entry(storage.label.clone()).or_default() += 1;
+    }
+    let mut numbered: HashMap<String, usize> = HashMap::new();
+    for &i in &order {
+        let label = storages[i].label.clone();
+        if sharing.get(&label).copied().unwrap_or(0) < 2 {
+            continue;
+        }
+        let n = numbered.entry(label.clone()).or_default();
+        *n += 1;
+        storages[i].label = match storages[i].kind {
+            StorageKind::Removable => format!("{label} (slot {n})"),
+            _ => format!("{label} ({n})"),
+        };
+    }
+    let mut taken = HashSet::new();
+    for &i in &order {
+        if !taken.insert(storages[i].label.clone()) {
+            let unique = format!("{} ({:#010x})", storages[i].label, storages[i].id);
+            taken.insert(unique.clone());
+            storages[i].label = unique;
+        }
     }
 }
 
@@ -371,6 +445,100 @@ mod tests {
     }
 
     #[test]
+    fn card_types_come_from_the_description() {
+        let label = |storage_type: StorageType, description: &str| {
+            let summary = storage_summary(
+                0x0001_0001,
+                &storage(
+                    storage_type,
+                    FilesystemType::Dcf,
+                    AccessCapability::ReadWrite,
+                    description,
+                ),
+            );
+            (summary.label, summary.kind)
+        };
+        let removable = StorageType::RemovableRam;
+        for (description, expected) in [
+            ("SD", "SD card"),
+            ("SD Card 2", "SD card"),
+            ("SD2", "SD card"),
+            ("SDXC", "SD card"),
+            ("sd/mmc", "SD card"),
+            ("microSD", "microSD card"),
+            ("CFexpress Type B", "CFexpress card"),
+            ("XQD", "XQD card"),
+            ("CFast 2.0", "CFast card"),
+            ("CF", "CF card"),
+            ("CompactFlash", "CF card"),
+            // A removable store that names no card type.
+            ("Memory Card", "Memory card"),
+            ("", "Memory card"),
+            ("Slot 1", "Memory card"),
+        ] {
+            assert_eq!(
+                label(removable, description),
+                (expected.to_string(), StorageKind::Removable),
+                "{description:?}"
+            );
+        }
+        // "SSD" is a word of its own, not an SD card.
+        assert_eq!(
+            label(StorageType::FixedRam, "Internal SSD"),
+            ("Internal SSD".to_string(), StorageKind::Internal)
+        );
+        assert_eq!(
+            label(StorageType::Undefined, "SSD"),
+            ("SSD".to_string(), StorageKind::Other)
+        );
+        // The kind comes from the storage type alone.
+        assert_eq!(
+            label(StorageType::Undefined, "SD"),
+            ("SD card".to_string(), StorageKind::Other)
+        );
+    }
+
+    #[test]
+    fn labels_never_repeat() {
+        let summary = |id: u32, description: &str, storage_type: StorageType| {
+            storage_summary(
+                id,
+                &storage(
+                    storage_type,
+                    FilesystemType::Dcf,
+                    AccessCapability::ReadWrite,
+                    description,
+                ),
+            )
+        };
+        // Two card slots with backup recording, listed out of order, and internal memory.
+        let mut storages = vec![
+            summary(0x0002_0001, "SD", StorageType::RemovableRam),
+            summary(0x0008_0001, "Internal Memory", StorageType::FixedRam),
+            summary(0x0001_0001, "SD", StorageType::RemovableRam),
+        ];
+        distinct_labels(&mut storages);
+        let labels: Vec<&str> = storages.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            ["SD card (slot 2)", "Internal memory", "SD card (slot 1)"]
+        );
+
+        let mut odd = vec![
+            summary(0x0003_0001, "Internal Memory", StorageType::FixedRam),
+            summary(0x0001_0001, "Internal memory (2)", StorageType::FixedRom),
+            summary(0x0002_0001, "Internal", StorageType::FixedRam),
+        ];
+        distinct_labels(&mut odd);
+        let labels: HashSet<&str> = odd.iter().map(|s| s.label.as_str()).collect();
+        assert_eq!(labels.len(), 3, "{odd:?}");
+
+        let mut one = vec![summary(0x0002_0001, "SD", StorageType::RemovableRam)];
+        distinct_labels(&mut one);
+        assert_eq!(one[0].label, "SD card");
+    }
+
+    #[test]
     fn other_storage_shapes() {
         // A card that allows deleting but not writing still counts as writable media.
         let card = storage_summary(
@@ -382,7 +550,7 @@ mod tests {
                 "Memory Card",
             ),
         );
-        assert_eq!(card.label, "SD card");
+        assert_eq!(card.label, "Memory card");
         assert!(!card.read_only && card.is_media);
 
         // A locked SD card is still media.

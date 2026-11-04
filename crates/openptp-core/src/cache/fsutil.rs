@@ -31,6 +31,9 @@ const BATCH_BYTES: usize = 1024 * 1024;
 const QUEUE_DEPTH: usize = 4;
 /// Read size when comparing two files.
 const COMPARE_CHUNK: usize = 256 * 1024;
+/// How far a saved file's modification time may be from the capture time OpenPTP set: FAT
+/// and exFAT disks store times in steps of two seconds.
+const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -229,6 +232,69 @@ pub(crate) fn read_full(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
         }
     }
     Ok(filled)
+}
+
+/// Which file on which disk a path names: the same for every name of one file (hard links,
+/// and names that differ only in case on a case-insensitive disk), different for a file that
+/// replaced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FileId {
+    device: u64,
+    inode: u64,
+}
+
+/// The identity of the file `meta` describes; `None` where the platform doesn't say.
+pub(crate) fn file_id(meta: &fs::Metadata) -> Option<FileId> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Some(FileId {
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
+
+/// A file as it was at one moment: which file and how long. A download that is renamed over
+/// it, or anything else that replaces it, changes the stamp.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct FileStamp {
+    id: FileId,
+    len: u64,
+}
+
+/// The stamp of the regular file `meta` describes, when the platform gives file identities.
+pub(crate) fn stamp_of(meta: &fs::Metadata) -> Option<FileStamp> {
+    if !meta.is_file() {
+        return None;
+    }
+    Some(FileStamp {
+        id: file_id(meta)?,
+        len: meta.len(),
+    })
+}
+
+/// The stamp of the file at `path` now; `None` when it is gone or not a regular file.
+pub(crate) fn stamp_at(path: &Path) -> Option<FileStamp> {
+    stamp_of(&fs::metadata(path).ok()?)
+}
+
+/// Whether a file's modification time is the capture time OpenPTP gives the files it saves,
+/// within the two seconds FAT and exFAT disks round to. Without a capture time, never.
+pub(crate) fn has_capture_time(meta: &fs::Metadata, capture: Option<SystemTime>) -> bool {
+    let (Some(capture), Ok(modified)) = (capture, meta.modified()) else {
+        return false;
+    };
+    let gap = modified
+        .duration_since(capture)
+        .or_else(|_| capture.duration_since(modified))
+        .unwrap_or(Duration::MAX);
+    gap <= MTIME_TOLERANCE
 }
 
 /// The first `len` bytes of a file (fewer when it is shorter).

@@ -69,7 +69,12 @@ async fn protected_files_are_copied_but_stay_on_the_camera() {
     );
     assert_eq!(
         done[1].3.as_deref(),
-        Some("Copied, but the camera didn't delete it: This file is protected on the camera.")
+        Some("Copied, and kept on the camera because it's protected there.")
+    );
+    assert_eq!(
+        cam.calls.deletes(),
+        2,
+        "the protected file was never sent to DeleteObject"
     );
     assert!(cam.has(B) && !cam.has(A) && !cam.has(C));
     assert_eq!(
@@ -103,9 +108,10 @@ async fn cameras_that_cant_delete_copy_instead() {
     );
     let files = all(&cam);
     let dest = tmp.path().join("Pictures");
-    // The third file is already on the computer.
+    // The third file came over in an earlier import, with its capture time as mtime.
     fs::create_dir_all(&dest).unwrap();
     fs::write(dest.join("IMG_0003.DNG"), bytes(2_200_000, 3)).unwrap();
+    media_support::set_mtime(&dest.join("IMG_0003.DNG"), local(2026, 11, 1, 8, 0, 2));
     let run = transfer(
         cam.clone(),
         media(&tmp.path().join("cache")),
@@ -331,6 +337,87 @@ async fn delete_files_reports_each_failure_and_forgets_the_cache() {
         cache.get(CacheKind::Thumb, &key, &files[1]).await.is_some(),
         "a file still on the camera keeps its thumbnail"
     );
+}
+
+/// A camera (or MTP device) that lists a file as protected but would still delete it over
+/// USB: the catalogue entry says protected, the file underneath isn't locked.
+fn protected_in_the_catalogue(cam: &Probe, relative: &str) -> CameraFile {
+    let mut file = cam.file(relative);
+    assert!(!file.protected);
+    file.protected = true;
+    file
+}
+
+#[tokio::test]
+async fn protected_files_are_never_sent_to_delete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(tmp.path(), MockOptions::default());
+    let media = media(&tmp.path().join("cache"));
+    let files = vec![cam.file(A), protected_in_the_catalogue(&cam, B)];
+    let outcome = delete_files(cam.as_ref(), &media, &files).await;
+    assert_eq!(outcome.deleted, [files[0].handle]);
+    assert_eq!(outcome.failed.len(), 1);
+    let failure = &outcome.failed[0];
+    assert_eq!(
+        (failure.handle, failure.kind, failure.message.as_str()),
+        (
+            files[1].handle,
+            ErrorKind::WriteProtected,
+            "This file is protected on the camera."
+        )
+    );
+    assert!(failure.detail.as_deref().unwrap().contains("didn't ask"));
+    assert_eq!(
+        cam.calls.deletes(),
+        1,
+        "only the unprotected file was asked for"
+    );
+    assert!(
+        cam.has(B),
+        "the protected file stays even on a lenient camera"
+    );
+}
+
+#[tokio::test]
+async fn moving_a_protected_file_copies_it_and_never_asks_to_delete() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(tmp.path(), MockOptions::default());
+    let files = vec![cam.file(A), protected_in_the_catalogue(&cam, B)];
+    let dest = tmp.path().join("Pictures");
+    let run = transfer(
+        cam.clone(),
+        media(&tmp.path().join("cache")),
+        files.clone(),
+        request(
+            &files,
+            TransferMode::Move,
+            &dest,
+            FolderLayout::Flat,
+            ConflictPolicy::SkipIdentical,
+        ),
+    )
+    .await;
+    assert_eq!(
+        run.statuses(),
+        [FileStatus::Moved, FileStatus::CopiedNotDeleted]
+    );
+    assert_eq!(cam.calls.deletes(), 1);
+    assert!(!cam.has(A) && cam.has(B));
+    assert_eq!(
+        fs::read(dest.join("IMG_0002.JPG")).unwrap(),
+        bytes(1_500_000, 2)
+    );
+    let kept = &run.outcome.failures;
+    assert_eq!(kept.len(), 1);
+    assert_eq!(
+        (kept[0].handle, kept[0].kind),
+        (files[1].handle, ErrorKind::WriteProtected)
+    );
+    assert_eq!(
+        kept[0].message,
+        "Copied, and kept on the camera because it's protected there."
+    );
+    assert_eq!(run.outcome.removed_handles, [files[0].handle]);
 }
 
 #[tokio::test]

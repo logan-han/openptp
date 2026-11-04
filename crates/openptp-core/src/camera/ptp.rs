@@ -17,12 +17,21 @@
 //!   such as the read-only "Software License" store on the Ricoh GR III.
 //! - Not every camera can delete over USB (the Ricoh GR III in MTP mode lists no
 //!   DeleteObject), so deletes are always gated on DeviceInfo.OperationsSupported.
+//! - A data phase that is an exact multiple of 64 KiB ends with a zero-length packet that
+//!   `mtp-rs`'s buffered receive doesn't expect (see `receive`), so partial reads, thumbnails
+//!   and listings use its streaming receive.
+//!
+//! Turns: every transaction waits for its turn on a FIFO lock (`PtpCamera::transact`), so a
+//! long download, one GetPartialObject window at a time, lets the thumbnails, previews and
+//! deletes that queued meanwhile go between its windows. `mtp-rs` serialises transactions as
+//! well, but its lock is not fair, and the download would take it straight back.
 
 mod download;
 mod errors;
 #[cfg(test)]
 mod fake;
 mod info;
+mod receive;
 mod usb_reset;
 mod walk;
 
@@ -34,7 +43,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use mtp_rs::ptp::{
     DeviceInfo, DevicePropertyCode, ObjectHandle, ObjectInfo, OperationCode, PropertyDataType,
-    PtpDevice, PtpError, PtpSession, ReceiveStream, ResponseCode, StorageId,
+    PtpDevice, PtpError, PtpSession, ReceiveStream, ResponseCode,
 };
 use tracing::{debug, info, warn};
 
@@ -77,6 +86,9 @@ pub struct PtpCamera {
     /// Objects the catalogue walks found, so a delete knows a file from a folder without
     /// asking the camera.
     known: Mutex<HashMap<u32, Known>>,
+    /// Whose turn it is to talk to the camera; tokio's mutex hands it over in the order
+    /// callers asked (see the module docs).
+    turn: tokio::sync::Mutex<()>,
 }
 
 /// One object seen by a catalogue walk.
@@ -148,6 +160,7 @@ impl PtpCamera {
             device_info,
             link: Mutex::new(Link::Open(Arc::new(session))),
             known: Mutex::new(HashMap::new()),
+            turn: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -167,6 +180,23 @@ impl PtpCamera {
             Link::Lost => Err(errors::disconnected()),
             Link::Closed => Err(CoreError::not_connected()),
         }
+    }
+
+    /// Run one transaction when it is this caller's turn (see the module docs). DeviceBusy
+    /// answers are retried a few times, each attempt queueing again so others go first.
+    async fn transact<T, F, Fut>(&self, mut op: F) -> Result<T, PtpError>
+    where
+        F: FnMut() -> Fut,
+        Fut: Future<Output = Result<T, PtpError>>,
+    {
+        retry_busy(|| {
+            let attempt = op();
+            async move {
+                let _turn = self.turn.lock().await;
+                attempt.await
+            }
+        })
+        .await
     }
 
     /// Map a PTP failure, remembering a lost camera so later calls fail fast.
@@ -197,18 +227,18 @@ impl PtpCamera {
             return None;
         }
         let reading = if self.ops.prop_desc {
-            session
-                .get_device_prop_desc(DevicePropertyCode::BatteryLevel)
+            self.transact(|| session.get_device_prop_desc(DevicePropertyCode::BatteryLevel))
                 .await
                 .map(|desc| info::battery_from_desc(&desc))
         } else if self.ops.prop_value {
-            session
-                .get_device_prop_value_typed(
+            self.transact(|| {
+                session.get_device_prop_value_typed(
                     DevicePropertyCode::BatteryLevel,
                     PropertyDataType::Uint8,
                 )
-                .await
-                .map(|value| info::battery_from_value(&value))
+            })
+            .await
+            .map(|value| info::battery_from_value(&value))
         } else {
             return None;
         };
@@ -225,25 +255,31 @@ impl PtpCamera {
     /// One GetPartialObject(64) read, trimmed to `len`.
     async fn partial_read(
         &self,
-        session: &PtpSession,
+        session: &Arc<PtpSession>,
         handle: u32,
         offset: u64,
         len: u32,
     ) -> CoreResult<Vec<u8>> {
-        let object = ObjectHandle(handle);
-        let result = match download::partial_op(offset, self.ops.partial32, self.ops.partial64) {
-            Some(PartialOp::Read32) => {
-                retry_busy(|| session.get_partial_object(object, offset, len)).await
-            }
-            Some(PartialOp::Read64) => {
-                retry_busy(|| session.get_partial_object_64(object, offset, len)).await
-            }
-            None if self.capabilities.can_partial_read => {
-                return Err(errors::partial_read_too_far(offset))
-            }
-            None => return Err(errors::no_partial_reads()),
-        };
-        let mut data = result.map_err(|err| self.fail(err))?;
+        let (operation, params) =
+            match download::partial_op(offset, self.ops.partial32, self.ops.partial64) {
+                // Within reach of the 32-bit offset, which `partial_op` checked.
+                Some(PartialOp::Read32) => (
+                    OperationCode::GetPartialObject,
+                    vec![handle, offset as u32, len],
+                ),
+                Some(PartialOp::Read64) => (
+                    OperationCode::GetPartialObject64,
+                    vec![handle, offset as u32, (offset >> 32) as u32, len],
+                ),
+                None if self.capabilities.can_partial_read => {
+                    return Err(errors::partial_read_too_far(offset))
+                }
+                None => return Err(errors::no_partial_reads()),
+            };
+        let mut data = self
+            .transact(|| receive::receive(session, operation, &params))
+            .await
+            .map_err(|err| self.fail(err))?;
         data.truncate(len as usize);
         Ok(data)
     }
@@ -273,7 +309,8 @@ impl PtpCamera {
         let known = self.lock_known().get(&handle).copied();
         let folder = match known {
             Some(object) => object.folder,
-            None => retry_busy(|| session.get_object_info(ObjectHandle(handle)))
+            None => self
+                .transact(|| session.get_object_info(ObjectHandle(handle)))
                 .await
                 .map_err(|err| self.fail(err))?
                 .is_folder(),
@@ -306,7 +343,8 @@ impl Camera for PtpCamera {
     async fn details(&self) -> CoreResult<CameraDetails> {
         let session = self.session()?;
         let battery_percent = self.battery(&session).await;
-        let ids = retry_busy(|| session.get_storage_ids())
+        let ids = self
+            .transact(|| session.get_storage_ids())
             .await
             .map_err(|err| self.fail(err))?;
         let mut storages = Vec::with_capacity(ids.len());
@@ -318,7 +356,7 @@ impl Camera for PtpCamera {
                 );
                 continue;
             }
-            match retry_busy(|| session.get_storage_info(id)).await {
+            match self.transact(|| session.get_storage_info(id)).await {
                 Ok(storage) => storages.push(info::storage_summary(id.0, &storage)),
                 Err(err) => {
                     let err = self.fail(err);
@@ -334,6 +372,7 @@ impl Camera for PtpCamera {
                 }
             }
         }
+        info::distinct_labels(&mut storages);
         let firmware = self.device_info.device_version.trim();
         Ok(CameraDetails {
             summary: self.summary.clone(),
@@ -381,7 +420,11 @@ impl Camera for PtpCamera {
         if !self.ops.thumbnails {
             return Ok(None);
         }
-        match retry_busy(|| session.get_thumb(ObjectHandle(handle))).await {
+        let params = [handle];
+        let thumb = self
+            .transact(|| receive::receive(&session, OperationCode::GetThumb, &params))
+            .await;
+        match thumb {
             Ok(data) if data.is_empty() => Ok(None),
             Ok(data) => Ok(Some(data)),
             Err(PtpError::Protocol {
@@ -430,6 +473,9 @@ impl Camera for PtpCamera {
                 download::windowed(&ranges, size, download::WINDOW, sink, cancel).await
             }
             Plan::Stream => {
+                // One data phase for the whole object: the turn is this download's until the
+                // object is complete or cancelled.
+                let turn = self.turn.lock().await;
                 let opened = match size {
                     Some(len) => {
                         session
@@ -446,6 +492,7 @@ impl Camera for PtpCamera {
                 let mut object = ObjectChunks {
                     camera: self,
                     stream,
+                    _turn: turn,
                 };
                 download::pump(&mut object, size, sink, cancel).await
             }
@@ -458,7 +505,10 @@ impl Camera for PtpCamera {
             return Err(errors::cant_delete());
         }
         self.confirm_file(&session, handle).await?;
-        match retry_busy(|| session.delete_object(ObjectHandle(handle))).await {
+        match self
+            .transact(|| session.delete_object(ObjectHandle(handle)))
+            .await
+        {
             Ok(()) => {
                 self.lock_known().remove(&handle);
                 debug!(
@@ -482,12 +532,11 @@ impl Camera for PtpCamera {
         if let Link::Open(session) = previous {
             // Waits for any transaction in flight, then ends the session; errors don't matter
             // because the USB interface is released either way.
-            match tokio::time::timeout(
-                CLOSE_TIMEOUT,
-                session.execute(OperationCode::CloseSession, &[]),
-            )
-            .await
-            {
+            let close = async {
+                let _turn = self.turn.lock().await;
+                session.execute(OperationCode::CloseSession, &[]).await
+            };
+            match tokio::time::timeout(CLOSE_TIMEOUT, close).await {
                 Ok(Ok(response)) => debug!(code = ?response.code, "closed the PTP session"),
                 Ok(Err(err)) => {
                     debug!(error = %err, "CloseSession failed; releasing the camera anyway")
@@ -532,31 +581,38 @@ where
 /// The catalogue walk's view of a live session.
 struct SessionObjects<'a> {
     camera: &'a PtpCamera,
-    session: &'a PtpSession,
+    session: &'a Arc<PtpSession>,
 }
 
 #[async_trait]
 impl walk::ObjectSource for SessionObjects<'_> {
     async fn handles(&self, storage_id: u32, parent: u32) -> CoreResult<Vec<u32>> {
-        let listing = retry_busy(|| {
-            self.session
-                .get_object_handles(StorageId(storage_id), None, Some(ObjectHandle(parent)))
-        })
-        .await
-        .map_err(|err| self.camera.fail(err))?;
-        Ok(listing.into_iter().map(|handle| handle.0).collect())
+        // Any format (0), sent as GetObjectHandles' three parameters.
+        let params = [storage_id, 0, parent];
+        let data = self
+            .camera
+            .transact(|| receive::receive(self.session, OperationCode::GetObjectHandles, &params))
+            .await
+            .map_err(|err| self.camera.fail(err))?;
+        receive::u32_array(&data).map_err(|err| self.camera.fail(err))
     }
 
     async fn info(&self, handle: u32) -> CoreResult<ObjectInfo> {
         let object = ObjectHandle(handle);
-        let info = retry_busy(|| self.session.get_object_info(object))
+        let info = self
+            .camera
+            .transact(|| self.session.get_object_info(object))
             .await
             .map_err(|err| self.camera.fail(err))?;
         // A 32-bit ObjectInfo saturates at 4 GiB; the ObjectSize property has the real size.
         if info.size != u64::from(u32::MAX) || !self.camera.ops.object_prop_value {
             return Ok(info);
         }
-        match self.session.get_object_info_full(object).await {
+        let full = self
+            .camera
+            .transact(|| self.session.get_object_info_full(object))
+            .await;
+        match full {
             Ok(full) => Ok(full),
             Err(err) => {
                 let err = self.camera.fail(err);
@@ -577,7 +633,7 @@ impl walk::ObjectSource for SessionObjects<'_> {
 /// Partial reads of one object for the windowed download.
 struct HandleRanges<'a> {
     camera: &'a PtpCamera,
-    session: &'a PtpSession,
+    session: &'a Arc<PtpSession>,
     handle: u32,
 }
 
@@ -590,10 +646,12 @@ impl download::RangeSource for HandleRanges<'_> {
     }
 }
 
-/// A GetObject data phase for the streamed download.
+/// A GetObject data phase for the streamed download, with the camera's turn held until it
+/// is dropped.
 struct ObjectChunks<'a> {
     camera: &'a PtpCamera,
     stream: ReceiveStream,
+    _turn: tokio::sync::MutexGuard<'a, ()>,
 }
 
 #[async_trait]
@@ -647,9 +705,18 @@ async fn connect(
         Err(SessionFailure::Stuck(err)) => err,
     };
     warn!(id = %summary.id, error = %first, "the camera didn't open a session; resetting it");
+    // What is on the bus now, so another camera of the same model isn't taken for this one
+    // when it comes back.
+    let before = match run_blocking(discovery::list_cameras).await {
+        Ok(Ok(cameras)) => cameras,
+        Ok(Err(err)) | Err(err) => {
+            debug!(error = %err, "listing cameras before the reset failed");
+            Vec::new()
+        }
+    };
     let tried = recover_stuck(device, &summary, location).await;
 
-    let Some(again) = reappeared(&summary).await else {
+    let Some(again) = reappeared(&summary, &before).await else {
         return Err(errors::not_responding().with_detail(format!(
             "OpenSession failed: {first}. Recovery: {tried}. \
              The camera didn't come back on the USB bus."
@@ -697,59 +764,159 @@ async fn claim(
         Ok(device) => Ok(device),
         Err(err) if err.is_exclusive_access() => {
             debug!(id = %summary.id, error = %err, "another process holds the camera");
+            let target = release_target(summary, location).await;
             if opts.release_system_hold {
-                release_and_claim(summary, location).await
+                release_and_claim(summary, location, &target).await
             } else {
-                Err(exclusive_access_error(summary, err.to_string(), &[]).await)
+                Err(exclusive_access_error(&target, err.to_string(), &[], None).await)
             }
         }
         Err(err) => Err(claim_error(summary, err)),
     }
 }
 
-/// Stop the holder and claim straight away, a few times, before launchd restarts it.
-async fn release_and_claim(summary: &CameraSummary, location: u64) -> CoreResult<PtpDevice> {
-    let deadline = Instant::now() + RELEASE_WINDOW;
+/// This camera as a release target, with its place on the bus when it can be found.
+async fn release_target(summary: &CameraSummary, location: u64) -> release::ReleaseTarget {
+    let target = usb_reset::ResetTarget {
+        location_id: location,
+        vendor_id: summary.vendor_id,
+        product_id: summary.product_id,
+        serial: summary.serial.clone(),
+    };
+    let fallback = release::ReleaseTarget::for_model(
+        summary.vendor_id,
+        summary.product_id,
+        summary.serial.clone(),
+    );
+    run_blocking(move || usb_reset::release_target(&target))
+        .await
+        .unwrap_or(fallback)
+}
+
+/// Release this camera and claim it straight away (see `claim_releasing`).
+async fn release_and_claim(
+    summary: &CameraSummary,
+    location: u64,
+    target: &release::ReleaseTarget,
+) -> CoreResult<PtpDevice> {
+    let released = claim_releasing(
+        || {
+            let target = target.clone();
+            async move {
+                run_blocking(move || release::release(&target))
+                    .await
+                    .unwrap_or_else(|err| {
+                        warn!(error = %err, "releasing the camera failed");
+                        release::Release::default()
+                    })
+            }
+        },
+        || PtpDevice::open_by_location_with_timeout(location, IO_TIMEOUT),
+        PtpError::is_exclusive_access,
+        release::holder_restarts(),
+    )
+    .await;
+    match released {
+        Ok(device) => {
+            info!(id = %summary.id, "claimed the camera after releasing its holder");
+            Ok(device)
+        }
+        Err(Unclaimed::Failed(err)) => Err(claim_error(summary, err)),
+        Err(Unclaimed::Held {
+            technical,
+            actions,
+            other_holder,
+        }) => {
+            warn!(id = %summary.id, ?other_holder, "the camera is still held after releasing it");
+            Err(exclusive_access_error(target, technical, &actions, other_holder).await)
+        }
+    }
+}
+
+/// Why the camera couldn't be claimed after releasing it.
+#[derive(Debug)]
+enum Unclaimed<E> {
+    /// Something still holds it: the last USB error, what the releases did, and the holder
+    /// OpenPTP left alone, if any.
+    Held {
+        technical: String,
+        actions: Vec<String>,
+        other_holder: Option<String>,
+    },
+    /// Claiming failed some other way.
+    Failed(E),
+}
+
+/// Release, then claim straight away, a few times within `RELEASE_WINDOW`. A claim error
+/// that `held` accepts means the camera is still held.
+///
+/// A release that found nothing to stop isn't repeated, and neither is one that met a holder
+/// OpenPTP leaves alone: the claim is tried once and fails. When the holder comes back by
+/// itself (`restarts`: launchd relaunches `ptpcamerad` about a second after it is stopped),
+/// each later claim follows a release of its own; otherwise one release is enough and only
+/// the claim is tried again while the holder lets go.
+async fn claim_releasing<D, E, R, RFut, C, CFut>(
+    mut release: R,
+    mut claim: C,
+    held: impl Fn(&E) -> bool,
+    restarts: bool,
+) -> Result<D, Unclaimed<E>>
+where
+    E: std::fmt::Display,
+    R: FnMut() -> RFut,
+    RFut: Future<Output = release::Release>,
+    C: FnMut() -> CFut,
+    CFut: Future<Output = Result<D, E>>,
+{
+    let deadline = tokio::time::Instant::now() + RELEASE_WINDOW;
     let mut actions: Vec<String> = Vec::new();
-    let mut last = String::new();
+    let mut technical = String::new();
+    let mut other_holder = None;
+    let mut released_any = false;
+    let mut release_now = true;
     for attempt in 1..=RELEASE_ATTEMPTS {
-        match run_blocking(release::release_system_hold).await {
-            Ok(Ok(report)) => {
-                debug!(
-                    attempt,
-                    released = report.released,
-                    actions = ?report.actions,
-                    "released the system hold"
-                );
-                for action in report.actions {
-                    if !actions.contains(&action) {
-                        actions.push(action);
-                    }
+        if release_now {
+            let done = release().await;
+            debug!(
+                attempt,
+                released = done.report.released,
+                actions = ?done.report.actions,
+                "released the camera"
+            );
+            for action in done.report.actions {
+                if !actions.contains(&action) {
+                    actions.push(action);
                 }
             }
-            Ok(Err(err)) | Err(err) => {
-                warn!(attempt, error = %err, "releasing the system hold failed")
-            }
+            released_any |= done.report.released;
+            other_holder = done.other_holder.or(other_holder);
         }
-        match PtpDevice::open_by_location_with_timeout(location, IO_TIMEOUT).await {
+        release_now = restarts && released_any;
+        match claim().await {
             Ok(device) => {
-                info!(id = %summary.id, attempt, "claimed the camera after releasing its holder");
+                debug!(attempt, "claimed the camera");
                 return Ok(device);
             }
-            Err(err) if err.is_exclusive_access() => {
+            Err(err) if held(&err) => {
                 debug!(attempt, error = %err, "the camera is still held");
-                last = err.to_string();
+                technical = err.to_string();
             }
-            Err(err) => return Err(claim_error(summary, err)),
+            Err(err) => return Err(Unclaimed::Failed(err)),
+        }
+        if !released_any || other_holder.is_some() {
+            break;
         }
         let pause = release_backoff(attempt);
-        if Instant::now() + pause >= deadline {
+        if tokio::time::Instant::now() + pause >= deadline {
             break;
         }
         tokio::time::sleep(pause).await;
     }
-    warn!(id = %summary.id, "the camera is still held after releasing the system hold");
-    Err(exclusive_access_error(summary, last, &actions).await)
+    Err(Unclaimed::Held {
+        technical,
+        actions,
+        other_holder,
+    })
 }
 
 /// 150 ms after the first attempt, growing to 300 ms.
@@ -757,17 +924,25 @@ fn release_backoff(attempt: u32) -> Duration {
     Duration::from_millis(u64::from(150 + 25 * attempt.saturating_sub(1)).min(300))
 }
 
+/// The exclusive-access error, worded after the holder: `known` when a release already met
+/// it, else whatever the system says holds the camera.
 async fn exclusive_access_error(
-    summary: &CameraSummary,
+    target: &release::ReleaseTarget,
     technical: String,
     actions: &[String],
+    known: Option<String>,
 ) -> CoreError {
-    let (vendor_id, product_id) = (summary.vendor_id, summary.product_id);
-    let owner = run_blocking(move || release::exclusive_owner(vendor_id, product_id))
-        .await
-        .ok()
-        .flatten();
-    errors::exclusive_access().with_detail(exclusive_access_detail(
+    let owner = match known {
+        Some(owner) => Some(owner),
+        None => {
+            let target = target.clone();
+            run_blocking(move || release::exclusive_owner_of(&target))
+                .await
+                .ok()
+                .flatten()
+        }
+    };
+    errors::exclusive_access_by(owner.as_deref()).with_detail(exclusive_access_detail(
         owner.as_deref(),
         actions,
         &technical,
@@ -790,6 +965,10 @@ fn exclusive_access_detail(owner: Option<&str>, actions: &[String], technical: &
 }
 
 /// A claim failure other than exclusive access, with remediation for permission errors.
+///
+/// On Linux the detail of a permission error is exactly the commands that fix it, since the
+/// app shows it as something to paste into a terminal; the explanation is the message and the
+/// USB error goes to the log.
 fn claim_error(summary: &CameraSummary, err: PtpError) -> CoreError {
     let core = CoreError::from(err);
     debug!(id = %summary.id, error = %core, detail = ?core.detail, "claiming the camera failed");
@@ -797,15 +976,20 @@ fn claim_error(summary: &CameraSummary, err: PtpError) -> CoreError {
         return core;
     }
     let technical = core.detail.clone().unwrap_or_default();
-    let detail = if cfg!(target_os = "linux") {
-        format!(
-            "{}\n\n{technical}",
-            release::linux_permission_help(summary.vendor_id)
+    if cfg!(target_os = "linux") {
+        warn!(
+            id = %summary.id,
+            vendor = format_args!("{:04x}", summary.vendor_id),
+            usb_error = %technical,
+            "the system refused access to the camera; it needs a udev rule"
+        );
+        return CoreError::new(
+            ErrorKind::PermissionDenied,
+            release::linux_permission_message(summary.vendor_id),
         )
-    } else {
-        technical
-    };
-    errors::permission_denied().with_detail(detail)
+        .with_detail(release::linux_permission_help(summary.vendor_id));
+    }
+    errors::permission_denied().with_detail(technical)
 }
 
 /// The class reset, then a USB port reset, then a pause for re-enumeration. Returns what was
@@ -853,13 +1037,14 @@ async fn recover_stuck(device: PtpDevice, summary: &CameraSummary, location: u64
     tried.join(", ")
 }
 
-/// Find the camera again after a reset: by serial, else by vendor and product ids.
-async fn reappeared(original: &CameraSummary) -> Option<CameraSummary> {
+/// Find the camera again after a reset (see `discovery::find_same_camera`), looking until
+/// `REAPPEAR_TIMEOUT` rather than settling for another camera.
+async fn reappeared(original: &CameraSummary, before: &[CameraSummary]) -> Option<CameraSummary> {
     let deadline = Instant::now() + REAPPEAR_TIMEOUT;
     loop {
         match run_blocking(discovery::list_cameras).await {
             Ok(Ok(cameras)) => {
-                if let Some(found) = discovery::find_same_camera(&cameras, original) {
+                if let Some(found) = discovery::find_same_camera(&cameras, original, before) {
                     debug!(id = %found.id, "found the camera again after the reset");
                     return Some(found);
                 }
@@ -891,6 +1076,163 @@ mod tests {
         // Ten attempts with these pauses fit the release window with room for the claims.
         let total: u64 = pauses.iter().take(RELEASE_ATTEMPTS as usize - 1).sum();
         assert!(Duration::from_millis(total) < RELEASE_WINDOW);
+    }
+
+    /// What the scripted claims below answer.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Claim {
+        Held,
+        Broken,
+    }
+
+    impl std::fmt::Display for Claim {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(f, "{self:?}")
+        }
+    }
+
+    fn stopped(action: &str) -> release::Release {
+        release::Release {
+            report: crate::model::ReleaseReport {
+                actions: vec![action.to_string()],
+                released: true,
+            },
+            other_holder: None,
+        }
+    }
+
+    fn found_nothing() -> release::Release {
+        release::Release {
+            report: crate::model::ReleaseReport {
+                actions: vec!["ptpcamerad wasn't running.".into()],
+                released: false,
+            },
+            other_holder: None,
+        }
+    }
+
+    /// Run `claim_releasing` with scripted releases and claims; returns the result and how
+    /// many of each ran.
+    async fn scripted_claim(
+        releases: Vec<release::Release>,
+        claims: Vec<Result<u8, Claim>>,
+        restarts: bool,
+    ) -> (Result<u8, Unclaimed<Claim>>, usize, usize) {
+        let releases = Mutex::new(std::collections::VecDeque::from(releases));
+        let claims = Mutex::new(std::collections::VecDeque::from(claims));
+        let (released, claimed) = (Mutex::new(0usize), Mutex::new(0usize));
+        let result = claim_releasing(
+            || {
+                *released.lock().unwrap() += 1;
+                let next = releases
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or_else(found_nothing);
+                async move { next }
+            },
+            || {
+                *claimed.lock().unwrap() += 1;
+                let next = claims
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Err(Claim::Held));
+                async move { next }
+            },
+            |err: &Claim| *err == Claim::Held,
+            restarts,
+        )
+        .await;
+        let counts = (*released.lock().unwrap(), *claimed.lock().unwrap());
+        (result, counts.0, counts.1)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_release_that_found_nothing_is_not_repeated() {
+        let (result, releases, claims) = scripted_claim(vec![found_nothing()], vec![], true).await;
+        assert_eq!((releases, claims), (1, 1));
+        match result {
+            Err(Unclaimed::Held {
+                technical, actions, ..
+            }) => {
+                assert_eq!(technical, "Held");
+                assert_eq!(actions, ["ptpcamerad wasn't running."]);
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_holder_that_restarts_is_released_before_each_claim() {
+        // launchd relaunches the service before the first two claims; the gap after the
+        // second stop finds nothing running, and the next claim still gets its release.
+        let (result, releases, claims) = scripted_claim(
+            vec![stopped("Stopped ptpcamerad (pid 523)."), found_nothing()],
+            vec![Err(Claim::Held), Err(Claim::Held), Ok(7)],
+            true,
+        )
+        .await;
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!((releases, claims), (3, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_holder_that_stays_stopped_is_released_once() {
+        let (result, releases, claims) = scripted_claim(
+            vec![stopped(
+                "Unmounted Test Camera (gphoto2://%5Busb%3A001%2C007%5D/).",
+            )],
+            vec![Err(Claim::Held), Err(Claim::Held), Ok(7)],
+            false,
+        )
+        .await;
+        assert_eq!(result.unwrap(), 7);
+        assert_eq!((releases, claims), (1, 3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_app_holding_the_camera_ends_the_attempts() {
+        let editor = release::Release {
+            report: crate::model::ReleaseReport {
+                actions: vec!["Held by Photo Editor (pid 812), which OpenPTP doesn't stop.".into()],
+                released: false,
+            },
+            other_holder: Some("Photo Editor (pid 812)".into()),
+        };
+        let (result, releases, claims) = scripted_claim(
+            vec![stopped("Stopped ptpcamerad (pid 523)."), editor],
+            vec![],
+            true,
+        )
+        .await;
+        assert_eq!((releases, claims), (2, 2));
+        match result {
+            Err(Unclaimed::Held { other_holder, .. }) => {
+                assert_eq!(other_holder.as_deref(), Some("Photo Editor (pid 812)"));
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn other_claim_failures_end_at_once() {
+        let (result, _, claims) = scripted_claim(
+            vec![stopped("Stopped ptpcamerad (pid 523).")],
+            vec![Err(Claim::Broken)],
+            true,
+        )
+        .await;
+        assert!(matches!(result, Err(Unclaimed::Failed(Claim::Broken))));
+        assert_eq!(claims, 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn attempts_stop_within_the_release_window() {
+        let releases = (0..20).map(|_| stopped("Stopped ptpcamerad.")).collect();
+        let (result, releases, claims) = scripted_claim(releases, vec![], true).await;
+        assert!(matches!(result, Err(Unclaimed::Held { .. })));
+        assert!(claims <= RELEASE_ATTEMPTS as usize && releases == claims);
     }
 
     #[test]
@@ -1370,6 +1712,252 @@ mod tests {
             );
             let err = camera.read_range(fake::JPG, 0, 10).await.unwrap_err();
             assert_eq!(err.kind, ErrorKind::NotConnected);
+        }
+
+        /// Files whose data phases end on a 64 KiB boundary (65,524 bytes plus the 12-byte
+        /// header), next to ones that don't, on a camera that ends such a phase with a
+        /// zero-length packet.
+        #[tokio::test]
+        async fn data_phases_that_end_on_a_64_kib_boundary() {
+            const HEAD: u32 = 0x0200_0010;
+            const NEAR: u32 = 0x0200_0011;
+            const LONG: u32 = 0x0200_0012;
+            let mut scripted = State::camera().with_usb_packets(512);
+            scripted.objects.insert(
+                HEAD,
+                fake::FakeObject::file("IMG_0010.JPG", fake::pattern(65_524, 4)),
+            );
+            scripted.objects.insert(
+                NEAR,
+                fake::FakeObject::file("IMG_0011.JPG", fake::pattern(65_523, 5)),
+            );
+            // Its last 8 MiB window is 2,162,676 bytes: 33 x 64 KiB with the header.
+            scripted.objects.insert(
+                LONG,
+                fake::FakeObject::file("MVI_0012.MOV", fake::pattern(10_551_284, 6)),
+            );
+            scripted.objects.get_mut(&fake::JPG).unwrap().thumb = Some(fake::pattern(65_524, 7));
+            let (camera, state) = connect(scripted).await;
+
+            for handle in [HEAD, NEAR] {
+                let head = camera.read_range(handle, 0, 128 * 1024).await.unwrap();
+                assert_eq!(head, data(&state, handle), "{handle:#x}");
+            }
+            let cancel = CancelToken::new();
+            let (result, bytes) = fetch(&camera, LONG, 10_551_284, &cancel).await;
+            assert_eq!(result.unwrap(), 10_551_284);
+            assert!(bytes == data(&state, LONG));
+            let thumb = camera.camera_thumbnail(fake::JPG).await.unwrap().unwrap();
+            assert_eq!(thumb, fake::pattern(65_524, 7));
+            // Nothing was left in the pipe.
+            assert_eq!(camera.details().await.unwrap().storages.len(), 3);
+        }
+
+        #[tokio::test]
+        async fn cameras_that_send_the_header_on_its_own() {
+            // Every full 8 MiB window is then a payload of exactly 128 x 64 KiB.
+            let mut scripted = State::camera().with_usb_packets(512);
+            scripted.split_header = true;
+            let len = 2 * download::WINDOW as usize + 100;
+            scripted.objects.insert(
+                0x0200_0020,
+                fake::FakeObject::file("MVI_0020.MOV", fake::pattern(len, 8)),
+            );
+            let (camera, state) = connect(scripted).await;
+            let (result, bytes) =
+                fetch(&camera, 0x0200_0020, len as u64, &CancelToken::new()).await;
+            assert_eq!(result.unwrap(), len as u64);
+            assert!(bytes == data(&state, 0x0200_0020));
+            assert!(camera.read_range(fake::JPG, 0, 65_536).await.is_ok());
+        }
+
+        #[tokio::test]
+        async fn a_listing_of_16380_handles() {
+            // 4 + 16,380 x 4 bytes of handles: a 65,536-byte data phase.
+            let mut scripted = State::camera().with_usb_packets(512);
+            let listed = scripted
+                .objects
+                .values()
+                .filter(|o| o.storage == fake::INTERNAL)
+                .count() as u32;
+            for n in 0..(16_380 - listed) {
+                scripted.objects.insert(
+                    0x0400_0000 + n,
+                    fake::FakeObject::file(&format!("F{n:05}.JPG"), Vec::new()),
+                );
+            }
+            let (camera, _) = connect(scripted).await;
+            let session = camera.session().unwrap();
+            let source = SessionObjects {
+                camera: &camera,
+                session: &session,
+            };
+            let handles = walk::ObjectSource::handles(&source, fake::INTERNAL, 0)
+                .await
+                .unwrap();
+            assert_eq!(handles.len(), 16_380);
+            assert!(handles.contains(&fake::JPG));
+        }
+
+        /// A thumbnail asked for during a long windowed download is answered after the
+        /// window in flight, not after the whole file.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn a_thumbnail_gets_its_turn_during_a_long_download() {
+            use std::sync::atomic::{AtomicUsize, Ordering};
+
+            const BIG: u32 = 0x0200_0030;
+            let len = 2 * download::WINDOW as usize + 1_000;
+            let mut scripted = State::camera();
+            scripted.read_delay = Some(Duration::from_millis(1));
+            scripted.objects.insert(
+                BIG,
+                fake::FakeObject::file("MVI_0030.MOV", fake::pattern(len, 9)),
+            );
+            let (camera, _) = connect(scripted).await;
+            let camera = Arc::new(camera);
+            let windows = Arc::new(AtomicUsize::new(0));
+            let download = {
+                let (camera, windows) = (Arc::clone(&camera), Arc::clone(&windows));
+                tokio::spawn(async move {
+                    let mut sink = |_: &[u8]| -> CoreResult<()> {
+                        windows.fetch_add(1, Ordering::SeqCst);
+                        Ok(())
+                    };
+                    camera
+                        .download(BIG, len as u64, &mut sink, &CancelToken::new())
+                        .await
+                })
+            };
+            // Well inside the first window, which takes 128 reads. The request runs on a task
+            // of its own, as the app's media requests do.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let asked_after = windows.load(Ordering::SeqCst);
+            // Asked before the last window starts, or the test would show nothing; a slow
+            // machine may be into the second one already.
+            assert!(asked_after < 2, "asked only after {asked_after} windows");
+            let thumbnail = {
+                let (camera, windows) = (Arc::clone(&camera), Arc::clone(&windows));
+                tokio::spawn(async move {
+                    let thumb = camera.camera_thumbnail(fake::JPG).await;
+                    (thumb, windows.load(Ordering::SeqCst))
+                })
+            };
+            let (thumb, windows_before) = thumbnail.await.unwrap();
+            assert!(thumb.unwrap().is_some());
+            assert_eq!(download.await.unwrap().unwrap(), len as u64);
+            assert_eq!(windows.load(Ordering::SeqCst), 3);
+            // Answered once the window in flight was done, not after the whole file.
+            assert!(
+                windows_before <= asked_after + 1,
+                "asked after {asked_after} windows, the thumbnail waited for {windows_before} of 3"
+            );
+        }
+
+        /// A file of 4 GiB or more on a camera without GetObjectPropValue: ObjectInfo's
+        /// 32-bit size says 0xFFFFFFFF, and the download runs to the end of GetObject.
+        #[tokio::test]
+        async fn objects_without_an_exact_size() {
+            const HUGE: u32 = 0x0200_0040;
+            let mut scripted = State::camera();
+            let mut huge = fake::FakeObject::file("MVI_0040.MOV", fake::pattern(90_000, 10));
+            huge.reported_size = Some(u32::MAX);
+            scripted.objects.insert(HUGE, huge);
+            let (camera, state) = connect(scripted).await;
+            let files = camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            let file = files.iter().find(|f| f.handle == HUGE).unwrap().clone();
+            assert_eq!(file.exact_size(), None);
+            let (result, bytes) = fetch(&camera, HUGE, file.size, &CancelToken::new()).await;
+            assert_eq!(result.unwrap(), 90_000);
+            assert_eq!(bytes, data(&state, HUGE));
+            assert!(
+                log(&state).contains(&GET_OBJECT),
+                "one GetObject to the end"
+            );
+
+            // A Copy keeps what arrived; a read just past it comes back empty, so a Move
+            // deletes the camera copy.
+            let tmp = tempfile::tempdir().unwrap();
+            let media = Arc::new(crate::media::MediaService::new(Arc::new(
+                crate::cache::Cache::new(tmp.path().join("cache")).unwrap(),
+            )));
+            let camera: Arc<dyn Camera> = Arc::new(camera);
+            for mode in [
+                crate::model::TransferMode::Copy,
+                crate::model::TransferMode::Move,
+            ] {
+                let outcome = crate::transfer::run_transfer(
+                    Arc::clone(&camera),
+                    Arc::clone(&media),
+                    vec![file.clone()],
+                    crate::model::TransferRequest {
+                        handles: vec![HUGE],
+                        mode,
+                        destination_dir: tmp.path().join("out").to_string_lossy().into_owned(),
+                        layout: crate::model::FolderLayout::Flat,
+                        conflict: crate::model::ConflictPolicy::Rename,
+                    },
+                    "job".into(),
+                    CancelToken::new(),
+                    Arc::new(|_| {}),
+                )
+                .await;
+                assert!(
+                    outcome.failures.is_empty(),
+                    "{mode:?}: {:?}",
+                    outcome.failures
+                );
+                assert_eq!(outcome.copied + outcome.moved, 1);
+            }
+            assert!(!state.lock().unwrap().objects.contains_key(&HUGE));
+        }
+
+        #[tokio::test]
+        async fn a_cancel_from_the_camera_fails_one_file_and_the_job_goes_on() {
+            let mut scripted = State::camera();
+            scripted.cancelled_by_camera.push(fake::DNG);
+            let (camera, state) = connect(scripted).await;
+            let files = camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            let files: Vec<CameraFile> = [fake::DNG, fake::JPG]
+                .iter()
+                .map(|h| files.iter().find(|f| f.handle == *h).unwrap().clone())
+                .collect();
+            let tmp = tempfile::tempdir().unwrap();
+            let media = Arc::new(crate::media::MediaService::new(Arc::new(
+                crate::cache::Cache::new(tmp.path().join("cache")).unwrap(),
+            )));
+            let outcome = crate::transfer::run_transfer(
+                Arc::new(camera),
+                media,
+                files,
+                crate::model::TransferRequest {
+                    handles: vec![fake::DNG, fake::JPG],
+                    mode: crate::model::TransferMode::Copy,
+                    destination_dir: tmp.path().join("out").to_string_lossy().into_owned(),
+                    layout: crate::model::FolderLayout::Flat,
+                    conflict: crate::model::ConflictPolicy::SkipIdentical,
+                },
+                "job".into(),
+                CancelToken::new(),
+                Arc::new(|_| {}),
+            )
+            .await;
+            assert!(!outcome.cancelled, "the user didn't cancel anything");
+            assert_eq!((outcome.failed, outcome.copied), (1, 1));
+            assert_eq!(outcome.failures[0].handle, fake::DNG);
+            assert_eq!(
+                outcome.failures[0].message,
+                "The camera cancelled the transfer."
+            );
+            assert_eq!(
+                std::fs::read(tmp.path().join("out").join("IMG_0001.JPG")).unwrap(),
+                data(&state, fake::JPG)
+            );
         }
 
         #[tokio::test]

@@ -1,14 +1,23 @@
 //! On-disk cache for thumbnails, previews, metadata and whole downloaded files, so the
-//! camera is read once per file per kind. Keys include camera, storage, handle, size and
-//! filename so a reused handle never serves the wrong picture.
+//! camera is read once per file per kind, and again in later sessions.
 //!
-//! Layout: `root/<camera key>/<storage id hex>/<handle>-<size>-<filename>.<kind suffix>`, with
-//! suffixes `thumb.jpg`, `preview.jpg`, `meta.json` and `orig.<extension>` (originals keep
-//! their extension last so they open in the right app). Camera keys and filenames are reduced
-//! to ASCII letters, digits, `.`, `-` and `_`; when that loses anything, a hash of the real
-//! name is appended so two names never share an entry. Entries are written to a hidden temp
-//! file and renamed into place, so a reader never sees half an entry. Originals are flushed
-//! to disk before the rename, because transfers may copy them instead of downloading again.
+//! PTP object handles are only promised to mean the same object within one session: after a
+//! card is formatted, or with another card in the same camera, a new photo can get the handle,
+//! name and size an old one had. So an entry is named after everything ObjectInfo says that
+//! tells two photos apart (camera, storage, handle, size, parent folder, capture and
+//! modification times, filename), which keeps thumbnails, previews and metadata of one photo
+//! from showing up for another. That still isn't proof for anything that ends in deleting
+//! from the camera: a cached original is only trusted for that when it was downloaded during
+//! the current connection (see `MediaService::begin_connection`).
+//!
+//! Layout: `root/<camera key>/<storage id hex>/<handle>-<size>-<identity>-<filename>.<kind
+//! suffix>`, where `<identity>` is a hash of the parent folder and the times, with suffixes
+//! `thumb.jpg`, `preview.jpg`, `meta.json` and `orig.<extension>` (originals keep their
+//! extension last so they open in the right app). Camera keys and filenames are reduced to
+//! ASCII letters, digits, `.`, `-` and `_`; when that loses anything, a hash of the real name
+//! is appended so two names never share an entry. Entries are written to a hidden temp file
+//! and renamed into place, so a reader never sees half an entry. Originals are flushed to
+//! disk before the rename, because transfers may copy them instead of downloading again.
 
 pub(crate) mod fsutil;
 mod inflight;
@@ -86,7 +95,7 @@ impl Cache {
     /// Read an entry if present.
     ///
     /// Empty files are misses (a crash can leave one), and an `Original` only counts when its
-    /// size matches `file.size`.
+    /// size matches `file.size` (any size when the camera didn't report an exact one).
     pub async fn get(
         &self,
         kind: CacheKind,
@@ -99,8 +108,8 @@ impl Cache {
 
     /// Write atomically (temp file + rename).
     ///
-    /// An `Original` must be exactly `file.size` bytes and is flushed to disk before the
-    /// rename.
+    /// An `Original` must be exactly `file.size` bytes (when that is an exact size) and is
+    /// flushed to disk before the rename.
     pub async fn put(
         &self,
         kind: CacheKind,
@@ -224,18 +233,26 @@ impl Cache {
         Ok(())
     }
 
-    /// The cached original when it is complete (its size matches the catalogue). Touches its
-    /// modification time, which `prune` uses as the last-used time.
+    /// The cached original when it is complete (its size matches the catalogue; when the
+    /// camera reported no exact size, any entry that isn't empty, since one is only renamed
+    /// into place after its download finished). Touches its modification time, which `prune`
+    /// uses as the last-used time.
     pub(crate) async fn complete_original(
         &self,
         camera_key: &str,
         file: &CameraFile,
     ) -> Option<PathBuf> {
         let path = self.path_for(CacheKind::Original, camera_key, file);
-        let size = file.size;
+        let size = file.exact_size();
         let found = path.clone();
         let complete = blocking(move || {
-            let complete = std::fs::metadata(&found).is_ok_and(|m| m.is_file() && m.len() == size);
+            let complete = std::fs::metadata(&found).is_ok_and(|m| {
+                m.is_file()
+                    && match size {
+                        Some(size) => m.len() == size,
+                        None => m.len() > 0,
+                    }
+            });
             if complete {
                 if let Err(err) = filetime::set_file_mtime(&found, filetime::FileTime::now()) {
                     tracing::debug!(path = %found.display(), %err, "couldn't refresh a cache entry's time");
@@ -251,7 +268,11 @@ impl Cache {
 
 /// What an entry's length must be, when that is known.
 fn expected_len(kind: CacheKind, file: &CameraFile) -> Option<u64> {
-    (kind == CacheKind::Original).then_some(file.size)
+    if kind == CacheKind::Original {
+        file.exact_size()
+    } else {
+        None
+    }
 }
 
 async fn read_entry(path: &Path, expected: Option<u64>) -> Option<Vec<u8>> {
@@ -302,7 +323,37 @@ fn entry_name(kind: CacheKind, file: &CameraFile) -> String {
             None => "orig".to_owned(),
         },
     };
-    format!("{}-{}-{name}.{suffix}", file.handle, file.size)
+    format!(
+        "{}-{}-{:016x}-{name}.{suffix}",
+        file.handle,
+        file.size,
+        identity(file)
+    )
+}
+
+/// A hash of what tells two objects with the same handle, size and name apart: the parent
+/// folder (handle and path) and the capture and modification times from ObjectInfo. A photo
+/// taken after the card was formatted, or on another card, gets a different one even when
+/// the camera hands it the old photo's handle.
+fn identity(file: &CameraFile) -> u64 {
+    let mut bytes = file.parent.to_le_bytes().to_vec();
+    for part in [
+        Some(file.folder.as_str()),
+        file.captured_at.as_deref(),
+        file.modified_at.as_deref(),
+    ] {
+        // 0xFF never occurs in UTF-8, so the parts can't run into each other; the marker after
+        // it keeps a missing time apart from an empty one.
+        bytes.push(0xFF);
+        match part {
+            Some(text) => {
+                bytes.push(1);
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            None => bytes.push(0),
+        }
+    }
+    fnv1a(&bytes)
 }
 
 /// ASCII letters, digits, `.`, `-` and `_` from `raw`, other characters as `_`, at most
@@ -409,26 +460,62 @@ mod tests {
     #[test]
     fn entry_names_follow_the_layout() {
         let f = file(42, 1234, "IMG_1234.JPG");
+        let id = format!("{:016x}", identity(&f));
         assert_eq!(
             entry_name(CacheKind::Thumb, &f),
-            "42-1234-IMG_1234.JPG.thumb.jpg"
+            format!("42-1234-{id}-IMG_1234.JPG.thumb.jpg")
         );
         assert_eq!(
             entry_name(CacheKind::Preview, &f),
-            "42-1234-IMG_1234.JPG.preview.jpg"
+            format!("42-1234-{id}-IMG_1234.JPG.preview.jpg")
         );
         assert_eq!(
             entry_name(CacheKind::Meta, &f),
-            "42-1234-IMG_1234.JPG.meta.json"
+            format!("42-1234-{id}-IMG_1234.JPG.meta.json")
         );
         assert_eq!(
             entry_name(CacheKind::Original, &f),
-            "42-1234-IMG_1234.JPG.orig.JPG"
+            format!("42-1234-{id}-IMG_1234.JPG.orig.JPG")
         );
+        let readme = file(1, 2, "README");
         assert_eq!(
-            entry_name(CacheKind::Original, &file(1, 2, "README")),
-            "1-2-README.orig"
+            entry_name(CacheKind::Original, &readme),
+            format!("1-2-{:016x}-README.orig", identity(&readme))
         );
+    }
+
+    #[test]
+    fn another_photo_with_the_same_handle_size_and_name_gets_its_own_entries() {
+        let mut old = file(3, 50_000, "DSC00001.ARW");
+        old.captured_at = Some("2026-10-01T09:00:00".into());
+        old.modified_at = old.captured_at.clone();
+        let later = |change: &dyn Fn(&mut CameraFile)| {
+            let mut new = old.clone();
+            change(&mut new);
+            new
+        };
+        let others = [
+            later(&|f| f.captured_at = Some("2026-11-03T10:00:00".into())),
+            later(&|f| f.modified_at = Some("2026-11-03T10:00:00".into())),
+            later(&|f| f.captured_at = None),
+            later(&|f| f.modified_at = Some(String::new())),
+            later(&|f| f.parent = 7),
+            later(&|f| f.folder = "DCIM/101MEDIA".into()),
+        ];
+        for new in &others {
+            for kind in CacheKind::ALL {
+                assert_ne!(entry_name(kind, &old), entry_name(kind, new), "{new:?}");
+            }
+        }
+        // The same photo keeps its entries from one session to the next.
+        assert_eq!(
+            entry_name(CacheKind::Thumb, &old),
+            entry_name(CacheKind::Thumb, &old.clone())
+        );
+        // A time in one field never reads as the same time in the other.
+        let captured_only = later(&|f| f.modified_at = None);
+        let modified_only = later(&|f| f.captured_at = None);
+        assert_ne!(identity(&captured_only), identity(&modified_only));
     }
 
     #[test]
@@ -484,8 +571,13 @@ mod tests {
             );
         }
         assert_eq!(
-            entry_kind(".42-1-R.JPG.thumb.jpg.123-0.tmp"),
+            entry_kind(".42-1-0123456789abcdef-R.JPG.thumb.jpg.123-0.tmp"),
             EntryKind::Temp
+        );
+        // Entries named before the identity hash existed are still recognised (and age out).
+        assert_eq!(
+            entry_kind("42-1234-IMG_1234.JPG.orig.JPG"),
+            EntryKind::Entry(CacheKind::Original)
         );
         assert_eq!(entry_kind(".DS_Store"), EntryKind::Unknown);
         assert_eq!(entry_kind("notes.txt"), EntryKind::Unknown);

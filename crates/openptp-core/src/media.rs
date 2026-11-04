@@ -24,15 +24,24 @@
 //! - When nothing can produce a thumbnail (a video without a camera thumbnail), that is
 //!   remembered for the rest of the run so the camera isn't asked again on every scroll.
 //! - Image decoding and encoding runs on the blocking thread pool.
+//!
+//! Connections: cached originals outlive the session that downloaded them, but PTP object
+//! handles don't, so the cache can't prove an entry is the camera's file now (see `cache`).
+//! The service remembers which originals it downloaded and checked during the current
+//! connection; transfers copy only those ([`MediaService::connection_original`]) and a crop
+//! that deletes the originals uses [`MediaService::fresh_original`]. The app calls
+//! [`MediaService::begin_connection`] whenever a camera connection opens. Until the first
+//! call nothing counts as downloaded this connection, so a service the app never tells about
+//! connections downloads again rather than trust an old copy.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::{debug, warn};
 
-use crate::cache::fsutil::{self, blocking, ChunkWriter, LocalOp};
+use crate::cache::fsutil::{self, blocking, ChunkWriter, FileStamp, LocalOp};
 use crate::cache::{Cache, CacheKind, InFlight};
 use crate::camera::Camera;
 use crate::cancel::CancelToken;
@@ -66,9 +75,29 @@ const PREVIEW_UNSUPPORTED: &str = "Preview isn't available for this file type.";
 pub struct MediaService {
     cache: Arc<Cache>,
     /// Originals being downloaded into the cache, shared by concurrent callers.
-    downloads: InFlight<()>,
+    downloads: InFlight<Downloaded>,
     /// Thumbnail entries known to be impossible this run.
     no_thumbnail: Mutex<HashSet<PathBuf>>,
+    /// Originals downloaded during the current connection.
+    connection: Mutex<Connection>,
+}
+
+/// What the service knows about the current camera connection.
+#[derive(Debug, Default)]
+struct Connection {
+    /// How many connections have begun; 0 before the first.
+    epoch: u64,
+    /// Cache entries downloaded and size-checked during this connection, with the file each
+    /// was then. An entry replaced since (a newer download, another program) no longer
+    /// matches its stamp.
+    verified: HashMap<PathBuf, FileStamp>,
+}
+
+/// A finished download into the cache: the connection it started in and the file it made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Downloaded {
+    epoch: u64,
+    stamp: Option<FileStamp>,
 }
 
 impl MediaService {
@@ -77,11 +106,27 @@ impl MediaService {
             cache,
             downloads: InFlight::default(),
             no_thumbnail: Mutex::new(HashSet::new()),
+            connection: Mutex::new(Connection::default()),
         }
     }
 
     pub fn cache(&self) -> &Arc<Cache> {
         &self.cache
+    }
+
+    /// A camera connection has opened: originals downloaded before now no longer count as
+    /// this connection's, so transfers and crops that delete originals download them again
+    /// instead of trusting the cached copy. Call it on every connect, before the new
+    /// connection's first request. Downloads still running from the old connection don't
+    /// count for the new one either.
+    pub fn begin_connection(&self) {
+        let mut connection = self.lock_connection();
+        connection.epoch += 1;
+        connection.verified.clear();
+        debug!(
+            connection = connection.epoch,
+            "a new camera connection; cached originals need downloading again before a delete"
+        );
     }
 
     /// Oriented JPEG thumbnail, or `None` when nothing can be produced (e.g. a video without
@@ -138,10 +183,12 @@ impl MediaService {
     /// Path to the complete original in the cache, downloading it (verified against
     /// `file.size`) when missing. Concurrent callers share one download.
     ///
-    /// The download goes to a temp file next to the entry and is renamed into place once it
-    /// is complete and flushed to disk. A caller whose `cancel` fires while it waits on
-    /// someone else's download returns `Cancelled`; the download itself stops only for the
-    /// token of the caller that started it (between chunks, removing the temp file).
+    /// The cached copy may come from an earlier connection; anything that deletes from the
+    /// camera afterwards uses [`MediaService::fresh_original`] instead. The download goes to a
+    /// temp file next to the entry and is renamed into place once it is complete and flushed
+    /// to disk. A caller whose `cancel` fires while it waits on someone else's download
+    /// returns `Cancelled`; the download itself stops only for the token of the caller that
+    /// started it (between chunks, removing the temp file).
     pub async fn original(
         &self,
         cam: &dyn Camera,
@@ -155,26 +202,114 @@ impl MediaService {
                 return Ok(found);
             }
             cancel.check()?;
-            let shared = self
-                .downloads
-                .run(&path, Some(cancel), || {
-                    download_into_cache(cam, file, &path, cancel)
-                })
-                .await;
-            match shared {
-                Ok(()) => {}
-                // Whoever started the shared download cancelled it; this caller didn't.
-                Err(err) if err.is_cancelled() && !cancel.is_cancelled() => {}
-                Err(err) => return Err(err),
+            self.download_shared(cam, file, &path, cancel).await?;
+        }
+        Err(vanished(&path))
+    }
+
+    /// Like [`MediaService::original`], but the copy is one downloaded during the current
+    /// connection: the cached copy when this connection downloaded it, else a new download
+    /// that replaces it. For crops that delete the originals afterwards.
+    pub async fn fresh_original(
+        &self,
+        cam: &dyn Camera,
+        file: &CameraFile,
+        cancel: &CancelToken,
+    ) -> CoreResult<PathBuf> {
+        let key = cam.cache_key();
+        let path = self.cache.path_for(CacheKind::Original, &key, file);
+        for _ in 0..ORIGINAL_ATTEMPTS {
+            if let Some(found) = self.connection_original(&key, file).await {
+                return Ok(found);
+            }
+            cancel.check()?;
+            let started = self.epoch();
+            let Some(downloaded) = self.download_shared(cam, file, &path, cancel).await? else {
+                continue;
+            };
+            // A download that began in this connection is the camera's file now, even before
+            // the first connection began (when nothing is recorded); one that began earlier
+            // isn't, so look again.
+            if downloaded.epoch == started && started == self.epoch() {
+                let at = path.clone();
+                let now = blocking(move || fsutil::stamp_at(&at)).await?;
+                if downloaded.stamp.is_none() || downloaded.stamp == now {
+                    return Ok(path);
+                }
             }
         }
-        Err(
-            CoreError::internal("Couldn't keep the downloaded file in OpenPTP's cache.")
-                .with_detail(format!(
-                    "{} vanished from the cache after downloading",
-                    path.display()
-                )),
-        )
+        Err(vanished(&path))
+    }
+
+    /// The cached original, when it was downloaded and size-checked during the current
+    /// connection and hasn't been replaced since; never downloads. Transfers copy only from
+    /// these, since an entry from an earlier connection can hold another photo that had the
+    /// same handle.
+    pub async fn connection_original(
+        &self,
+        camera_key: &str,
+        file: &CameraFile,
+    ) -> Option<PathBuf> {
+        let path = self.cache.path_for(CacheKind::Original, camera_key, file);
+        let stamp = self.lock_connection().verified.get(&path).copied()?;
+        let found = self.cache.complete_original(camera_key, file).await?;
+        let at = found.clone();
+        let now = blocking(move || fsutil::stamp_at(&at)).await.ok()??;
+        (now == stamp).then_some(found)
+    }
+
+    /// Download `file` into the cache entry at `path`, or wait for the download another
+    /// caller started. `None` when the download that ran was someone else's and they
+    /// cancelled it (this caller can try again).
+    async fn download_shared(
+        &self,
+        cam: &dyn Camera,
+        file: &CameraFile,
+        path: &Path,
+        cancel: &CancelToken,
+    ) -> CoreResult<Option<Downloaded>> {
+        let shared = self
+            .downloads
+            .run(path, Some(cancel), || async {
+                let epoch = self.epoch();
+                let stamp = download_into_cache(cam, file, path, cancel).await?;
+                self.note_downloaded(epoch, path, stamp);
+                Ok(Downloaded { epoch, stamp })
+            })
+            .await;
+        match shared {
+            Ok(downloaded) => Ok(Some(downloaded)),
+            // Whoever started the shared download cancelled it; this caller didn't.
+            Err(err) if err.is_cancelled() && !cancel.is_cancelled() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Remember a download that began in connection `epoch`, if that is still the current
+    /// one.
+    fn note_downloaded(&self, epoch: u64, path: &Path, stamp: Option<FileStamp>) {
+        let mut connection = self.lock_connection();
+        if epoch == 0 || connection.epoch != epoch {
+            return;
+        }
+        match stamp {
+            Some(stamp) => {
+                connection.verified.insert(path.to_path_buf(), stamp);
+            }
+            None => {
+                connection.verified.remove(path);
+            }
+        }
+    }
+
+    fn epoch(&self) -> u64 {
+        self.lock_connection().epoch
+    }
+
+    fn lock_connection(&self) -> MutexGuard<'_, Connection> {
+        self.connection
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// File info plus EXIF summary and crop source size (from the cached head/original when
@@ -216,12 +351,9 @@ impl MediaService {
     pub async fn forget(&self, camera_key: &str, file: &CameraFile) {
         let marker = self.cache.path_for(CacheKind::Thumb, camera_key, file);
         self.lock_no_thumbnail().remove(&marker);
+        let original = self.cache.path_for(CacheKind::Original, camera_key, file);
+        self.lock_connection().verified.remove(&original);
         self.cache.forget(camera_key, file).await;
-    }
-
-    /// The cached original, when it is complete; never downloads.
-    pub async fn cached_original(&self, camera_key: &str, file: &CameraFile) -> Option<PathBuf> {
-        self.cache.complete_original(camera_key, file).await
     }
 
     async fn make_thumbnail(
@@ -447,13 +579,33 @@ impl MediaService {
 }
 
 /// Check a finished download against the catalogue: what the camera delivered and what
-/// reached the disk must both be exactly `file.size`.
+/// reached the disk must both be exactly `file.size`. When the camera reported no exact size
+/// (0xFFFFFFFF), the delivered length is all there is to go by, and the disk must have all
+/// of it; callers that delete from the camera check the end of the file another way.
 pub(crate) fn check_download_size(
     file: &CameraFile,
     delivered: u64,
     written: u64,
 ) -> CoreResult<()> {
-    if delivered == file.size && written == file.size {
+    let Some(size) = file.exact_size() else {
+        if written == delivered {
+            debug!(
+                file = %file.filename,
+                delivered,
+                "the camera reported no exact size; keeping what it sent"
+            );
+            return Ok(());
+        }
+        return Err(CoreError::new(
+            ErrorKind::Io,
+            "Not all of the file reached the disk, so the copy was discarded.",
+        )
+        .with_detail(format!(
+            "{}: received {delivered} bytes, wrote {written}",
+            file.filename
+        )));
+    };
+    if delivered == size && written == size {
         return Ok(());
     }
     Err(CoreError::new(
@@ -461,9 +613,18 @@ pub(crate) fn check_download_size(
         "The camera sent a different amount of data than the file's size. Reload the photos and try again.",
     )
     .with_detail(format!(
-        "{}: expected {} bytes, received {delivered}, wrote {written}",
-        file.filename, file.size
+        "{}: expected {size} bytes, received {delivered}, wrote {written}",
+        file.filename
     )))
+}
+
+fn vanished(path: &Path) -> CoreError {
+    CoreError::internal("Couldn't keep the downloaded file in OpenPTP's cache.").with_detail(
+        format!(
+            "{} vanished from the cache after downloading",
+            path.display()
+        ),
+    )
 }
 
 /// Errors after which nothing else in a pipeline can work: the camera or the file is gone,
@@ -605,13 +766,14 @@ async fn read_span(
 
 /// Download `file` into the cache entry at `path` through a temp file: size-checked against
 /// the catalogue, flushed to disk, then renamed into place. The temp file is removed on any
-/// failure or cancel.
+/// failure or cancel. Returns the stamp of the entry it made (`None` where the platform has
+/// no file identities).
 async fn download_into_cache(
     cam: &dyn Camera,
     file: &CameraFile,
     path: &Path,
     cancel: &CancelToken,
-) -> CoreResult<()> {
+) -> CoreResult<Option<FileStamp>> {
     let target = path.to_path_buf();
     let (temp, out) = blocking(move || {
         if let Some(dir) = target.parent() {
@@ -640,22 +802,25 @@ async fn download_into_cache(
 
     let temp_path = temp.path().to_path_buf();
     let target = path.to_path_buf();
-    blocking(move || -> io::Result<()> {
+    let stamp = blocking(move || -> io::Result<Option<FileStamp>> {
         out.sync_all()?;
-        let on_disk = out.metadata()?.len();
-        if on_disk != written {
+        let meta = out.metadata()?;
+        if meta.len() != written {
             return Err(io::Error::other(format!(
-                "{on_disk} bytes on disk after writing {written}"
+                "{} bytes on disk after writing {written}",
+                meta.len()
             )));
         }
         drop(out);
-        std::fs::rename(&temp_path, &target)
+        // The rename keeps the file, so its stamp is the entry's.
+        std::fs::rename(&temp_path, &target)?;
+        Ok(fsutil::stamp_of(&meta))
     })
     .await?
     .map_err(|err| cache_error(path, &err))?;
     temp.disarm();
     debug!(file = %file.filename, bytes = written, "cached the original");
-    Ok(())
+    Ok(stamp)
 }
 
 fn cache_error(path: &Path, err: &io::Error) -> CoreError {

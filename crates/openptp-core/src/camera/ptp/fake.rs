@@ -3,6 +3,11 @@
 //! camera does. It has the quirks from the device notes in `ptp.rs`: one flat listing for
 //! parent 0, ParentObject 0xFFFFFFFF for objects in the root (both as on the Ricoh GR IV) and
 //! a read-only licence store that holds no photos.
+//!
+//! By default each read hands over whole containers. With `State::usb_packet` set it behaves
+//! like a USB bulk endpoint instead: containers go out in packets of that size, one that fills
+//! its last packet is followed by a zero-length packet, and a read ends when the host's buffer
+//! is full or a short packet arrives.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -31,6 +36,7 @@ const INVALID_STORAGE_ID: u16 = 0x2008;
 const INVALID_OBJECT_HANDLE: u16 = 0x2009;
 const OBJECT_WRITE_PROTECTED: u16 = 0x200D;
 const NO_THUMBNAIL_PRESENT: u16 = 0x2010;
+const TRANSACTION_CANCELLED: u16 = 0x201F;
 const DEVICE_PROP_NOT_SUPPORTED: u16 = 0x200A;
 
 #[derive(Debug, Clone)]
@@ -43,6 +49,25 @@ pub(crate) struct FakeObject {
     pub data: Vec<u8>,
     pub thumb: Option<Vec<u8>>,
     pub protected: bool,
+    /// ObjectCompressedSize in ObjectInfo when it isn't the data's length (0xFFFFFFFF for an
+    /// object of 4 GiB or more).
+    pub reported_size: Option<u32>,
+}
+
+impl FakeObject {
+    /// A file on internal memory in DCIM/100MEDIA.
+    pub fn file(name: &str, data: Vec<u8>) -> FakeObject {
+        FakeObject {
+            storage: INTERNAL,
+            parent: MEDIA_100,
+            name: name.into(),
+            folder: false,
+            data,
+            thumb: None,
+            protected: false,
+            reported_size: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -62,13 +87,26 @@ pub(crate) struct State {
     pub objects: BTreeMap<u32, FakeObject>,
     /// Objects whose GetObjectInfo answers GeneralError.
     pub undescribable: Vec<u32>,
+    /// Objects whose downloads the camera calls off (TransactionCancelled).
+    pub cancelled_by_camera: Vec<u32>,
     /// Every USB transfer fails as if the cable was pulled.
     pub unplugged: bool,
     /// Operation codes received, in order.
     pub log: Vec<u16>,
     /// Transfers cancelled with the Still Image class request.
     pub cancels: u32,
+    /// Behave like a USB bulk endpoint with this packet size (see the module docs).
+    pub usb_packet: Option<usize>,
+    /// Send each data container's 12-byte header as a transfer of its own, as some cameras
+    /// do.
+    pub split_header: bool,
+    /// Every bulk read takes this long, like data on the wire.
+    pub read_delay: Option<Duration>,
+    /// What the camera has sent and the host hasn't read: whole containers, or packets with
+    /// `usb_packet`.
     queue: VecDeque<Vec<u8>>,
+    /// Bytes of the front container already read (without `usb_packet`).
+    read_offset: usize,
 }
 
 pub(crate) fn pattern(len: usize, seed: u8) -> Vec<u8> {
@@ -83,24 +121,15 @@ impl State {
     pub fn camera() -> State {
         let mut objects = BTreeMap::new();
         let folder = |parent: u32, name: &str| FakeObject {
-            storage: INTERNAL,
             parent,
-            name: name.into(),
             folder: true,
-            data: Vec::new(),
-            thumb: None,
-            protected: false,
+            ..FakeObject::file(name, Vec::new())
         };
         objects.insert(DCIM, folder(ROOT_SENTINEL, "DCIM"));
         objects.insert(MEDIA_100, folder(DCIM, "100MEDIA"));
         let file = |name: &str, len: usize, seed: u8| FakeObject {
-            storage: INTERNAL,
-            parent: MEDIA_100,
-            name: name.into(),
-            folder: false,
-            data: pattern(len, seed),
             thumb: Some(vec![0xFF, 0xD8, 0xFF, 0xDB, seed]),
-            protected: false,
+            ..FakeObject::file(name, pattern(len, seed))
         };
         objects.insert(JPG, file("IMG_0001.JPG", 150_000, 1));
         let mut dng = file("IMG_0001.DNG", 90_000, 2);
@@ -114,11 +143,8 @@ impl State {
             FakeObject {
                 storage: LICENCE,
                 parent: ROOT_SENTINEL,
-                name: "LICENSE.TXT".into(),
-                folder: false,
-                data: b"licence".to_vec(),
-                thumb: None,
                 protected: true,
+                ..FakeObject::file("LICENSE.TXT", b"licence".to_vec())
             },
         );
         State {
@@ -152,16 +178,76 @@ impl State {
             ],
             objects,
             undescribable: Vec::new(),
+            cancelled_by_camera: Vec::new(),
             unplugged: false,
             log: Vec::new(),
             cancels: 0,
+            usb_packet: None,
+            split_header: false,
+            read_delay: None,
             queue: VecDeque::new(),
+            read_offset: 0,
         }
     }
 
     pub fn without_operation(mut self, code: u16) -> State {
         self.operations.retain(|op| *op != code);
         self
+    }
+
+    /// Send what the camera answers as USB packets of `size` bytes (see the module docs).
+    pub fn with_usb_packets(mut self, size: usize) -> State {
+        self.usb_packet = Some(size);
+        self
+    }
+
+    /// Queue one container the camera sends.
+    fn send(&mut self, container: Vec<u8>) {
+        let Some(size) = self.usb_packet else {
+            self.queue.push_back(container);
+            return;
+        };
+        let full = !container.is_empty() && container.len().is_multiple_of(size);
+        for packet in container.chunks(size) {
+            self.queue.push_back(packet.to_vec());
+        }
+        // A transfer that ends on a packet boundary is ended by a zero-length packet.
+        if full {
+            self.queue.push_back(Vec::new());
+        }
+    }
+
+    /// One bulk read of at most `max` bytes.
+    fn read(&mut self, max: usize) -> Option<Vec<u8>> {
+        let Some(size) = self.usb_packet else {
+            let container = self.queue.front()?;
+            let end = self.read_offset.saturating_add(max).min(container.len());
+            let out = container[self.read_offset..end].to_vec();
+            if end == container.len() {
+                self.queue.pop_front();
+                self.read_offset = 0;
+            } else {
+                self.read_offset = end;
+            }
+            return Some(out);
+        };
+        // A read takes whole packets until its buffer is full or a short packet ends it; a
+        // zero-length packet at the front ends a read that got nothing else.
+        self.queue.front()?;
+        let max = max.div_ceil(size) * size;
+        let mut out = Vec::new();
+        while let Some(front) = self.queue.front() {
+            if out.len() + front.len() > max {
+                break;
+            }
+            let packet = self.queue.pop_front().unwrap_or_default();
+            let short = packet.len() < size;
+            out.extend_from_slice(&packet);
+            if short || out.len() == max {
+                break;
+            }
+        }
+        Some(out)
     }
 
     fn supports(&self, code: u16) -> bool {
@@ -173,6 +259,10 @@ impl State {
         let param = |i: usize| params.get(i).copied().unwrap_or(0);
         if !self.supports(code) {
             return (None, OPERATION_NOT_SUPPORTED, Vec::new());
+        }
+        if matches!(code, 0x1009 | 0x101B | 0x95C1) && self.cancelled_by_camera.contains(&param(0))
+        {
+            return (None, TRANSACTION_CANCELLED, Vec::new());
         }
         match code {
             // GetDeviceInfo
@@ -246,19 +336,29 @@ impl State {
                 _ => (None, DEVICE_PROP_NOT_SUPPORTED, Vec::new()),
             },
             // GetPartialObject(handle, offset, max)
-            0x101B => match self.objects.get(&param(0)) {
-                Some(object) => {
-                    let start = (param(1) as usize).min(object.data.len());
-                    let end = start
-                        .saturating_add(param(2) as usize)
-                        .min(object.data.len());
-                    let slice = object.data[start..end].to_vec();
-                    let sent = slice.len() as u32;
-                    (Some(slice), OK, vec![sent])
-                }
-                None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
-            },
+            0x101B => self.partial(param(0), u64::from(param(1)), param(2)),
+            // GetPartialObject64(handle, offset low, offset high, max)
+            0x95C1 => self.partial(
+                param(0),
+                u64::from(param(1)) | u64::from(param(2)) << 32,
+                param(3),
+            ),
             _ => (None, OPERATION_NOT_SUPPORTED, Vec::new()),
+        }
+    }
+
+    fn partial(&self, handle: u32, offset: u64, max: u32) -> (Option<Vec<u8>>, u16, Vec<u32>) {
+        match self.objects.get(&handle) {
+            Some(object) => {
+                let start = usize::try_from(offset)
+                    .unwrap_or(usize::MAX)
+                    .min(object.data.len());
+                let end = start.saturating_add(max as usize).min(object.data.len());
+                let slice = object.data[start..end].to_vec();
+                let sent = slice.len() as u32;
+                (Some(slice), OK, vec![sent])
+            }
+            None => (None, INVALID_OBJECT_HANDLE, Vec::new()),
         }
     }
 
@@ -337,11 +437,14 @@ fn object_info(object: &FakeObject) -> Vec<u8> {
         0x3000
     };
     let thumb_len = object.thumb.as_ref().map_or(0, |t| t.len() as u32);
+    let size = object
+        .reported_size
+        .unwrap_or(u32::try_from(object.data.len()).unwrap_or(u32::MAX));
     let mut buf = Vec::new();
     buf.extend(object.storage.to_le_bytes());
     buf.extend(format.to_le_bytes());
     buf.extend(u16::from(object.protected).to_le_bytes());
-    buf.extend((object.data.len() as u32).to_le_bytes());
+    buf.extend(size.to_le_bytes());
     buf.extend(if thumb_len > 0 { 0x3801u16 } else { 0 }.to_le_bytes());
     buf.extend(thumb_len.to_le_bytes());
     buf.extend(160u32.to_le_bytes());
@@ -413,33 +516,32 @@ impl Transport for FakeTransport {
         state.log.push(code);
         let (payload, response, response_params) = state.answer(code, &params);
         if let Some(payload) = payload {
-            state.queue.push_back(container(2, code, tx_id, &payload));
+            let data = container(2, code, tx_id, &payload);
+            if state.split_header && !payload.is_empty() {
+                state.send(data[..12].to_vec());
+                state.send(data[12..].to_vec());
+            } else {
+                state.send(data);
+            }
         }
         let response_payload: Vec<u8> = response_params
             .iter()
             .flat_map(|p| p.to_le_bytes())
             .collect();
-        state
-            .queue
-            .push_back(container(3, response, tx_id, &response_payload));
+        state.send(container(3, response, tx_id, &response_payload));
         Ok(())
     }
 
     async fn receive_bulk(&self, max_size: usize) -> Result<Vec<u8>, PtpError> {
+        let delay = self.state().read_delay;
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         let mut state = self.state();
         if state.unplugged {
             return Err(PtpError::Disconnected);
         }
-        match state.queue.pop_front() {
-            Some(mut packet) => {
-                if packet.len() > max_size {
-                    let rest = packet.split_off(max_size);
-                    state.queue.push_front(rest);
-                }
-                Ok(packet)
-            }
-            None => Err(PtpError::Timeout),
-        }
+        state.read(max_size).ok_or(PtpError::Timeout)
     }
 
     async fn receive_interrupt(&self) -> Result<Vec<u8>, PtpError> {
@@ -450,6 +552,7 @@ impl Transport for FakeTransport {
         let mut state = self.state();
         state.cancels += 1;
         state.queue.clear();
+        state.read_offset = 0;
         Ok(())
     }
 }
