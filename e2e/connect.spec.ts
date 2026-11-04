@@ -22,7 +22,7 @@ test.describe("connecting", () => {
   test("shows the catalogue loading with progress", async ({ page }, testInfo) => {
     await open(page, "slow");
     await expect(page.getByTestId("catalog-loading")).toBeVisible();
-    await expect(page.getByTestId("catalog-progress")).toContainText(/Reading camera… \d+ items, DCIM\/10\dRICOH/);
+    await expect(page.getByTestId("catalog-progress")).toContainText(/Reading camera… [\d,]+ items?, DCIM\/10\dRICOH/);
     await snap(page, testInfo, "catalogue-loading");
   });
 

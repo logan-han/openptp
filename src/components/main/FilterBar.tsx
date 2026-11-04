@@ -1,7 +1,7 @@
 import { Check, Image as ImageIcon, Loader2, X } from "lucide-react";
 import type { ReactElement } from "react";
 
-import { formatNumber } from "../../lib/format";
+import { formatNumber, plural } from "../../lib/format";
 import type { SortOrder } from "../../lib/types";
 import { KIND_FILTERS, KIND_FILTER_LABELS, MARK_FILTERS, MARK_FILTER_LABELS, type MarkFilter } from "../../store/logic/items";
 import { actions, useAppShallow, useView } from "../../store";
@@ -70,7 +70,7 @@ export function FilterBar() {
       {!loadedOnce ? null : loading ? (
         <span className="filterbar-status" role="status">
           <Loader2 size={13} className="spinner" aria-hidden />
-          {progress && progress.scanned > 0 ? `Reading camera… ${formatNumber(progress.scanned)} items` : "Reading camera…"}
+          {progress && progress.scanned > 0 ? `Reading camera… ${plural(progress.scanned, "item")}` : "Reading camera…"}
         </span>
       ) : (
         <span className="filterbar-status tabular" data-testid="item-count" aria-live="polite">
