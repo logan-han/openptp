@@ -59,7 +59,7 @@ test.describe("connecting", () => {
     await snap(page, testInfo, "connect-no-camera");
 
     await page.getByRole("button", { name: "Try the demo camera" }).click();
-    await expect(page.getByTestId("camera-name")).toHaveText("Demo camera");
+    await expect(page.getByTestId("camera-name")).toHaveText("GRab Demo Camera");
     await waitForGrid(page);
 
     await page.getByRole("button", { name: "Disconnect" }).click();

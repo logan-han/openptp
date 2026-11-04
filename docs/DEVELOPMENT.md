@@ -47,7 +47,7 @@ pnpm tauri build             # release bundles for this platform
 | Type check | `pnpm typecheck` |
 | Unit tests (Vitest) | `pnpm test` |
 | Frontend build | `pnpm build` |
-| End-to-end tests (Playwright) | `pnpm e2e` |
+| End-to-end tests (Playwright) | `pnpm e2e` (run `pnpm e2e:install` once first) |
 | Hardware check (read-only) | `cargo run -p grab-core --example probe` |
 | Regenerate the app icons | `scripts/generate-icons.sh` |
 | Linux bundles in Docker | `scripts/linux-docker-build.sh` |
@@ -62,25 +62,31 @@ GRab has a built-in demo camera, "GRab Demo Camera". It's a `MockCamera` (`crate
 
 ### Mock backend in a browser
 
-`pnpm dev` serves the UI on <http://localhost:1420>. Opened in a normal browser rather than the Tauri window, `src/lib/api.ts` switches to `src/lib/backend/mock.ts`, an in-browser fake of the whole Rust side with realistic latency, progress and failures. Add a query parameter to simulate trouble:
+`pnpm dev` serves the UI on <http://localhost:1420>. Opened in a normal browser rather than the Tauri window, `src/lib/api.ts` switches to `src/lib/backend/mock.ts`, an in-browser fake of the whole Rust side with realistic latency, progress and failures. It uses the same wording as the Rust side, and its demo camera is also called "GRab Demo Camera". In dev builds `window.__grabMock` can plug and unplug the fake camera. Add a query parameter to simulate trouble, and combine them with commas (`/?mock=nodelete,slow`):
 
 | URL | Simulates |
 |---|---|
-| `/?mock=exclusive` | The camera is held by another app on the first connect |
+| `/?mock=exclusive` | Another app holds the camera until GRab releases it |
 | `/?mock=permission` | Linux permission error |
 | `/?mock=empty` | A camera with no photos |
 | `/?mock=nodelete` | A camera that can't delete over USB |
 | `/?mock=nocamera` | No camera connected |
+| `/?mock=slow` | Every request about ten times slower |
+| `/?mock=slowlink` | A camera on a USB 1.1 link (the slow-connection warning) |
+| `/?mock=big` | About 3,000 photos |
 
 ### Playwright
 
-The end-to-end tests drive the mock backend in a browser. Install the browsers once, then run them:
+The end-to-end tests drive the mock backend in WebKit (what Tauri uses on macOS and Linux) and Chromium. Install the browsers once, then run them:
 
 ```sh
-pnpm exec playwright install --with-deps   # --with-deps installs system libraries on Linux
+pnpm e2e:install                           # WebKit and Chromium; on Linux add system libraries with
+                                           # pnpm exec playwright install-deps webkit chromium
 pnpm e2e
-pnpm exec playwright show-report           # after a failure
+pnpm exec playwright show-trace test-results/<test>/trace.zip   # after a failure
 ```
+
+Playwright starts `pnpm dev` on port 1420, or reuses a server already running there, so make sure that's this checkout's dev server and not `pnpm tauri dev` from another one. `GRAB_E2E_PORT=1430 pnpm e2e` uses another port.
 
 ### Talking to real hardware
 

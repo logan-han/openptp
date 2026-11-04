@@ -123,11 +123,12 @@ const OTHER_SUMMARY: CameraSummary = {
   knownModel: false,
 };
 
+/** As the Rust demo camera reports itself (MockOptions::demo). */
 const DEMO_SUMMARY: CameraSummary = {
   id: DEMO_CAMERA_ID,
-  manufacturer: "GRab",
-  model: "Demo camera",
-  serial: null,
+  manufacturer: null,
+  model: "GRab Demo Camera",
+  serial: "DEMO0001",
   vendorId: 0,
   productId: 0,
   usbSpeed: null,
@@ -290,8 +291,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
     const c = requireConnected();
     return {
       summary: c.summary,
-      firmware: c.summary.isDemo ? "1.0" : "1.11",
-      batteryPercent: c.summary.isDemo ? null : 76,
+      firmware: c.summary.isDemo ? "1.00" : "1.11",
+      batteryPercent: 76,
       capabilities: capabilities(c.summary),
       storages: c.dataset.storages.map((s) => ({ ...s.summary })),
       session,

@@ -123,6 +123,8 @@ test("? shows the keyboard shortcuts", async ({ page }, testInfo) => {
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("Extend the selection");
   await expect(dialog).toContainText("Delete from the camera (asks first)");
+  await expect(dialog).toContainText("Close the viewer");
+  await expect(dialog).toContainText("Swap portrait and landscape");
   await snap(page, testInfo, "shortcuts");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();

@@ -40,14 +40,27 @@ src-tauri/src/
   lib.rs              builder: logging, state, hotplug, grab:// protocol, commands
   commands.rs         #[tauri::command]s (the UI contract)
   protocol.rs         grab://localhost/<session>/{thumb,preview}/<handle>
-  state.rs, events.rs
+  state.rs            AppState: settings, media cache and the logic behind each command
+  state/link.rs       CameraLink: the connection, session numbers, file index, jobs, hotplug
+  state/job.rs        runs one transfer to the end, even if it panics
+  events.rs           cameras-changed, camera-disconnected
+  logging.rs          daily log files in the app log folder, panic hook
+  system.rs           OS description for diagnostics
+  throttle.rs         progress limited to ten updates a second
+  panic_guard.rs      a panicking command rejects instead of hanging
 src-tauri/tauri.linux.conf.json   Linux package and program name `grab`
 src/
   lib/types.ts        TS mirror of model.rs/settings.rs
   lib/backend/        Backend interface; tauri.ts (real) and mock.ts (in-browser fake)
   lib/api.ts          picks the backend
+  store/              one zustand store; pure logic (filters, selection, marks) in store/logic/
+  components/connect/ connect screen and its error panels
+  components/main/    title bar, filter bar, action bar (grid/ holds the virtualised grid)
+  components/panels/  transfer panel and toasts (dialogs/ holds settings, diagnostics, shortcuts)
+  components/viewer/  hosts the viewer over the grid
   components/preview/ viewer + crop editor (contract in preview/types.ts)
   styles/tokens.css   design tokens
+e2e/                  Playwright tests against the mock backend
 ```
 
 ## Contracts
@@ -91,8 +104,9 @@ PTP is one transaction at a time. `mtp-rs` sessions serialise operations interna
 
 ## Platform notes
 
-- **macOS**: exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera" (stops `ptpcamerad` and retries the open in a tight loop). `UsbExclusiveOwner` in the IORegistry names the holder.
+- **macOS**: exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera and connect" (stops `ptpcamerad` and retries the open in a tight loop), or does it every time with the auto-release setting. `UsbExclusiveOwner` in the IORegistry names the holder.
 - **Linux**: permission errors need a udev rule (`packaging/linux/60-grab-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let GRab stop `gvfsd-gphoto2`/`gvfsd-mtp`. Tauri names Linux packages after the product name in kebab case ("GRab" would be `g-rab`), so `src-tauri/tauri.linux.conf.json` sets it to `grab` for Linux and `packaging/linux/grab.desktop` keeps the menu entry named GRab.
+- **Logs** go to Tauri's app log folder for `life.han.grab` (`~/Library/Logs/life.han.grab/` on macOS, `~/.local/share/life.han.grab/logs/` on Linux): `grab.log.YYYY-MM-DD`, one per UTC day, 14 kept.
 
 ## Testing without a camera
 

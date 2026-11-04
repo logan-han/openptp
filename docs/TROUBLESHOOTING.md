@@ -30,7 +30,7 @@ If the camera appears there but not in GRab, see the sections below, then [the l
 
 **What's happening.** `ptpcamerad` is the macOS background service behind Image Capture, Photos and every app that imports from cameras. It claims each camera the moment it's plugged in and starts reading its contents. While it holds the camera, no other app can open it.
 
-**What GRab does.** When GRab finds the camera taken, it says so and offers **Release camera**. That stops `ptpcamerad`, which runs as you so no admin password is needed, and opens the camera immediately. macOS restarts the service about a second later, but by then GRab has the camera. GRab can release it automatically every time; turn that on in Settings. Once you disconnect in GRab, macOS can use the camera again.
+**What GRab does.** When GRab finds the camera taken, it says so and offers **Release camera and connect**. That stops `ptpcamerad`, which runs as you so no admin password is needed, and opens the camera immediately. macOS restarts the service about a second later, but by then GRab has the camera. To release it automatically every time, tick **Do this automatically** next to that button, or turn on **Release the camera from Image Capture automatically** in Settings. Once you disconnect in GRab, macOS can use the camera again.
 
 Also quit Photos, Image Capture and any other photo app that is importing from the camera, or it will hold on to it.
 
@@ -69,7 +69,7 @@ To check the rule worked, find the camera's bus and device numbers with `lsusb`,
 
 ## Camera in use by another app (Linux)
 
-Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by GRab. GRab offers to free it from gvfs; if that doesn't work:
+Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by GRab. GRab offers **Release camera and connect**, which unmounts it from gvfs (tick **Do this automatically**, or turn on **Release the camera from the file manager automatically** in Settings, to skip the question). It doesn't stop KDE's KIO. If that doesn't work:
 
 - **GNOME and other gvfs desktops**: click the eject button next to the camera in the Files sidebar, or unmount it from a terminal:
 
@@ -96,7 +96,7 @@ Avoid unplugging the cable or switching the camera off while GRab is moving or d
 
 ## Can't delete over USB
 
-GRab reads the list of operations each camera supports when it connects. Some cameras and firmware versions don't allow deleting over USB at all; the GR III in MTP mode, for example, doesn't offer it. On those cameras GRab turns off **Delete**, and **Move** becomes **Copy**, leaving the originals on the camera.
+GRab reads the list of operations each camera supports when it connects. Some cameras and firmware versions don't allow deleting over USB at all; the GR III in MTP mode, for example, doesn't offer it. On those cameras **Move** and **Delete** are greyed out (hover over them to see why) and **Copy** leaves the originals on the camera. With nothing selected, GRab offers **Copy N picked** instead of **Move N picked**.
 
 - Delete the photos on the camera after copying them.
 - If the camera has a USB connection setting, try the other mode (MTP or PTP).
@@ -104,7 +104,7 @@ GRab reads the list of operations each camera supports when it connects. Some ca
 
 Deleting can also fail for single photos:
 
-- **Protected photos** (the camera's protect flag) are copied but not deleted. Remove the protection on the camera first.
+- **Protected photos** (the camera's protect flag, shown as a lock on the tile) are copied but not deleted, and the transfer summary says so. Remove the protection on the camera first.
 - **A locked SD card** (the write-protect switch on the card) can't be changed. Slide the switch to unlock it.
 
 ## Slow transfers
@@ -121,12 +121,14 @@ Thumbnails and previews share the same USB link as transfers, so scrolling throu
 
 ## Logs and the read-only probe
 
-GRab writes a log file that helps with camera problems. The diagnostics view in GRab shows its exact path and the latest lines.
+GRab writes a log file that helps with camera problems. **Settings > Diagnostics** shows its exact path and the latest lines, with **Copy diagnostics** to paste them into a bug report.
 
 | System | Log folder |
 |---|---|
 | macOS | `~/Library/Logs/life.han.grab/` |
 | Linux | `~/.local/share/life.han.grab/logs/` |
+
+There is one file a day, `grab.log.YYYY-MM-DD` (the date is UTC), and GRab keeps the last 14. For more detail, quit GRab and start it from a terminal with `RUST_LOG` set: `RUST_LOG=debug /Applications/GRab.app/Contents/MacOS/grab` on macOS, `RUST_LOG=debug grab` on Linux.
 
 Logs contain file and folder names from the camera and your computer, but never photo contents. Check them before sharing.
 
@@ -148,7 +150,7 @@ killall -9 ptpcamerad; ./target/debug/examples/probe --list 20
 Open an issue at [github.com/logan-han/grab/issues](https://github.com/logan-han/grab/issues) and include:
 
 - GRab version, and your operating system and version
-- Camera model and firmware version (shown in GRab's camera details), and its USB connection mode (MTP or PTP)
+- Camera model and firmware version (shown in the title bar and in Diagnostics), and its USB connection mode (MTP or PTP)
 - What you did, what you expected, and what happened instead
 - The log file, or the latest lines from the diagnostics view
 - For camera problems, the probe output

@@ -37,6 +37,29 @@ const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = 
     ],
   },
   {
+    title: "Viewer",
+    rows: [
+      { keys: <Keys keys={["←", "→"]} />, label: "Previous and next photo" },
+      { keys: <Keys keys={["Home", "End"]} />, label: "First and last photo" },
+      { keys: <Keys keys={["I"]} />, label: "Show or hide the photo info" },
+      { keys: <Keys keys={["Z"]} />, label: "Zoom in and out (double-click works too)" },
+      { keys: <Keys keys={["C"]} />, label: "Crop" },
+      { keys: <Keys keys={["P", "X", "U"]} />, label: "Pick, reject, clear the mark" },
+      { keys: <Keys keys={["Esc"]} />, label: "Close the viewer" },
+    ],
+  },
+  {
+    title: "Crop",
+    rows: [
+      { keys: <Keys keys={["Arrows"]} />, label: "Move the crop (with Shift, in bigger steps)" },
+      { keys: <Keys keys={["R"]} />, label: "Rotate clockwise (Shift+R anticlockwise)" },
+      { keys: <Keys keys={["F"]} />, label: "Flip left to right" },
+      { keys: <Keys keys={["X"]} />, label: "Swap portrait and landscape" },
+      { keys: <Keys keys={["Enter"]} />, label: "Save the crop" },
+      { keys: <Keys keys={["Esc"]} />, label: "Cancel" },
+    ],
+  },
+  {
     title: "App",
     rows: [
       { keys: <Keys keys={mod("R")} />, label: "Refresh from the camera" },

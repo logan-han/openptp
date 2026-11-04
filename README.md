@@ -78,7 +78,7 @@ xattr -dr com.apple.quarantine /Applications/GRab.app
 
 ### macOS
 
-macOS's Image Capture service (`ptpcamerad`) claims every camera the moment it's plugged in, which stops other apps from opening it. When that happens GRab says the camera is in use and offers **Release camera**: it stops `ptpcamerad` (no admin password needed) and connects before macOS restarts it. GRab can do this automatically; turn it on in Settings.
+macOS's Image Capture service (`ptpcamerad`) claims every camera the moment it's plugged in, which stops other apps from opening it. When that happens GRab says the camera is in use and offers **Release camera and connect**: it stops `ptpcamerad` (no admin password needed) and connects before macOS restarts it. To have GRab do this every time, tick **Do this automatically** there, or turn on **Release the camera from Image Capture automatically** in Settings.
 
 To stop Photos opening every time you plug the camera in, open Image Capture with the camera connected, select the camera in the sidebar and set **Connecting this camera opens** (bottom left of the window) to **No application**. Image Capture still claims the camera, so GRab still needs to release it.
 
@@ -86,7 +86,7 @@ To stop Photos opening every time you plug the camera in, open Image Capture wit
 
 - The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If GRab says it doesn't have permission, unplug the camera and plug it back in.
 - The AppImage can't install that rule; [add it by hand](packaging/linux/README.md) once.
-- If GRab says the camera is in use, your file manager has probably mounted it. Click the eject button next to the camera in the sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
+- If GRab says the camera is in use, your file manager has probably mounted it. **Release camera and connect** unmounts it for you. If that doesn't work, click the eject button next to the camera in the file manager's sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
 
 More help: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
@@ -101,6 +101,7 @@ Use Cmd on macOS and Ctrl on Linux. In the grid:
 | Key | Action |
 |---|---|
 | Arrow keys | Move between photos |
+| Home, End, Page Up, Page Down | Jump through the grid |
 | Shift+arrow keys | Extend the selection |
 | Space or Enter | Open the viewer |
 | Cmd/Ctrl+A | Select all |
@@ -118,10 +119,24 @@ In the viewer:
 | Key | Action |
 |---|---|
 | Left and Right arrows | Previous and next photo |
+| Home, End | First and last photo |
 | I | Show or hide photo info |
+| Z | Zoom in and out (or double-click) |
 | C | Crop |
-| Z | Zoom |
+| P, X, U | Pick, reject, clear the mark |
+| Delete or Backspace | Delete from the camera |
 | Esc | Close the viewer |
+
+In the crop editor:
+
+| Key | Action |
+|---|---|
+| Arrow keys | Move the crop (Shift for bigger steps) |
+| R, Shift+R | Rotate clockwise, anticlockwise |
+| F | Flip left to right |
+| X | Swap portrait and landscape |
+| Enter | Save the crop |
+| Esc | Cancel |
 
 ## How Move keeps your photos safe
 
@@ -129,10 +144,10 @@ GRab deletes a photo from the camera only once it's safely on your computer:
 
 1. It copies the file to a hidden temporary file (`.<name>.grab-part`) in the destination folder.
 2. It flushes the data to disk (fsync) and checks the size matches the camera's.
-3. It renames the file into place. Existing files are never overwritten unless you choose **Overwrite** in Settings.
+3. It renames the file into place. Existing files are never overwritten unless you choose **Replace it** under **When a file is already there** in Settings.
 4. Only then does it delete the camera's copy.
 
-If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected files and cameras that can't delete over USB keep their photos; GRab says so. Cropping never changes the original, and **Save crop & delete original** deletes only after the crop is saved.
+If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected files and cameras that can't delete over USB keep their photos; GRab says so. GRab only ever deletes files from the camera, never folders. Cropping never changes the original, and **Delete the original from the camera after saving** deletes only after the crop is saved.
 
 ## Privacy
 
