@@ -12,7 +12,7 @@ pub mod jpeg_meta;
 pub mod thumb;
 
 pub use crop::{crop_image, CropParams, CroppedImage};
-pub use dng::{dng_preview, DngPreview};
+pub use dng::{dng_preview, locate_dng_previews, DngPreview, PreviewLocation};
 pub use exif_summary::{exif_summary, orientation_of};
 pub use thumb::{embedded_thumbnail, render_jpeg};
 
