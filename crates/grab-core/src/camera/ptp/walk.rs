@@ -65,6 +65,8 @@ pub(crate) struct WalkStats {
 
 pub(crate) struct Walked {
     pub files: Vec<CameraFile>,
+    /// Handles of the folders (associations) found, so a delete can refuse them.
+    pub folders: Vec<u32>,
     pub stats: WalkStats,
 }
 
@@ -354,9 +356,11 @@ impl Walker<'_> {
     fn finish(self) -> Walked {
         let mut memo = HashMap::new();
         let mut files = Vec::with_capacity(self.stats.files as usize);
+        let mut folders = Vec::with_capacity(self.stats.folders as usize);
         for handle in &self.order {
             let node = &self.nodes[handle];
             if node.folder {
+                folders.push(*handle);
                 continue;
             }
             let folder = folder_path(&self.nodes, node.parent, &mut memo);
@@ -370,6 +374,7 @@ impl Walker<'_> {
         }
         Walked {
             files,
+            folders,
             stats: self.stats,
         }
     }

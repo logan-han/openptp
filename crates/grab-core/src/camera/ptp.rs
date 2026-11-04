@@ -19,6 +19,7 @@ mod info;
 mod usb_reset;
 mod walk;
 
+use std::collections::HashMap;
 use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -66,6 +67,16 @@ pub struct PtpCamera {
     capabilities: Capabilities,
     ops: OpSupport,
     link: Mutex<Link>,
+    /// Objects the catalogue walks found, so a delete knows a file from a folder without
+    /// asking the camera.
+    known: Mutex<HashMap<u32, Known>>,
+}
+
+/// One object seen by a catalogue walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Known {
+    storage_id: u32,
+    folder: bool,
 }
 
 /// The connection state. Operations clone the session out and never hold the lock across an
@@ -129,6 +140,7 @@ impl PtpCamera {
             ops: info::op_support(&device_info),
             device_info,
             link: Mutex::new(Link::Open(Arc::new(session))),
+            known: Mutex::new(HashMap::new()),
         }
     }
 
@@ -228,6 +240,50 @@ impl PtpCamera {
         data.truncate(len as usize);
         Ok(data)
     }
+
+    /// Remember the files and folders a walk of `storage_id` found, replacing what an earlier
+    /// walk of that storage found.
+    fn remember_walk(&self, storage_id: u32, walked: &walk::Walked) {
+        let mut known = self.lock_known();
+        known.retain(|_, object| object.storage_id != storage_id);
+        let objects = walked
+            .files
+            .iter()
+            .map(|file| (file.handle, false))
+            .chain(walked.folders.iter().map(|handle| (*handle, true)));
+        for (handle, folder) in objects {
+            known.insert(handle, Known { storage_id, folder });
+        }
+    }
+
+    /// Make sure `handle` is a file before DeleteObject: on a folder it can remove everything
+    /// inside, and 0xFFFFFFFF asks to delete every object on the camera. Uses what the
+    /// catalogue walks found, and asks the camera (GetObjectInfo) about any other handle.
+    async fn confirm_file(&self, session: &PtpSession, handle: u32) -> CoreResult<()> {
+        if handle == walk::PARENT_ANY || handle == walk::PARENT_ROOT {
+            return Err(not_a_file(handle, "is not an object handle"));
+        }
+        let known = self.lock_known().get(&handle).copied();
+        let folder = match known {
+            Some(object) => object.folder,
+            None => retry_busy(|| session.get_object_info(ObjectHandle(handle)))
+                .await
+                .map_err(|err| self.fail(err))?
+                .is_folder(),
+        };
+        if folder {
+            warn!(
+                handle = format_args!("{handle:#010x}"),
+                "refusing to delete a folder"
+            );
+            return Err(not_a_file(handle, "is a folder (association)"));
+        }
+        Ok(())
+    }
+
+    fn lock_known(&self) -> MutexGuard<'_, HashMap<u32, Known>> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 #[async_trait]
@@ -294,6 +350,7 @@ impl Camera for PtpCamera {
             session: &session,
         };
         let walked = walk::walk_storage(&source, storage_id, progress).await?;
+        self.remember_walk(storage_id, &walked);
         let stats = &walked.stats;
         debug!(
             storage = format_args!("{storage_id:#010x}"),
@@ -393,8 +450,10 @@ impl Camera for PtpCamera {
         if !self.capabilities.can_delete {
             return Err(errors::cant_delete());
         }
+        self.confirm_file(&session, handle).await?;
         match retry_busy(|| session.delete_object(ObjectHandle(handle))).await {
             Ok(()) => {
+                self.lock_known().remove(&handle);
                 debug!(
                     handle = format_args!("{handle:#010x}"),
                     "deleted from the camera"
@@ -432,6 +491,13 @@ impl Camera for PtpCamera {
         }
         Ok(())
     }
+}
+
+/// GRab deletes files only.
+fn not_a_file(handle: u32, what: &str) -> CoreError {
+    CoreError::invalid_input("Only files can be deleted, not folders.").with_detail(format!(
+        "Object {handle:#010x} {what}, so it wasn't deleted"
+    ))
 }
 
 /// Retry while the camera answers DeviceBusy, a few times.
@@ -1222,6 +1288,56 @@ mod tests {
             let protected = camera.delete(fake::PROTECTED).await.unwrap_err();
             assert_eq!(protected.kind, ErrorKind::WriteProtected);
             assert_eq!(protected.message, "This file is protected on the camera.");
+        }
+
+        #[tokio::test]
+        async fn folders_are_never_deleted() {
+            const GET_OBJECT_INFO: u16 = 0x1008;
+            let deletes = |state: &Arc<Mutex<State>>| {
+                log(state).iter().filter(|op| **op == DELETE_OBJECT).count()
+            };
+            let refused = |err: CoreError| {
+                assert_eq!(err.kind, ErrorKind::InvalidInput);
+                assert_eq!(err.message, "Only files can be deleted, not folders.");
+                err.detail.unwrap()
+            };
+
+            // Without a catalogue walk, the camera is asked what the handle is.
+            let (camera, state) = connect(State::gr_iv()).await;
+            let detail = refused(camera.delete(fake::RICOH_102).await.unwrap_err());
+            assert!(detail.contains("0x01000002"), "{detail}");
+            assert_eq!(log(&state).last(), Some(&GET_OBJECT_INFO));
+            assert_eq!(deletes(&state), 0);
+            assert!(state.lock().unwrap().objects.contains_key(&fake::RICOH_102));
+            // A file it hasn't walked is checked the same way, then deleted.
+            camera.delete(fake::DNG).await.unwrap();
+            assert_eq!(deletes(&state), 1);
+            // The "every object" and "root" sentinels never reach the camera.
+            for sentinel in [0, 0xFFFF_FFFF] {
+                refused(camera.delete(sentinel).await.unwrap_err());
+            }
+            assert_eq!(deletes(&state), 1);
+
+            // After a walk, the folders it found are refused without asking again.
+            let (camera, state) = connect(State::gr_iv()).await;
+            camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            let asked = log(&state).len();
+            for folder in [fake::DCIM, fake::RICOH_102] {
+                refused(camera.delete(folder).await.unwrap_err());
+            }
+            assert_eq!(log(&state).len(), asked, "no USB traffic for known folders");
+            camera.delete(fake::JPG).await.unwrap();
+            assert_eq!(
+                log(&state)[asked..],
+                [DELETE_OBJECT],
+                "a walked file goes straight to DeleteObject"
+            );
+            let state = state.lock().unwrap();
+            assert!(state.objects.contains_key(&fake::DCIM));
+            assert!(state.objects.contains_key(&fake::RICOH_102));
         }
 
         #[tokio::test]

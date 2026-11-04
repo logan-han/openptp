@@ -2,9 +2,9 @@
 //!
 //! Thumbnail pipeline (cheapest first):
 //! 1. Cache hit.
-//! 2. If the camera can read ranges: read the first 128 KiB of the file once; take EXIF
-//!    orientation + summary and the crop source size from it (store `Meta`), and the embedded
-//!    EXIF/DNG thumbnail.
+//! 2. If the camera can read ranges: read the head of the file once (128 KiB of a JPEG,
+//!    256 KiB of a DNG or other TIFF-based RAW file); take EXIF orientation + summary and the
+//!    crop source size from it (store `Meta`), and the embedded EXIF/DNG thumbnail.
 //! 3. Else / no embedded thumbnail: `Camera::camera_thumbnail` (PTP GetThumb).
 //! 4. Else, for previewable formats: the full preview path, downscaled.
 //!
@@ -40,8 +40,12 @@ use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::imaging::{self, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE};
 use crate::model::{CameraFile, ExifSummary, FileFormat, ItemMetadata};
 
-/// Bytes read from the start of a file for its EXIF, orientation and embedded thumbnail.
-const HEAD_LEN: u32 = 128 * 1024;
+/// Bytes read from the start of a JPEG for its EXIF, orientation and embedded thumbnail, which
+/// live in its first segments.
+const JPEG_HEAD_LEN: u32 = 128 * 1024;
+/// The same for TIFF-based RAW files (DNG, PEF, ...): a GR's DNG keeps a 256x171 RGB
+/// thumbnail of about 131 KB after its IFDs.
+const RAW_HEAD_LEN: u32 = 256 * 1024;
 /// A PNG's size is in its IHDR chunk, straight after the signature.
 const PNG_HEAD_LEN: u32 = 64;
 /// Bytes read from the start of a DNG to find its previews; its IFDs come first.
@@ -488,8 +492,9 @@ fn carries_exif(format: FileFormat) -> bool {
 /// How much of the start of a file to read for its metadata and embedded thumbnail.
 fn head_len(format: FileFormat) -> u32 {
     match format {
+        FileFormat::Jpeg => JPEG_HEAD_LEN,
         FileFormat::Png => PNG_HEAD_LEN,
-        _ => HEAD_LEN,
+        _ => RAW_HEAD_LEN,
     }
 }
 

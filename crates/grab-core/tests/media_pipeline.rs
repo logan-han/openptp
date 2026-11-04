@@ -162,6 +162,78 @@ async fn dng_thumbnails_come_from_the_head_too() {
     assert_eq!(f.cam.calls.downloads(), 0);
 }
 
+/// A DNG laid out like a GR's: IFD0 describes a 256x171 RGB thumbnail (131,328 bytes) stored
+/// straight after the IFDs, so it ends beyond the first 128 KiB of the file.
+fn dng_with_a_gr_sized_thumbnail() -> Vec<u8> {
+    const WIDTH: u32 = 256;
+    const HEIGHT: u32 = 171;
+    const ENTRIES: u16 = 12;
+    let ifd_end = 8 + 2 + u32::from(ENTRIES) * 12 + 4;
+    let bits_at = ifd_end;
+    let strip_at = bits_at + 6;
+    let strip_len = WIDTH * HEIGHT * 3;
+    // (tag, type, count, value): SHORT = 3, LONG = 4, BYTE = 1.
+    let entries: [(u16, u16, u32, u32); ENTRIES as usize] = [
+        (0x00FE, 4, 1, 1),
+        (0x0100, 4, 1, WIDTH),
+        (0x0101, 4, 1, HEIGHT),
+        (0x0102, 3, 3, bits_at),
+        (0x0103, 3, 1, 1),
+        (0x0106, 3, 1, 2),
+        (0x0111, 4, 1, strip_at),
+        (0x0112, 3, 1, 1),
+        (0x0115, 3, 1, 3),
+        (0x0116, 4, 1, HEIGHT),
+        (0x0117, 4, 1, strip_len),
+        (0xC612, 1, 4, u32::from_le_bytes([1, 4, 0, 0])),
+    ];
+    let mut out = b"II*\0".to_vec();
+    out.extend(8u32.to_le_bytes());
+    out.extend(ENTRIES.to_le_bytes());
+    for (tag, kind, count, value) in entries {
+        out.extend(tag.to_le_bytes());
+        out.extend(kind.to_le_bytes());
+        out.extend(count.to_le_bytes());
+        if kind == 3 && count == 1 {
+            out.extend((value as u16).to_le_bytes());
+            out.extend([0, 0]);
+        } else {
+            out.extend(value.to_le_bytes());
+        }
+    }
+    out.extend(0u32.to_le_bytes());
+    for _ in 0..3 {
+        out.extend(8u16.to_le_bytes());
+    }
+    assert_eq!(out.len() as u32, strip_at);
+    out.extend((0..strip_len).map(|i| (i % 251) as u8));
+    // The raw image data would follow.
+    out.extend(bytes(400_000, 5));
+    out
+}
+
+#[tokio::test]
+async fn a_gr_sized_dng_thumbnail_fits_in_the_head() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dng = dng_with_a_gr_sized_thumbnail();
+    let path = "Internal memory/DCIM/100RICOH/R0000009.DNG";
+    let cam = camera(
+        &tmp.path().join("camera"),
+        vec![(path.to_owned(), dng)],
+        MockOptions::default(),
+    );
+    let media = media(&tmp.path().join("cache"));
+    let thumb = media
+        .thumbnail(cam.as_ref(), &cam.file(path))
+        .await
+        .unwrap()
+        .expect("a thumbnail");
+    assert_eq!(size(&thumb), (256, 171));
+    assert_eq!(cam.calls.reads(), 1, "one head read");
+    assert_eq!(cam.calls.thumbnails(), 0, "not the camera's thumbnail");
+    assert_eq!(cam.calls.downloads(), 0);
+}
+
 #[tokio::test]
 async fn without_ranged_reads_the_camera_thumbnail_is_used() {
     let f = fixture(MockOptions {

@@ -69,7 +69,8 @@ pub trait Camera: Send + Sync {
     ) -> CoreResult<u64>;
 
     /// Delete one file. `Err(Unsupported)` when the camera can't delete over USB,
-    /// `Err(WriteProtected)` for protected files.
+    /// `Err(WriteProtected)` for protected files, `Err(InvalidInput)` for a folder (PTP
+    /// DeleteObject on a folder can remove everything in it).
     async fn delete(&self, handle: u32) -> CoreResult<()>;
 
     /// Close the PTP session and release the USB interface. Idempotent.

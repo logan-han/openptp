@@ -72,6 +72,7 @@ src/
 - **Refuses the class Device Reset request (0x66)** with a pipe error. If a host process died mid data phase, the camera keeps pushing the rest, and every reply is one transaction late. `mtp-rs` drains leftover data on OpenSession (#43). A USB port reset is the last resort.
 - **macOS `ptpcamerad`** claims the interface at plug-in and starts cataloguing. SIP prevents unloading it; `killall -9 ptpcamerad` works without root, and launchd relaunches it about 1 s later. Killing it mid-catalogue is exactly what strands a data phase.
 - **GetObjectHandles parent argument**: by the PTP spec `0x00000000` means "all objects in the store, ignoring hierarchy" and `0xFFFFFFFF` means "root only". Android (MTP) treats `0` as root. `mtp-rs`'s `get_object_handles(storage, None, None)` sends `0` and documents it Android-style ("root only"), while `Some(ObjectHandle::ALL)` sends `0xFFFFFFFF` ("recursive" in its docs, root on a PTP camera). On the GR IV, `ptpcamerad`'s listing returned 1,912 handles for 1,910 files + `DCIM` + `102RICOH`, so a flat listing works. The catalogue walk must not depend on either reading: list, read every ObjectInfo, rebuild the tree from ParentObject, and recurse into every association it hasn't expanded, de-duplicating handles and guarding against cycles.
+- A GR DNG keeps a 256x171 RGB thumbnail in IFD0 (about 131 KB), so the thumbnail pipeline reads the first 256 KiB of RAW files (128 KiB of JPEGs) before asking the camera for GetThumb.
 - The GR III (MTP mode) did *not* list DeleteObject (0x100B) or SendObject. **Always gate delete/move on DeviceInfo.OperationsSupported** and explain when the camera can't delete over USB. GetPartialObject (0x101B) and GetThumb (0x100A) were supported.
 
 ## Data safety rules
@@ -81,6 +82,7 @@ src/
 3. Never overwrite unless the user picked Overwrite.
 4. Crop never touches the original unless "delete original" was chosen, and only after the crop is on disk.
 5. Read-only diagnostics (`examples/probe.rs`) never write to the camera.
+6. Delete files only. PTP DeleteObject on a folder can remove everything in it, and handle 0xFFFFFFFF means every object, so `PtpCamera::delete` refuses both with `InvalidInput`. It checks the folders the catalogue walk found and asks GetObjectInfo about any handle the walk didn't see.
 
 ## Concurrency
 
