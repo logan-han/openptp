@@ -12,6 +12,7 @@ import {
   ExternalLink,
   Film,
   FolderInput,
+  FolderOpen,
   ImageOff,
   Info,
   Lock,
@@ -24,7 +25,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { api } from "../../lib/api";
+import { isMac, revealLabel } from "../../lib/platform";
 import type { CropResult, Mark, PhotoItem } from "../../lib/types";
+import { isDestructiveTarget } from "../common/destructive";
 import { CropEditor } from "./CropEditor";
 import type { Size } from "./cropMath";
 import { Filmstrip } from "./Filmstrip";
@@ -34,11 +37,11 @@ import { ImageStage } from "./ImageStage";
 import type { ImageStageHandle, PreviewStatus } from "./ImageStage";
 import { InfoPanel } from "./InfoPanel";
 import {
-  canOpenOriginal,
   clearPreloaded,
   isCroppable,
   isPreloaded,
   isPreviewable,
+  originalAction,
   preloadImage,
   previewSrc,
   primaryFile,
@@ -55,6 +58,8 @@ const NOTICE_MS = { info: 4000, error: 8000 } as const;
 
 const CROP_FORMATS_REASON = "Crop works with JPEG, DNG and PNG photos";
 const PROTECTED_REASON = "This photo is protected on the camera. Turn off protection on the camera to delete it.";
+const FILE_MANAGER = isMac ? "Finder" : "the file manager";
+const REVEAL_REASON = `OpenPTP only opens photos and videos in other apps, as other files from a camera could hold a program. Show this one in ${FILE_MANAGER} and open it from there if you trust it.`;
 
 interface Notice {
   itemId: string;
@@ -121,9 +126,9 @@ function Viewer({
   const mark: Mark | null = marks[item.id] ?? null;
   const previewable = isPreviewable(item);
   const croppable = isCroppable(item) && previewStatus !== "error";
-  const openable = canOpenOriginal(item);
+  const original = originalAction(item);
   const isOpening = opening === item.id;
-  const metadata = useItemMetadata(session, item.primary, infoOpen && !cropping);
+  const metadata = useItemMetadata(session, item.primary, infoOpen && !cropping, previewStatus === "loaded");
   const capturedAt = formatCaptureDate(item.capturedAt);
   const position = formatPosition(index, total);
   const currentPreviewUrl = previewSrc(session, item);
@@ -219,6 +224,18 @@ function Viewer({
     if (target >= 0 && target < total && target !== index) onNavigate(target);
   };
 
+  /**
+   * A toolbar button's action, after which the viewer has the keys again: the button keeps no
+   * focus, so Space goes on closing the viewer instead of pressing the button once more (on
+   * the next photo, after a delete).
+   */
+  const fromToolbar =
+    <A extends unknown[]>(action: (...args: A) => void) =>
+    (...args: A) => {
+      action(...args);
+      rootRef.current?.focus({ preventScroll: true });
+    };
+
   const toggleInfo = () => setInfoOpen(!infoOpen);
 
   const toggleZoom = () => stageRef.current?.toggleZoom();
@@ -252,13 +269,21 @@ function Viewer({
   };
 
   const openOriginal = async () => {
-    if (opening) return;
+    if (opening || !original) return;
     const target = item;
+    const reveal = original === "reveal";
     setOpening(target.id);
     try {
-      await api.openOriginal(target.primary);
+      const result = await api.openOriginal(target.primary, reveal);
+      if (result.revealed && !reveal && mounted.current) {
+        setNotice({
+          itemId: target.id,
+          tone: "info",
+          text: `OpenPTP only opens photos and videos in other apps, so it showed this file in ${FILE_MANAGER} instead.`,
+        });
+      }
     } catch (err) {
-      const e = asApiError(err, "Couldn't open the file in your default app.");
+      const e = asApiError(err, reveal ? `Couldn't show the file in ${FILE_MANAGER}.` : "Couldn't open the file in your default app.");
       if (mounted.current) setNotice({ itemId: target.id, tone: "error", text: e.message });
     } finally {
       if (mounted.current) setOpening((current) => (current === target.id ? null : current));
@@ -300,8 +325,11 @@ function Viewer({
         break;
       case " ":
         // Space closes the viewer it opened, as Quick Look does. Repeats from holding it down
-        // to open the viewer don't count, and focused buttons keep Space for themselves.
-        if (e.repeat || isActivatableTarget(e.target)) handled = false;
+        // to open the viewer don't count, and focused buttons keep Space for themselves, except
+        // the ones that delete or move photos: Space never presses those.
+        if (isDestructiveTarget(e.target)) {
+          if (!e.repeat) onClose();
+        } else if (e.repeat || isActivatableTarget(e.target)) handled = false;
         else onClose();
         break;
       case "ArrowLeft":
@@ -356,27 +384,39 @@ function Viewer({
   // -------------------------------------------------------------------------------------------
 
   const file = primaryFile(item);
-  const openButton = (
-    <button type="button" className="pv-btn pv-btn--primary" onClick={openOriginal} disabled={isOpening}>
-      {isOpening ? <Spinner size={15} /> : <ExternalLink size={15} aria-hidden="true" />}
-      {isOpening ? "Opening…" : "Open in default app"}
-    </button>
-  );
+  const openButton =
+    original === "reveal" ? (
+      <button type="button" className="pv-btn pv-btn--primary" onClick={openOriginal} disabled={isOpening}>
+        {isOpening ? <Spinner size={15} /> : <FolderOpen size={15} aria-hidden="true" />}
+        {isOpening ? "Copying…" : revealLabel}
+      </button>
+    ) : (
+      <button type="button" className="pv-btn pv-btn--primary" onClick={openOriginal} disabled={isOpening}>
+        {isOpening ? <Spinner size={15} /> : <ExternalLink size={15} aria-hidden="true" />}
+        {isOpening ? "Opening…" : "Open in default app"}
+      </button>
+    );
   const placeholder = previewable ? undefined : (
     <StateCard
-      icon={item.kind === "video" ? <Film size={22} /> : <ImageOff size={22} />}
+      icon={item.kind === "video" && original === "open" ? <Film size={22} /> : <ImageOff size={22} />}
       title={
-        item.kind === "video"
-          ? "Video preview isn't available."
-          : file && item.kind === "photo"
-            ? `Preview isn't available for ${fileTypeLabel(file)} files.`
-            : "Preview isn't available for this file."
+        original === "reveal"
+          ? "Preview isn't available for this file."
+          : item.kind === "video"
+            ? "Video preview isn't available."
+            : file && item.kind === "photo"
+              ? `Preview isn't available for ${fileTypeLabel(file)} files.`
+              : "Preview isn't available for this file."
       }
       actions={openButton}
     >
-      {isOpening
-        ? "Copying it from the camera first. Long videos can take a while."
-        : "Open it in your default app."}
+      {original === "reveal"
+        ? isOpening
+          ? "Copying it from the camera first."
+          : REVEAL_REASON
+        : isOpening
+          ? "Copying it from the camera first. Long videos can take a while."
+          : "Open it in your default app."}
     </StateCard>
   );
 
@@ -390,6 +430,10 @@ function Viewer({
       tabIndex={-1}
       data-mode={cropping ? "crop" : "view"}
       onKeyDown={onKeyDown}
+      onKeyUp={(e) => {
+        // Belt and braces with the key press: a button is pressed when Space is released.
+        if (e.key === " " && isDestructiveTarget(e.target)) e.preventDefault();
+      }}
       onFocus={(e) => {
         // While cropping, the editor handles the keys, so focus belongs inside it.
         if (cropping && e.target === e.currentTarget) {
@@ -414,13 +458,25 @@ function Viewer({
         {cropping ? (
           <p className="pv-topbar-hint">Enter saves, Esc cancels</p>
         ) : (
-          <div className="pv-toolbar" role="group" aria-label="Photo actions">
-            {openable ? (
-              <IconButton label="Open in default app" disabled={isOpening} onClick={openOriginal}>
-                {isOpening ? <Spinner size={16} /> : <ExternalLink size={16} />}
+          <div
+            className="pv-toolbar"
+            role="group"
+            aria-label="Photo actions"
+            // A click doesn't focus these buttons (as on macOS), so the viewer keeps the keys.
+            onMouseDown={(e) => {
+              if (e.target instanceof Element && e.target.closest("button")) e.preventDefault();
+            }}
+          >
+            {original ? (
+              <IconButton
+                label={original === "reveal" ? revealLabel : "Open in default app"}
+                disabled={isOpening}
+                onClick={fromToolbar(() => void openOriginal())}
+              >
+                {isOpening ? <Spinner size={16} /> : original === "reveal" ? <FolderOpen size={16} /> : <ExternalLink size={16} />}
               </IconButton>
             ) : null}
-            <IconButton label="Info" shortcut="I" pressed={infoOpen} onClick={toggleInfo}>
+            <IconButton label="Info" shortcut="I" pressed={infoOpen} onClick={fromToolbar(toggleInfo)}>
               <Info size={16} />
             </IconButton>
             <IconButton
@@ -429,7 +485,7 @@ function Viewer({
               pressed={zoomed}
               disabled={previewStatus !== "loaded"}
               disabledReason={previewable ? "Zoom is available once the preview has loaded" : "Nothing to zoom"}
-              onClick={toggleZoom}
+              onClick={fromToolbar(toggleZoom)}
             >
               {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
             </IconButton>
@@ -439,23 +495,29 @@ function Viewer({
               shortcut="C"
               disabled={!croppable}
               disabledReason={previewStatus === "error" && isCroppable(item) ? "The preview needs to load first" : CROP_FORMATS_REASON}
-              onClick={startCrop}
+              onClick={fromToolbar(startCrop)}
             >
               <Crop size={16} />
             </IconButton>
             <span className="pv-toolbar-sep" aria-hidden="true" />
-            <IconButton label="Pick" shortcut="P" tone="pick" pressed={mark === "pick"} onClick={() => toggleMark("pick")}>
+            <IconButton label="Pick" shortcut="P" tone="pick" pressed={mark === "pick"} onClick={fromToolbar(() => toggleMark("pick"))}>
               <CircleCheck size={16} />
             </IconButton>
-            <IconButton label="Reject" shortcut="X" tone="reject" pressed={mark === "reject"} onClick={() => toggleMark("reject")}>
+            <IconButton
+              label="Reject"
+              shortcut="X"
+              tone="reject"
+              pressed={mark === "reject"}
+              onClick={fromToolbar(() => toggleMark("reject"))}
+            >
               <CircleX size={16} />
             </IconButton>
             <span className="pv-toolbar-sep" aria-hidden="true" />
-            <IconButton label="Copy to computer" onClick={() => onCopy([item.id])}>
+            <IconButton label="Copy to computer" onClick={fromToolbar(() => onCopy([item.id]))}>
               <Copy size={16} />
             </IconButton>
             {canDelete ? (
-              <IconButton label="Move to computer" onClick={() => onMove([item.id])}>
+              <IconButton label="Move to computer" data-destructive="" onClick={fromToolbar(() => onMove([item.id]))}>
                 <FolderInput size={16} />
               </IconButton>
             ) : null}
@@ -467,7 +529,8 @@ function Viewer({
                 tone="danger"
                 disabled={item.protected}
                 disabledReason="Protected on the camera"
-                onClick={requestDelete}
+                data-destructive=""
+                onClick={fromToolbar(requestDelete)}
               >
                 <Trash size={16} />
               </IconButton>

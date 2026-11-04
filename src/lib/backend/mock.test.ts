@@ -114,13 +114,24 @@ describe("mock backend", () => {
     await expect(backend.connectCamera(cam.id, true)).resolves.toMatchObject({ session: 1 });
   });
 
-  it("reports permission problems with copy-paste help for the camera's maker", async () => {
-    const backend = make("permission");
+  it("reports permission problems on Linux with the commands for the camera's maker as the detail", async () => {
+    const backend = createMockBackend({ switches: ["permission"], latencyScale: 0, platform: "linux" });
     const [cam] = await backend.listCameras();
     const err = await rejection(backend.connectCamera(cam.id, false));
     expect(err.kind).toBe("permissionDenied");
+    expect(err.message).toContain("udev rule");
+    expect(err.message).toContain("unplug the camera and plug it back in");
+    const lines = (err.detail ?? "").split("\n");
+    expect(lines.length).toBeGreaterThan(0);
+    for (const line of lines) expect(line).toMatch(/^(echo|sudo) /);
     expect(err.detail).toContain('ATTR{idVendor}=="1209"');
     expect(err.detail).toContain("udevadm");
+  });
+
+  it("reports permission problems elsewhere with a technical detail only", async () => {
+    const err = await rejection(make("permission").connectCamera("usb-14200000", false));
+    expect(err.kind).toBe("permissionDenied");
+    expect(err.detail).not.toMatch(/sudo|udevadm/);
   });
 
   it("tags photos with the camera's make and model and the focal length they were taken at", async () => {
@@ -310,7 +321,8 @@ describe("mock backend", () => {
     await backend.connectCamera(cam.id, false);
     backend.controls.unplug();
     expect(changes).toEqual([1, 0]);
-    expect(gone).toEqual(["The camera was unplugged."]);
+    // The token the real backend sends, which the store turns into a sentence.
+    expect(gone).toEqual(["unplugged"]);
     expect((await rejection(backend.loadCatalog([], () => undefined))).kind).toBe("notConnected");
     un1();
     un2();
@@ -322,8 +334,24 @@ describe("mock backend", () => {
     const backend = make();
     const s = await backend.getSettings();
     expect(s.destinationDir).toBe("/Users/sam/Pictures/OpenPTP");
-    const saved = await backend.saveSettings({ ...s, cropQuality: 300, thumbnailSize: 20, cacheLimitMb: 5, cropSuffix: " " });
+    const saved = await backend.saveSettings({ ...s, cropQuality: 200, thumbnailSize: 20, cacheLimitMb: 5, cropSuffix: " " });
     expect(saved).toMatchObject({ cropQuality: 100, thumbnailSize: 96, cacheLimitMb: 256, cropSuffix: "_crop" });
+  });
+
+  it("rejects numbers the Rust types can't hold, as Tauri does", async () => {
+    const backend = make();
+    const s = await backend.getSettings();
+    for (const [change, message] of [
+      [{ cacheLimitMb: 1000.5 }, "invalid type: floating point `1000.5`, expected u64"],
+      [{ cacheLimitMb: 1e21 }, "invalid type: floating point `1e+21`, expected u64"],
+      [{ cacheLimitMb: Number.NaN }, "invalid type: null, expected u64"],
+      [{ cropQuality: 300 }, "invalid value: integer `300`, expected u8"],
+      [{ thumbnailSize: 168.5 }, "invalid type: floating point `168.5`, expected u32"],
+    ] as const) {
+      const err = await rejection(backend.saveSettings({ ...s, ...change }));
+      expect(err).toEqual({ kind: "internal", message: `invalid args \`settings\` for command \`save_settings\`: ${message}`, detail: null });
+    }
+    expect(await backend.getSettings()).toEqual(s);
   });
 
   it("crops into the destination and deletes originals on request", async () => {

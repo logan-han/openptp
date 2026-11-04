@@ -1,8 +1,11 @@
 //! The end-to-end self-test of the real app: `OPENPTP_SELFTEST=<report.json> openptp`.
 //!
 //! With the variable set, OpenPTP keeps its settings, cache, demo camera and logs in a new
-//! temporary folder instead of the user's. On Linux the webview's own storage goes there too;
-//! macOS keeps WebKit's storage in its usual place, and the self-test stores nothing in it.
+//! temporary folder instead of the user's: a folder with a random name that only this user can
+//! open, always created for the run, never one found there. On Linux the webview's own storage
+//! goes there too; macOS keeps WebKit's storage in its usual place, and the self-test stores
+//! nothing in it. Only the demo camera is used: no real camera is listed or connected, and
+//! OpenPTP doesn't watch USB for cameras.
 //! Once the UI has rendered, the frontend (`src/selftest.ts`) drives the real commands,
 //! channels and `openptp://` media URLs against the demo camera. It hands its report to
 //! [`selftest_finish`], which writes it to the file as pretty JSON and quits: exit status 0
@@ -18,7 +21,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use openptp_core::imaging::crop_source_size;
 use openptp_core::model::FileFormat;
@@ -42,6 +45,8 @@ pub const EXIT_TIMED_OUT: i32 = 2;
 const LOG_TAIL_LINES: usize = 200;
 /// How much of a JPEG [`list_files`] reads to find its size.
 const JPEG_HEAD: u64 = 256 * 1024;
+/// The start of the temporary folder's name; random characters follow.
+const ROOT_PREFIX: &str = "openptp-selftest-";
 /// Removing the temporary folder is tried this often, this far apart (see [`remove_folder`]).
 const REMOVE_ATTEMPTS: u32 = 20;
 const REMOVE_RETRY: Duration = Duration::from_millis(100);
@@ -159,13 +164,9 @@ impl SelfTestState {
 }
 
 impl SelfTest {
-    /// A run reporting to `report_path`, with a new empty folder below `temp`.
+    /// A run reporting to `report_path`, with a new private folder below `temp`.
     pub fn new(report_path: PathBuf, temp: &Path) -> std::io::Result<SelfTest> {
-        let millis = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_millis());
-        let root = temp.join(format!("openptp-selftest-{}-{millis}", std::process::id()));
-        fs::create_dir_all(&root)?;
+        let root = crate::private_temp_dir(ROOT_PREFIX, temp)?;
         // Canonical, so paths the app reports (logs, cache) compare equal to it.
         let root = root.canonicalize()?;
         let test = SelfTest {
@@ -177,7 +178,7 @@ impl SelfTest {
             finished: AtomicBool::new(false),
             passed: AtomicBool::new(false),
         };
-        fs::create_dir_all(test.destination_dir())?;
+        fs::create_dir(test.destination_dir())?;
         Ok(test)
     }
 
@@ -533,6 +534,8 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .starts_with("openptp-selftest-"));
+        let (again, _) = new_test(temp.path());
+        assert_ne!(again.root(), root, "every run makes a folder of its own");
         assert_eq!(test.paths(), AppPaths::under(&root));
         assert!(test.destination_dir().is_dir());
         assert_eq!(
@@ -543,6 +546,44 @@ mod tests {
             }
         );
         assert!(test.frontend_started.load(Ordering::SeqCst));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_this_user_can_open_the_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let (test, _) = new_test(temp.path());
+        let mode = fs::metadata(test.root()).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn never_takes_over_a_folder_or_link_that_is_already_there() {
+        // Someone else's links under every name a predictable scheme (process id and the time
+        // in milliseconds) could pick in the next few seconds.
+        let temp = tempfile::tempdir().unwrap();
+        let planted = temp.path().join("planted");
+        fs::create_dir(&planted).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        for millis in now..now + 5000 {
+            let name = format!("openptp-selftest-{}-{millis}", std::process::id());
+            std::os::unix::fs::symlink(&planted, temp.path().join(name)).unwrap();
+        }
+        let (test, _) = new_test(temp.path());
+        assert!(!fs::symlink_metadata(test.root())
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_ne!(test.root(), planted.canonicalize().unwrap());
+        assert!(
+            fs::read_dir(&planted).unwrap().next().is_none(),
+            "nothing was put in someone else's folder"
+        );
     }
 
     #[test]

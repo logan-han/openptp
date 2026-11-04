@@ -1,4 +1,5 @@
 import { apiError } from "../errors";
+import { opensInDefaultApp } from "../fileTypes";
 import { joinPath, layoutSubfolder } from "../paths";
 import { detectPlatform, type Platform } from "../platform";
 import {
@@ -35,7 +36,7 @@ import {
   type MockShot,
 } from "./mockData";
 import { prng, sceneSvg, svgDataUrl } from "./mockScene";
-import type { Backend, Unlisten } from "./types";
+import type { Backend, OpenedOriginal, Unlisten } from "./types";
 
 /**
  * In-browser fake backend for `pnpm dev` in a normal browser, unit tests and Playwright.
@@ -98,6 +99,12 @@ export interface MockControls {
   unplug(which?: MockCameraName): void;
   /** The connected camera drops off the bus without being unplugged (cable glitch). */
   dropConnection(reason?: string): void;
+  /**
+   * The main camera's card is formatted in the camera and filled again with numbering reset:
+   * the same names and handles, but new photos taken later, of other sizes. Call it while the
+   * camera is unplugged.
+   */
+  reuseCard(): void;
   /** What the fake camera holds right now, for assertions. */
   fileNames(storageId?: number): string[];
   isConnected(): boolean;
@@ -214,6 +221,29 @@ function homeFor(platform: Platform): string {
   return platform === "macos" ? "/Users/sam" : "/home/sam";
 }
 
+/**
+ * Why Tauri can't turn a number into an unsigned Rust field, worded as serde words it, or null
+ * when it can. JSON has no NaN or infinity, so those arrive as null.
+ */
+function unsignedProblem(value: number, rustType: "u8" | "u32" | "u64"): string | null {
+  const limit = 2 ** (rustType === "u8" ? 8 : rustType === "u32" ? 32 : 64);
+  if (!Number.isFinite(value)) return `invalid type: null, expected ${rustType}`;
+  // serde_json reads a number too big for a u64 as a float.
+  if (!Number.isInteger(value) || (rustType === "u64" && value >= limit)) {
+    return `invalid type: floating point \`${value}\`, expected ${rustType}`;
+  }
+  if (value < 0 || value >= limit) return `invalid value: integer \`${value}\`, expected ${rustType}`;
+  return null;
+}
+
+/** Fields Tauri rejects before Settings::save() sees them, with the error Tauri sends back. */
+function settingsArgumentError(s: Settings): ApiError | null {
+  const problem =
+    unsignedProblem(s.cropQuality, "u8") ?? unsignedProblem(s.thumbnailSize, "u32") ?? unsignedProblem(s.cacheLimitMb, "u64");
+  // Tauri rejects with a plain string, which the real backend reports as an internal error.
+  return problem ? apiError("internal", `invalid args \`settings\` for command \`save_settings\`: ${problem}`) : null;
+}
+
 /** Settings::save() validation, mirrored. */
 function clampSettings(s: Settings, fallback: Settings): Settings {
   const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, Math.round(Number.isFinite(n) ? n : lo)));
@@ -223,7 +253,7 @@ function clampSettings(s: Settings, fallback: Settings): Settings {
     cropQuality: clamp(s.cropQuality, 1, 100),
     cropSuffix: s.cropSuffix.trim() || fallback.cropSuffix,
     thumbnailSize: clamp(s.thumbnailSize, 96, 400),
-    cacheLimitMb: Math.max(256, Math.round(Number.isFinite(s.cacheLimitMb) ? s.cacheLimitMb : 256)),
+    cacheLimitMb: Math.max(256, s.cacheLimitMb),
   };
 }
 
@@ -251,6 +281,31 @@ const BROKEN_IMAGE = "data:image/png;base64,iVBORw0KGgo=";
 /** The Rust side's wording, so the UI shows the same sentences against the mock. */
 const CANT_DELETE = "This camera doesn't allow deleting files over USB.";
 const DISCONNECTED = "The camera was disconnected.";
+
+/**
+ * The permission error the core gives on Linux: the explanation as the message and exactly
+ * the commands to paste into a terminal as the detail.
+ */
+function linuxPermissionError(vendorId: number): ApiError {
+  const vid = hex4(vendorId);
+  return apiError(
+    "permissionDenied",
+    `Linux only lets your user open a USB camera when a udev rule allows it. The OpenPTP .deb and .rpm packages install one for standard PTP and MTP cameras. For other installs, or a camera that rule doesn't cover, add a rule for this camera's maker (USB vendor ${vid}) with the commands below, then unplug the camera and plug it back in.`,
+    [
+      `echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="${vid}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-openptp-camera-${vid}.rules`,
+      "sudo udevadm control --reload-rules",
+    ].join("\n"),
+  );
+}
+
+/** `days` days after `stamp` ("YYYY-MM-DDTHH:MM:SS", maybe with an offset), at the same time of day. */
+function daysLater(stamp: string | null, days: number): string | null {
+  if (!stamp) return stamp;
+  const [y, m, d] = stamp.slice(0, 10).split("-").map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + days));
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}${stamp.slice(10)}`;
+}
 
 const sanitiseName = (name: string) => name.replace(/[/\\\0]/g, "_").replace(/^\.+/, "") || "file";
 
@@ -603,8 +658,21 @@ export function createMockBackend(options: MockOptions): MockBackend {
       camerasChanged.emit(summaries());
       if (connected?.id === id) {
         connected = null;
-        disconnected.emit({ id, reason: "The camera was unplugged." });
+        // The token the Rust side sends when a camera leaves the USB bus.
+        disconnected.emit({ id, reason: "unplugged" });
       }
+    },
+    reuseCard() {
+      const card = datasetFor(MAIN_ID).storages.find((st) => st.summary.kind === "removable");
+      if (!card) return;
+      card.files = card.files.map((f) => ({
+        ...f,
+        capturedAt: daysLater(f.capturedAt, 11),
+        modifiedAt: daysLater(f.modifiedAt, 11),
+        size: f.size + 4096,
+      }));
+      thumbCache.clear();
+      previewCache.clear();
     },
     dropConnection(reason = "The camera stopped responding.") {
       if (!connected) return;
@@ -647,15 +715,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
       }
       const summary = id === MAIN_ID ? mainSummary : OTHER_SUMMARY;
       if (switches.has("permission")) {
-        const vid = hex4(summary.vendorId);
-        throw apiError(
-          "permissionDenied",
-          "OpenPTP doesn't have permission to use the camera.",
-          [
-            `echo 'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="${vid}", TAG+="uaccess"' | sudo tee /etc/udev/rules.d/60-openptp-camera-${vid}.rules`,
-            "sudo udevadm control --reload-rules && sudo udevadm trigger",
-          ].join("\n"),
-        );
+        throw platform === "linux"
+          ? linuxPermissionError(summary.vendorId)
+          : apiError("permissionDenied", "Your user isn't allowed to access the camera over USB.", "USB error: Access denied (insufficient permissions)");
       }
       if (exclusiveArmed) {
         if (!releaseSystemHold) {
@@ -845,13 +907,17 @@ export function createMockBackend(options: MockOptions): MockBackend {
       return { path, width, height, deleted, deleteFailures };
     },
 
-    async openOriginal(handle) {
+    async openOriginal(handle, reveal): Promise<OpenedOriginal> {
       requireConnected();
       const hit = findFile(handle);
       if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
       await sleep(Math.min(3000, (hit.file.size / (40 * MB)) * 1000));
       const cacheRoot = platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.openptp` : `${homeFor(platform)}/.cache/life.han.openptp`;
-      return joinPath(cacheRoot, "originals", String(session), hit.file.filename);
+      const path = joinPath(cacheRoot, "originals", String(session), hit.file.filename);
+      // As the Rust side: only photos, RAW files and videos open in another app.
+      const shown = reveal || !opensInDefaultApp(hit.file.filename);
+      if (shown) revealed.push(path);
+      return { path, revealed: shown };
     },
 
     async revealPath(path) {
@@ -866,6 +932,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
     async saveSettings(next) {
       await sleep(40);
+      const rejected = settingsArgumentError(next);
+      if (rejected) throw rejected;
       settings = clampSettings(next, defaults);
       return { ...settings };
     },

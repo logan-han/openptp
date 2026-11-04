@@ -31,8 +31,9 @@ percent-encoding = "2"
 # `futures` for catching panics in async work.
 async-trait = "0.1"
 futures = "0.3"
+# Private temporary folders with random names (the self-test's, the fallback cache).
+tempfile = "3"
 
 [dev-dependencies]
-tempfile = "3"
 # Decodes thumbnails and previews in the end-to-end test (already in the tree via openptp-core).
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

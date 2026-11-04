@@ -1,5 +1,6 @@
 /** Media URLs, capabilities per item and preview preloading for the viewer. */
 import { api } from "../../lib/api";
+import { opensInDefaultApp } from "../../lib/fileTypes";
 import type { CameraFile, FileFormat, ItemMetadata, PhotoItem, Settings } from "../../lib/types";
 import type { Size } from "./cropMath";
 
@@ -44,9 +45,18 @@ export function isRawOnly(item: PhotoItem): boolean {
   return item.hasRaw && !item.hasJpeg;
 }
 
-/** Videos, RAW-only shots and anything OpenPTP can't preview open in the default app. */
-export function canOpenOriginal(item: PhotoItem): boolean {
-  return item.kind === "video" || isRawOnly(item) || !isPreviewable(item);
+/** What the viewer offers for an original it can't show in full itself. */
+export type OriginalAction = "open" | "reveal";
+
+/**
+ * Videos, RAW-only shots and anything OpenPTP can't preview open in the default app when their
+ * name says they are photos, RAW files or videos. Anything else is shown in Finder or the file
+ * manager instead (see src/lib/fileTypes.ts). Null when the viewer shows the item itself.
+ */
+export function originalAction(item: PhotoItem): OriginalAction | null {
+  if (!(item.kind === "video" || isRawOnly(item) || !isPreviewable(item))) return null;
+  const file = primaryFile(item);
+  return file && opensInDefaultApp(file.filename) ? "open" : "reveal";
 }
 
 /** Default crop file name: "<baseName><cropSuffix>.jpg". */
@@ -100,20 +110,69 @@ export function fullResolutionSize(
   return size;
 }
 
+export interface CropSource {
+  /** Pixels the crop is cut from, as displayed. */
+  size: Size;
+  /** The backend measured the picture, and its shape agrees with the preview's. */
+  exact: boolean;
+  /** The backend's size didn't fit the preview, so the preview's own size stands in. */
+  approximate: boolean;
+}
+
+/** How far apart two pictures' proportions may be and still be the same picture. */
+const SAME_PROPORTIONS = 0.01;
+
+function hasSize(size: Size | null | undefined): size is Size {
+  return !!size && size.width > 0 && size.height > 0;
+}
+
+/** `size` turned to the landscape or portrait shape of `shown`, when both have one. */
+function matchShape(size: Size, shown: Size | null | undefined): Size {
+  if (!hasSize(shown) || shown.width === shown.height || size.width === size.height) return size;
+  const shownLandscape = shown.width > shown.height;
+  const sizeLandscape = size.width > size.height;
+  return shownLandscape === sizeLandscape ? size : { width: size.height, height: size.width };
+}
+
+function sameProportions(a: Size, b: Size): boolean {
+  const want = b.width / b.height;
+  return Math.abs(a.width / a.height - want) <= SAME_PROPORTIONS * want;
+}
+
 /**
- * Size of the picture a crop is cut from, as displayed: the backend's crop source size when it
- * knows it (for a DNG that is the JPEG preview inside it, which can be smaller than the RAW),
- * else the full-resolution size.
+ * The picture a crop is cut from, as displayed: the backend's crop source size when it knows it
+ * (for a DNG that is the JPEG preview inside it, which can be smaller than the RAW), else the
+ * full-resolution size. The backend's size is turned to the shape of `shown` (the preview, or
+ * the thumbnail until it loads), as the backend can turn an EXIF size that a camera already
+ * wrote upright. When even then its proportions differ from the loaded `preview`, it describes
+ * some other picture, and the preview's own size stands in so that aspect locks stay true.
  */
+export function cropSource(
+  item: PhotoItem,
+  metadata: ItemMetadata | null | undefined,
+  shown: Size | null | undefined,
+  preview: Size | null | undefined = shown,
+): CropSource | null {
+  const width = metadata?.cropSourceWidth ?? null;
+  const height = metadata?.cropSourceHeight ?? null;
+  if (width && height && width > 0 && height > 0) {
+    const size = matchShape({ width, height }, shown);
+    if (hasSize(preview) && !sameProportions(size, preview)) {
+      return { size: { width: preview.width, height: preview.height }, exact: false, approximate: true };
+    }
+    return { size, exact: true, approximate: false };
+  }
+  const full = fullResolutionSize(item, metadata, shown);
+  return full ? { size: full, exact: false, approximate: false } : null;
+}
+
+/** The size of {@link cropSource}. */
 export function cropSourceSize(
   item: PhotoItem,
   metadata: ItemMetadata | null | undefined,
   preview: Size | null | undefined,
 ): Size | null {
-  const width = metadata?.cropSourceWidth ?? null;
-  const height = metadata?.cropSourceHeight ?? null;
-  if (width && height && width > 0 && height > 0) return { width, height };
-  return fullResolutionSize(item, metadata, preview);
+  return cropSource(item, metadata, preview)?.size ?? null;
 }
 
 // ---------------------------------------------------------------------------------------------

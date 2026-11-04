@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { mock, open, snap, tile, waitForGrid } from "./helpers";
+import { LINUX_USER_AGENT, MAC_USER_AGENT, mock, open, snap, tile, tileNames, waitForGrid } from "./helpers";
 
 test.describe("connecting", () => {
   test("auto-connects to the only camera and shows the catalogue grouped by day", async ({ page }, testInfo) => {
@@ -38,15 +38,39 @@ test.describe("connecting", () => {
     await waitForGrid(page);
   });
 
-  test("permission denied shows the fix as a copyable block", async ({ page }, testInfo) => {
-    await open(page, "permission");
-    const panel = page.getByTestId("connect-error-permission");
-    await expect(panel).toBeVisible();
-    await expect(panel).toContainText("OpenPTP doesn't have permission to use the camera.");
-    await expect(page.getByTestId("permission-help")).toContainText("udevadm control --reload-rules");
-    await expect(panel.getByRole("button", { name: "Copy" })).toBeVisible();
-    await expect(panel.getByRole("button", { name: "Try again" })).toBeVisible();
-    await snap(page, testInfo, "connect-permission");
+  test.describe("permission denied on Linux", () => {
+    test.use({ userAgent: LINUX_USER_AGENT });
+
+    test("explains in words and offers exactly the commands to paste", async ({ page }, testInfo) => {
+      await open(page, "permission");
+      const panel = page.getByTestId("connect-error-permission");
+      await expect(panel).toBeVisible();
+      await expect(panel.getByRole("heading", { name: "OpenPTP isn't allowed to use the camera" })).toBeVisible();
+      await expect(panel).toContainText("Linux only lets your user open a USB camera when a udev rule allows it.");
+      const help = page.getByTestId("permission-help");
+      await expect(help).toContainText("udevadm control --reload-rules");
+      // Every line runs as it is in a terminal: no explanation, no error text.
+      const lines = (await help.textContent())?.split("\n") ?? [];
+      expect(lines.length).toBeGreaterThan(0);
+      for (const line of lines) expect(line).toMatch(/^(echo|sudo) /);
+      await expect(panel.getByRole("button", { name: "Copy" })).toBeVisible();
+      await expect(panel.getByRole("button", { name: "Try again" })).toBeVisible();
+      await snap(page, testInfo, "connect-permission");
+    });
+  });
+
+  test.describe("permission denied on macOS", () => {
+    test.use({ userAgent: MAC_USER_AGENT });
+
+    test("keeps the technical detail out of a block to run", async ({ page }) => {
+      await open(page, "permission");
+      const panel = page.getByTestId("connect-error-permission");
+      await expect(panel).toContainText("Your user isn't allowed to access the camera over USB.");
+      await expect(page.getByTestId("permission-help")).toHaveCount(0);
+      await expect(panel.getByRole("button", { name: "Copy" })).toHaveCount(0);
+      await panel.getByRole("button", { name: "Details" }).click();
+      await expect(panel).toContainText("USB error: Access denied");
+    });
   });
 
   test("no camera: checklist, demo camera, then auto-connect on plug-in", async ({ page }, testInfo) => {
@@ -101,12 +125,43 @@ test.describe("connecting", () => {
     await expect(tile(page, "IMG_0219")).toHaveAttribute("data-mark", "reject");
 
     await mock(page, "unplug");
-    await expect(page.getByTestId("toast").filter({ hasText: "Camera disconnected" })).toBeVisible();
+    const toast = page.getByTestId("toast").filter({ hasText: "Camera disconnected" });
+    await expect(toast).toBeVisible();
+    await expect(toast).toContainText("The camera was unplugged.");
     await expect(page.getByTestId("connect-screen")).toBeVisible();
 
     await mock(page, "plug");
     await waitForGrid(page);
     await expect(tile(page, "IMG_0219")).toHaveAttribute("data-mark", "reject");
+  });
+
+  test("a card reused with numbering reset doesn't inherit the old card's rejects", async ({ page }) => {
+    // The mock camera's SD card, storage 0x00010001.
+    const sdCard = page.getByTestId("storage-65537");
+    await open(page);
+    await waitForGrid(page);
+    await sdCard.click();
+    const names = (await tileNames(page)).slice(0, 3);
+    await tile(page, names[0]).click();
+    await tile(page, names[2]).click({ modifiers: ["Shift"] });
+    await page.keyboard.press("x");
+    await page.keyboard.press("Escape");
+    for (const name of names) await expect(tile(page, name)).toHaveAttribute("data-mark", "reject");
+    await expect(page.getByRole("button", { name: "Delete 3 rejected" })).toBeVisible();
+
+    // Formatted in the camera and shot again: the same names, other photos.
+    await mock(page, "unplug");
+    await expect(page.getByTestId("connect-screen")).toBeVisible();
+    await mock(page, "reuseCard");
+    await mock(page, "plug");
+    await waitForGrid(page);
+    await sdCard.click();
+    for (const name of names) {
+      await expect(tile(page, name)).toBeVisible();
+      await expect(tile(page, name)).not.toHaveAttribute("data-mark", /.+/);
+    }
+    await expect(page.getByRole("button", { name: /rejected$/ })).toHaveCount(0);
+    await expect(page.getByTestId("mark-reject")).toContainText("0");
   });
 
   test("a camera with nothing on it says so", async ({ page }) => {

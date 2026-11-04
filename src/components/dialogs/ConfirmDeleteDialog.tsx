@@ -5,6 +5,7 @@ import { plural } from "../../lib/format";
 import type { PhotoItem } from "../../lib/types";
 import { describeItems, fileCount } from "../../store/logic/items";
 import { actions, useApp, useView } from "../../store";
+import { destructiveButton } from "../common/destructive";
 import { Dialog } from "../common/Dialog";
 
 /** "Delete 12 photos (20 files) from the camera?" */
@@ -48,7 +49,14 @@ function ConfirmDeleteBody({ itemIds }: { itemIds: string[] }) {
           <button type="button" className="btn" onClick={actions.cancelDelete}>
             Cancel
           </button>
-          <button ref={confirmRef} type="button" className="btn btn-danger" onClick={() => void actions.confirmDelete(dontAsk)}>
+          <button
+            ref={confirmRef}
+            type="button"
+            className="btn btn-danger"
+            // Enter confirms; a Space meant to close the viewer behind the dialog doesn't.
+            {...destructiveButton}
+            onClick={() => void actions.confirmDelete(dontAsk)}
+          >
             <Trash2 size={14} aria-hidden />
             Delete
           </button>

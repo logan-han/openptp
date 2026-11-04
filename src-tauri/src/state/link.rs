@@ -41,6 +41,9 @@ struct Connection {
     /// Files by handle, from the latest listing of each storage, minus those deleted or moved
     /// since.
     files: HashMap<u32, CameraFile>,
+    /// Handles deleted or moved since the latest catalogue load started. The camera may have
+    /// listed them before they went, so that load leaves them out of the index and catalogue.
+    forgotten: HashSet<u32>,
     closing: CancelToken,
 }
 
@@ -169,6 +172,7 @@ impl CameraLink {
             details: details.clone(),
             session,
             files: HashMap::new(),
+            forgotten: HashSet::new(),
             closing: CancelToken::new(),
         };
         *self.inner.connection.write().await = Some(connection);
@@ -313,6 +317,7 @@ impl CameraLink {
             let before = conn.files.len();
             for handle in handles {
                 conn.files.remove(handle);
+                conn.forgotten.insert(*handle);
             }
             debug!(
                 session,
@@ -326,7 +331,9 @@ impl CameraLink {
     /// List the storages chosen by `storage_ids` (every media storage when empty) and group
     /// the files into items. Their files replace those storages' entries in the file index;
     /// files of storages not listed this time stay, as they do in the UI, unless the storage
-    /// has gone. The catalogue's `storages` are all of the camera's, with fresh free space.
+    /// has gone. Files deleted or moved while the camera was being read stay out, even when
+    /// the camera listed them first. The catalogue's `storages` are all of the camera's, with
+    /// fresh free space.
     pub async fn load_catalog(
         &self,
         storage_ids: &[u32],
@@ -335,6 +342,17 @@ impl CameraLink {
     ) -> CoreResult<Catalog> {
         let _catalogue = self.inner.catalogue.lock().await;
         let conn = self.current().await?;
+        if let Some(current) = self
+            .inner
+            .connection
+            .write()
+            .await
+            .as_mut()
+            .filter(|current| current.session == conn.session)
+        {
+            // Whatever was forgotten until now left the camera before this listing reads it.
+            current.forgotten.clear();
+        }
         let started = Instant::now();
         let mut details = conn.camera.details().await?;
         details.session = conn.session;
@@ -349,13 +367,6 @@ impl CameraLink {
             );
             files.extend(listed);
         }
-        let items = catalog::build_items(
-            &files,
-            CatalogOptions {
-                pair_raw_jpeg: scope.pair_raw_jpeg,
-            },
-        );
-        let file_count = u32::try_from(files.len()).unwrap_or(u32::MAX);
         {
             let mut slot = self.inner.connection.write().await;
             let current = slot
@@ -365,6 +376,7 @@ impl CameraLink {
                     CoreError::not_connected()
                         .with_detail("The connection changed while the catalogue was loading")
                 })?;
+            files.retain(|f| !current.forgotten.contains(&f.handle));
             let listed: HashSet<u32> = storages.iter().map(|s| s.id).collect();
             let present: HashSet<u32> = details.storages.iter().map(|s| s.id).collect();
             current
@@ -375,6 +387,13 @@ impl CameraLink {
                 .extend(files.iter().map(|f| (f.handle, f.clone())));
             current.details = details.clone();
         }
+        let items = catalog::build_items(
+            &files,
+            CatalogOptions {
+                pair_raw_jpeg: scope.pair_raw_jpeg,
+            },
+        );
+        let file_count = u32::try_from(files.len()).unwrap_or(u32::MAX);
         info!(
             session = conn.session,
             storages = storages.len(),

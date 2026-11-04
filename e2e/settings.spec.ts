@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 import { open, primaryModifier, snap, tile, tileNames, waitForGrid } from "./helpers";
 
@@ -72,10 +72,33 @@ test("settings save and apply", async ({ page }, testInfo) => {
   await expect(page.getByTestId("toast").filter({ hasText: /^Deleted/ })).toBeVisible();
 });
 
+/** Open Settings once the stored settings have loaded (the form starts again when they arrive). */
+async function openSettings(page: Page) {
+  await page.getByRole("button", { name: "Settings" }).click();
+  await expect(page.getByTestId("settings-destination")).toHaveText("~/Pictures/OpenPTP");
+  return page.getByTestId("settings-dialog");
+}
+
+test("the cache limit must be a whole number of MB", async ({ page }) => {
+  await open(page, "nocamera");
+  const dialog = await openSettings(page);
+  const limit = dialog.getByRole("spinbutton", { name: "Keep up to" });
+  await limit.fill("1000.5");
+  await expect(dialog).toContainText("Use a whole number of MB.");
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
+  // A whole number that isn't a step of the field still saves, with Enter too.
+  await limit.fill("1000");
+  await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
+  await limit.press("Enter");
+  await expect(dialog).toBeHidden();
+  await openSettings(page);
+  await expect(dialog.getByRole("spinbutton", { name: "Keep up to" })).toHaveValue("1000");
+  await expect(page.getByTestId("toast").filter({ hasText: "Couldn't save your settings." })).toHaveCount(0);
+});
+
 test("settings validate before saving", async ({ page }) => {
   await open(page, "nocamera");
-  await page.getByRole("button", { name: "Settings" }).click();
-  const dialog = page.getByTestId("settings-dialog");
+  const dialog = await openSettings(page);
   const suffix = dialog.getByRole("textbox", { name: "File name suffix" });
   await suffix.fill("");
   await expect(dialog).toContainText("The suffix can't be empty.");

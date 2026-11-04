@@ -17,6 +17,14 @@ import type {
 
 export type Unlisten = () => void;
 
+/** What `open_original` did with a file (`OriginalOpened` in src-tauri/src/commands.rs). */
+export interface OpenedOriginal {
+  /** The original in OpenPTP's cache. */
+  path: string;
+  /** Shown in Finder or the file manager instead of opened, because it isn't a photo or video (or `reveal` asked for that). */
+  revealed: boolean;
+}
+
 /**
  * Everything the UI needs from the outside world. `tauriBackend` talks to the Rust app;
  * `mockBackend` is an in-browser fake used by `pnpm dev` in a normal browser, unit tests and
@@ -41,8 +49,11 @@ export interface Backend {
   cancelTransfer(jobId: string): Promise<void>;
   deleteFiles(handles: number[]): Promise<DeleteOutcome>;
   cropAndSave(request: CropRequest): Promise<CropResult>;
-  /** Download (cached) and open with the default app; resolves with the local path. */
-  openOriginal(handle: number): Promise<string>;
+  /**
+   * Download the original into the cache, then open it with the default app, or show it in
+   * Finder or the file manager when `reveal` is set or it isn't a photo, RAW file or video.
+   */
+  openOriginal(handle: number, reveal: boolean): Promise<OpenedOriginal>;
   revealPath(path: string): Promise<void>;
 
   getSettings(): Promise<Settings>;

@@ -14,6 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { primaryFile, previewSrc, thumbnailSrc } from "./components/preview/media";
 import { api, isTauri } from "./lib/api";
 import { isApiError } from "./lib/errors";
+import { actions } from "./store";
 import {
   DEMO_CAMERA_ID,
   type CameraDetails,
@@ -108,6 +109,9 @@ export function startSelftestIfEnabled(): void {
       recorder.stop();
       return;
     }
+    // The self-test drives the backend itself, on the demo camera only. The backend lists no
+    // cameras and refuses any other in this mode; the UI must not try one either.
+    actions.stopAutoConnect();
     await sleep(UI_SETTLE_MS);
     let report: SelftestReport | { ok: false; error: string; windowErrors: string[] };
     try {
@@ -165,6 +169,33 @@ export async function runSelftest(destination: string, problems: Problems): Prom
       cameras.every((c) => !c.isDemo),
       "listCameras lists the demo camera, which the UI offers on its own",
     );
+    // Whatever is plugged in, a self-test only ever sees the demo camera.
+    check(cameras.length === 0, `the self-test lists real cameras: ${String(d.cameras)}`);
+  });
+
+  await run.step("capabilities", async (d) => {
+    // The window may only listen to events, drag and maximise itself and open the folder
+    // picker (src-tauri/capabilities/default.json). The rest of Tauri's own commands, which
+    // the UI never uses, must be refused.
+    const probes: [string, Record<string, unknown>][] = [
+      ["plugin:event|emit", { event: "openptp-selftest", payload: null }],
+      ["plugin:app|version", {}],
+      ["plugin:path|resolve_directory", { directory: 1 }],
+      ["plugin:menu|new", { kind: "Menu", options: {} }],
+      ["plugin:webview|get_all_webviews", {}],
+    ];
+    const answers: Record<string, string> = {};
+    for (const [command, args] of probes) {
+      try {
+        await invoke(command, args);
+        answers[command] = "allowed";
+      } catch (err) {
+        answers[command] = describeError(err);
+      }
+    }
+    d.answers = answers;
+    const allowed = Object.entries(answers).filter(([, answer]) => !/not allowed/i.test(answer));
+    check(allowed.length === 0, `not refused: ${allowed.map(([command, answer]) => `${command} (${answer})`).join(", ")}`);
   });
 
   await run.step("event-listeners", async (d) => {
@@ -197,6 +228,22 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     check(camera.session > 0, `the session number is ${camera.session}`);
     check(camera.storages.filter((s) => s.isMedia).length >= 2, "the demo camera should have two media storages");
     check(camera.capabilities.canDelete, "the demo camera should be able to delete");
+  });
+
+  await run.step("other-cameras-refused", async (d) => {
+    const demo = need(ctx.camera, "connect-demo");
+    let refusal: unknown = null;
+    try {
+      await api.connectCamera("usb-ffffffff", false);
+    } catch (err) {
+      refusal = err;
+    }
+    d.refusal = refusal === null ? null : describeError(refusal);
+    check(isApiError(refusal) && refusal.kind === "invalidInput", `connecting to another camera wasn't refused: ${String(d.refusal)}`);
+    // Refused before anything was closed: the demo camera is still the connection.
+    const now = await stillOnDemo(ctx);
+    d.session = now.session;
+    check(now.session === demo.session, `the session changed from ${demo.session} to ${now.session}`);
   });
 
   await run.step("load-catalog", async (d) => {
@@ -397,7 +444,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
   });
 
   await run.step("move-one-item", async (d) => {
-    const camera = need(ctx.camera, "connect-demo");
+    const camera = await stillOnDemo(ctx);
     const catalog = need(ctx.catalog, "load-catalog");
     const pair = pairs(catalog)[1];
     check(pair, "the catalogue lacks a second RAW+JPEG pair");
@@ -420,6 +467,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     expectCopies(listed, pair.files);
     // The camera has let go of them: a fresh catalogue lacks them and their media URLs 404.
     const reloaded = await api.loadCatalog([], () => undefined);
+    checkSession(reloaded, camera);
     ctx.catalog = reloaded;
     const still = reloaded.items.flatMap((i) => i.files).filter((f) => handles.includes(f.handle));
     check(still.length === 0, `the camera still lists ${still.map((f) => f.filename).join(", ")}`);
@@ -429,8 +477,9 @@ export async function runSelftest(destination: string, problems: Problems): Prom
   });
 
   await run.step("delete-one-file", async (d) => {
-    const camera = need(ctx.camera, "connect-demo");
+    const camera = await stillOnDemo(ctx);
     const catalog = need(ctx.catalog, "load-catalog");
+    checkSession(catalog, camera);
     const victim = plainJpegs(catalog).find((i) => i.storageId !== internalStorage(camera));
     check(victim, "the catalogue has no plain JPEG on the SD card");
     const handle = victim.primary;
@@ -440,12 +489,15 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     d.failed = outcome.failed;
     check(sameSet(outcome.deleted, [handle]) && outcome.failed.length === 0, "the file wasn't deleted cleanly");
     const reloaded = await api.loadCatalog([], () => undefined);
+    checkSession(reloaded, camera);
     ctx.catalog = reloaded;
     check(!reloaded.items.some((i) => i.files.some((f) => f.handle === handle)), "the camera still lists the deleted file");
   });
 
   await run.step("delete-protected-refused", async (d) => {
+    const camera = await stillOnDemo(ctx);
     const catalog = need(ctx.catalog, "load-catalog");
+    checkSession(catalog, camera);
     const locked = catalog.items.find((i) => i.protected);
     check(locked, "the demo camera has no protected photo");
     d.file = primaryFile(locked)?.filename;
@@ -457,6 +509,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
   });
 
   await run.step("crop-and-save", async (d) => {
+    await stillOnDemo(ctx);
     const jpeg = need(ctx.jpeg, "item-metadata");
     const source = need(ctx.jpegSize, "item-metadata");
     const dir = `${ctx.destination}/crops`;
@@ -740,6 +793,25 @@ function check(condition: unknown, message: string): asserts condition {
 function need<T>(value: T | undefined, step: string): T {
   check(value !== undefined, `needs what "${step}" produces`);
   return value;
+}
+
+/**
+ * The connection, which must still be the demo camera that "connect-demo" opened. Steps that
+ * move, delete or crop call this first, so nothing of theirs can reach another camera.
+ */
+async function stillOnDemo(ctx: Context): Promise<CameraDetails> {
+  const demo = need(ctx.camera, "connect-demo");
+  const now = await api.cameraDetails();
+  check(
+    now !== null && now.summary.isDemo && now.session === demo.session,
+    `the backend isn't on the demo camera of session ${demo.session} any more (${now ? `${now.summary.model}, session ${now.session}` : "nothing is connected"})`,
+  );
+  return now;
+}
+
+/** A catalogue must come from the demo camera's session. */
+function checkSession(catalog: Catalog, camera: CameraDetails): void {
+  check(catalog.session === camera.session, `the catalogue is for session ${catalog.session}, not the demo camera's ${camera.session}`);
 }
 
 export function withTimeout<T>(work: Promise<T>, ms: number, message: string): Promise<T> {

@@ -1,11 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { createMockBackend, type MockBackend, type MockSwitch } from "../lib/backend/mock";
+import type { Backend } from "../lib/backend/types";
 import { revealLabel } from "../lib/platform";
-import { SD_STORAGE_ID } from "../lib/backend/mockData";
+import { INTERNAL_STORAGE_ID, SD_STORAGE_ID } from "../lib/backend/mockData";
 import { DEMO_CAMERA_ID, type FileFailure } from "../lib/types";
 import { memoryStorage } from "../test/fixtures";
-import { createAppStore, failureSummary } from "./appStore";
+import { createAppStore, disconnectReason, failureSummary } from "./appStore";
 import { MARKS_STORAGE_KEY } from "./logic/marks";
 import type { AppState } from "./types";
 import { selectView } from "./view";
@@ -112,6 +113,35 @@ describe("connecting", () => {
     await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
     const again = view(state()).visible.find((i) => i.baseName === first.baseName)!;
     expect(view(state()).marksById[again.id]).toBe("reject");
+  });
+
+  it("says in words that the camera was unplugged", async () => {
+    const { state, backend } = await connected();
+    // The backend's event carries the "unplugged" token, as the Rust side sends it.
+    backend.controls.unplug();
+    expect(state().toasts.at(-1)).toMatchObject({ message: "Camera disconnected", description: "The camera was unplugged." });
+    expect(disconnectReason("unplugged")).toBe("The camera was unplugged.");
+    expect(disconnectReason("The camera stopped responding.")).toBe("The camera stopped responding.");
+    expect(disconnectReason("  ")).toBeUndefined();
+  });
+
+  it("never connects on its own once the self-test has said so, at startup or on plug-in", async () => {
+    const atStartup = setup();
+    atStartup.a().stopAutoConnect();
+    await atStartup.a().init();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(atStartup.state().connectingId).toBeNull();
+    expect(atStartup.state().camera).toBeNull();
+
+    const later = setup(["nocamera"]);
+    later.a().attachBackendEvents();
+    later.a().stopAutoConnect();
+    await later.a().init();
+    later.backend.controls.plug();
+    await new Promise((r) => setTimeout(r, 10));
+    expect(later.state().connectingId).toBeNull();
+    expect(later.state().camera).toBeNull();
+    expect(later.backend.controls.isConnected()).toBe(false);
   });
 
   it("connects to the demo camera", async () => {
@@ -242,6 +272,48 @@ describe("marks", () => {
     const second = await connected([], storage);
     expect(view(second.state()).marksById[target.id]).toBe("pick");
   });
+
+  it("keeps marks over a refresh", async () => {
+    const { state, a } = await connected();
+    const [x, y] = view(state()).visible;
+    a().setMark([x.id], "reject");
+    a().setMark([y.id], "pick");
+    await a().refresh();
+    expect(view(state()).marksById).toEqual({ [x.id]: "reject", [y.id]: "pick" });
+  });
+
+  it("never carries a reject to a new photo that reuses the name, so Delete N rejected can't reach it", async () => {
+    const storage = memoryStorage();
+    const { state, a, backend } = await connected([], storage);
+    const card = view(state()).visible.filter((i) => i.storageId === SD_STORAGE_ID && !i.protected);
+    const rejected = card.slice(0, 3);
+    a().setMark(
+      rejected.map((i) => i.id),
+      "reject",
+    );
+    expect(view(state()).markCounts.reject).toBe(3);
+
+    // The card is formatted in the camera and shot again with numbering reset.
+    backend.controls.unplug();
+    backend.controls.reuseCard();
+    backend.controls.plug();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    const reshot = view(state()).visible.filter((i) => rejected.some((r) => r.baseName === i.baseName && r.storageId === i.storageId));
+    expect(reshot).toHaveLength(3);
+    for (const item of reshot) expect(view(state()).marksById[item.id]).toBeUndefined();
+    // What "Delete N rejected" would act on: nothing.
+    expect(view(state()).visible.filter((i) => view(state()).marksById[i.id] === "reject")).toEqual([]);
+    expect(view(state()).markCounts.reject).toBe(0);
+    // And the old marks are gone, not waiting for the old photos to come back.
+    expect(JSON.parse(storage.data.get(MARKS_STORAGE_KEY)!)).toEqual({});
+  });
+
+  it("forgets marks saved by name alone", async () => {
+    const storage = memoryStorage({ "openptp.marks.v1": JSON.stringify({ "sn:0128763|65537|DCIM/100MEDIA|IMG_0071": "reject" }) });
+    const { state } = await connected([], storage);
+    expect(view(state()).markCounts.reject).toBe(0);
+    expect(storage.data.has("openptp.marks.v1")).toBe(false);
+  });
 });
 
 describe("transfers", () => {
@@ -313,6 +385,48 @@ describe("deleting", () => {
     a().requestDelete([y.id]);
     expect(state().pendingDelete).toBeNull();
     await vi.waitFor(() => expect(state().catalog.items).toHaveLength(148));
+  });
+
+  it("keeps photos deleted while a refresh ran out of what it brings back", async () => {
+    const base = createMockBackend({ switches: [], latencyScale: 0, platform: "macos" });
+    let answer: () => void = () => {};
+    let read: () => void = () => {};
+    const listingRead = new Promise<void>((resolve) => (read = resolve));
+    let holdNext = false;
+    const backend: Backend = {
+      ...base,
+      // As a PTP walk does: the files are read first, the answer comes later.
+      async loadCatalog(ids, onProgress) {
+        const listing = await base.loadCatalog(ids, onProgress);
+        if (holdNext) {
+          holdNext = false;
+          read();
+          await new Promise<void>((resolve) => (answer = resolve));
+        }
+        return listing;
+      },
+    };
+    const store = createAppStore(backend, { storage: memoryStorage(), settingsDebounceMs: 0 });
+    const a = () => store.getState().actions;
+    a().attachBackendEvents();
+    await a().init();
+    await vi.waitFor(() => expect(store.getState().catalog.status).toBe("ready"));
+    await a().updateSettings({ confirmDelete: false });
+    const target = selectView(store.getState()).visible.find((i) => !i.protected)!;
+
+    holdNext = true;
+    const refreshing = a().refresh();
+    await listingRead;
+    a().requestDelete([target.id]);
+    await vi.waitFor(() => expect(store.getState().deleting).toBe(false));
+    expect(store.getState().catalog.items.some((i) => i.id === target.id)).toBe(false);
+    answer();
+    await refreshing;
+    expect(store.getState().catalog.status).toBe("ready");
+    expect(store.getState().catalog.items.some((i) => i.files.some((f) => target.files.some((t) => t.handle === f.handle)))).toBe(false);
+    expect(store.getState().catalog.fileCount).toBe(
+      base.controls.fileNames(INTERNAL_STORAGE_ID).length + base.controls.fileNames(SD_STORAGE_ID).length,
+    );
   });
 
   it("reports protected files in a toast and keeps them", async () => {

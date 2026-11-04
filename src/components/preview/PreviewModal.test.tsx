@@ -2,7 +2,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../../lib/api";
-import type { PhotoItem } from "../../lib/types";
+import { revealLabel } from "../../lib/platform";
+import type { ItemMetadata, PhotoItem } from "../../lib/types";
 import { clearMetadataCache } from "./hooks";
 import { INFO_PANEL_KEY, PreviewModal } from "./PreviewModal";
 import type { PreviewModalProps } from "./types";
@@ -233,6 +234,42 @@ describe("PreviewModal", () => {
     }
   });
 
+  it("gives the keys back to the viewer after every toolbar button", () => {
+    renderViewer();
+    const dialog = screen.getByRole("dialog");
+    for (const name of ["Info", "Pick", "Reject", "Copy to computer", "Move to computer", "Delete from camera"]) {
+      const button = screen.getByRole("button", { name });
+      // Focused as a click leaves it in Chromium and WebKitGTK, or as Tab leaves it.
+      button.focus();
+      fireEvent.click(button);
+      expect(document.activeElement, name).toBe(dialog);
+    }
+  });
+
+  it("doesn't let a click focus a toolbar button", () => {
+    renderViewer();
+    for (const name of ["Delete from camera", "Move to computer", "Info"]) {
+      expect(fireEvent.mouseDown(screen.getByRole("button", { name })), name).toBe(false);
+    }
+  });
+
+  it("never deletes or moves with Space, even from a focused button: Space closes the viewer", () => {
+    const { props } = renderViewer();
+    for (const name of ["Delete from camera", "Move to computer"]) {
+      const button = screen.getByRole("button", { name });
+      button.focus();
+      // A button is pressed when Space is released, and only if its press went through.
+      expect(fireEvent.keyDown(button, { key: " " }), name).toBe(false);
+      expect(fireEvent.keyUp(button, { key: " " }), name).toBe(false);
+    }
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(props.onMove).not.toHaveBeenCalled();
+    expect(props.onClose).toHaveBeenCalledTimes(2);
+    // Enter still presses it.
+    const del = screen.getByRole("button", { name: "Delete from camera" });
+    expect(fireEvent.keyDown(del, { key: "Enter" })).toBe(true);
+  });
+
   it("copies, moves and deletes the shown photo", () => {
     const { props } = renderViewer();
     const id = props.items[1].id;
@@ -345,8 +382,32 @@ describe("PreviewModal", () => {
     const buttons = screen.getAllByRole("button", { name: "Open in default app" });
     expect(buttons).toHaveLength(2);
     fireEvent.click(buttons[1]);
-    expect(mockApi.openOriginal).toHaveBeenCalledWith(video.primary);
+    expect(mockApi.openOriginal).toHaveBeenCalledWith(video.primary, false);
     await waitFor(() => expect(screen.getAllByRole("button", { name: "Open in default app" })[1]).toBeTruthy());
+  });
+
+  it("shows a file that isn't a photo or video in the file manager instead, and says why", async () => {
+    // Listed as a video by its PTP format code, but named to open in Terminal.
+    const disguised = makeVideoItem(1, { filename: "NOTES.terminal" });
+    renderViewer({ items: [disguised], index: 0 });
+    expect(screen.queryByRole("button", { name: "Open in default app" })).toBeNull();
+    expect(screen.getByText("Preview isn't available for this file.")).toBeTruthy();
+    expect(screen.getByText(/^OpenPTP only opens photos and videos in other apps/).textContent).toContain(
+      "open it from there if you trust it.",
+    );
+    const buttons = screen.getAllByRole("button", { name: revealLabel });
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]);
+    expect(mockApi.openOriginal).toHaveBeenCalledWith(disguised.primary, true);
+    await waitFor(() => expect(screen.getAllByRole("button", { name: revealLabel })).toHaveLength(2));
+    expect(screen.queryByText(/showed this file in/)).toBeNull();
+  });
+
+  it("says so when the backend shows a file instead of opening it", async () => {
+    mockApi.openOriginal.mockResolvedValueOnce({ path: "/cache/IMG_1235.MOV", revealed: true });
+    renderViewer({ items: [makeVideoItem(1)], index: 0 });
+    fireEvent.click(screen.getAllByRole("button", { name: "Open in default app" })[0]);
+    expect((await screen.findByText(/showed this file in .+ instead\.$/)).textContent).toContain("only opens photos and videos");
   });
 
   it("reports a file that fails to open", async () => {
@@ -397,6 +458,21 @@ describe("PreviewModal", () => {
     renderViewer();
     expect(screen.getByRole("complementary", { name: "Photo details" })).toBeTruthy();
     expect(screen.getByText(/Reading details from the camera/)).toBeTruthy();
+  });
+
+  it("asks for the details again once the preview has loaded, when the first answer had none", async () => {
+    window.localStorage.setItem(INFO_PANEL_KEY, "1");
+    const items = threeItems();
+    // A camera without partial reads: nothing is known until the preview brings the original.
+    const fileOnly: ItemMetadata = { file: items[1].files[0], exif: null, cropSourceWidth: null, cropSourceHeight: null };
+    mockApi.itemMetadata.mockResolvedValueOnce(fileOnly).mockResolvedValue(makeMetadata(items[1]));
+    const { container } = renderViewer({ items });
+    await waitFor(() => expect(mockApi.itemMetadata).toHaveBeenCalledTimes(1));
+    const panel = screen.getByRole("complementary", { name: "Photo details" });
+    expect(within(panel).queryByText("f/2.8")).toBeNull();
+    loadPreview(container);
+    expect(await within(panel).findByText("f/2.8")).toBeTruthy();
+    expect(mockApi.itemMetadata).toHaveBeenCalledTimes(2);
   });
 
   it("shows metadata errors in the panel with a retry", async () => {
