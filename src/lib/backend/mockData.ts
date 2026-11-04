@@ -1,6 +1,7 @@
-// Deterministic fake camera contents for the in-browser mock backend: a Ricoh GR IV with
-// internal memory (about 120 shots over four days in DCIM/100RICOH and 101RICOH), an SD card
-// (about 30 shots), and the read-only licence store some GR bodies expose.
+// Deterministic fake camera contents for the in-browser mock backend: a fictional camera with
+// internal memory (about 120 shots over four days in DCIM/100MEDIA and 101MEDIA), an SD card
+// (about 30 shots), and a read-only store that holds no photos, like the licence store some
+// cameras have.
 
 import type { CameraFile, FileFormat, PhotoItem, StorageSummary } from "../types";
 import { hashString, prng } from "./mockScene";
@@ -18,6 +19,8 @@ export interface MockShot {
   portrait: boolean;
   seed: number;
   hour: number;
+  /** 35 mm-equivalent focal length of the zoom when it was taken. */
+  focalLength35mm: number;
 }
 
 export interface MockStorage {
@@ -27,7 +30,7 @@ export interface MockStorage {
 
 export interface MockDataset {
   storages: MockStorage[];
-  /** By base name + storage: "524289/R0000123". */
+  /** By base name + storage: "524289/IMG_0123". */
   shots: Map<string, MockShot>;
 }
 
@@ -47,7 +50,7 @@ interface StoragePlan {
   kind: StorageSummary["kind"];
   capacityBytes: number;
   firstNumber: number;
-  /** Shots per folder, in order; folder names count up from 100RICOH. */
+  /** Shots per folder, in order; folder names count up from 100MEDIA. */
   folderSizes: number[];
   firstFolder: number;
   days: DayPlan[];
@@ -176,9 +179,17 @@ function addSeconds(date: string, time: string, seconds: number): { stamp: strin
   return { stamp, hour: t.getUTCHours() };
 }
 
-/** GR IV sensor: 6192 x 4128 (26 MP, 3:2). */
-const LONG_SIDE = 6192;
-const SHORT_SIDE = 4128;
+/** The fake camera's sensor: 6000 x 4000 (24 MP, 3:2). */
+export const SENSOR_LONG_SIDE = 6000;
+export const SENSOR_SHORT_SIDE = 4000;
+
+/** 35 mm-equivalent focal lengths the fake camera's zoom is used at, spread over the shots. */
+export const FOCAL_LENGTHS_35MM: readonly number[] = [24, 28, 35, 50, 85];
+
+/** File names like many cameras use: "IMG_0123". */
+export function mockBaseName(number: number): string {
+  return `IMG_${String(number).padStart(4, "0")}`;
+}
 
 export function buildDataset(variant: DatasetVariant): MockDataset {
   const shots = new Map<string, MockShot>();
@@ -208,15 +219,17 @@ export function buildDataset(variant: DatasetVariant): MockDataset {
             inFolder = 0;
           }
           inFolder += 1;
-          const folder = `DCIM/${plan.firstFolder + folderIndex}RICOH`;
+          const folder = `DCIM/${plan.firstFolder + folderIndex}MEDIA`;
           const parent = folderHandles[folderIndex];
-          const baseName = `R${String(number).padStart(7, "0")}`;
+          const baseName = mockBaseName(number);
           const isVideo = plan.videos.includes(number);
           const isProtected = plan.protectedNumbers.includes(number);
           const portrait = !isVideo && rand() < 0.16;
           const t = rand();
           const type: "pair" | "jpeg" | "raw" = isVideo || isProtected ? "jpeg" : t < 0.4 ? "pair" : t < 0.88 ? "jpeg" : "raw";
           const seed = hashString(`${plan.id}/${baseName}`);
+          // Its own stream, so the zoom setting doesn't change the rest of the dataset.
+          const zoom = prng(hashString(`zoom/${plan.id}/${baseName}`))();
           shots.set(shotKey(plan.id, baseName), {
             baseName,
             storageId: plan.id,
@@ -225,8 +238,9 @@ export function buildDataset(variant: DatasetVariant): MockDataset {
             portrait,
             seed,
             hour,
+            focalLength35mm: FOCAL_LENGTHS_35MM[Math.floor(zoom * FOCAL_LENGTHS_35MM.length)],
           });
-          const [w, h] = portrait ? [SHORT_SIDE, LONG_SIDE] : [LONG_SIDE, SHORT_SIDE];
+          const [w, h] = portrait ? [SENSOR_SHORT_SIDE, SENSOR_LONG_SIDE] : [SENSOR_LONG_SIDE, SENSOR_SHORT_SIDE];
           const make = (ext: string, format: FileFormat, size: number): CameraFile => ({
             handle: handle++,
             storageId: plan.id,
@@ -271,7 +285,7 @@ export function buildDataset(variant: DatasetVariant): MockDataset {
     });
   }
 
-  // The licence store GR bodies expose: read-only, not media, hidden unless asked for.
+  // A store of licence texts, as some cameras have: read-only, not media, hidden unless asked for.
   const licenceFiles: CameraFile[] = [];
   if (variant !== "empty") {
     const folder = handle++;

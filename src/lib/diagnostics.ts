@@ -29,7 +29,6 @@ export function diagnosticsText(d: Diagnostics): string {
     lines.push(`Firmware: ${cam.firmware ?? "unknown"}`);
     lines.push(`Battery: ${cam.batteryPercent === null ? "unknown" : `${cam.batteryPercent}%`}`);
     lines.push(`USB link: ${s.usbSpeed ?? "unknown"}${s.slowLink ? " (slow)" : ""}`);
-    lines.push(`Known model: ${yesNo(s.knownModel)}`);
     const c = cam.capabilities;
     lines.push(
       `Capabilities: delete ${yesNo(c.canDelete)}, partial reads ${yesNo(c.canPartialRead)}, thumbnails ${yesNo(c.canThumbnail)}, upload ${yesNo(c.canUpload)}`,

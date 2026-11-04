@@ -29,6 +29,7 @@ import {
   presetAspect,
   presetById,
   presetLongRatio,
+  presetsFor,
   resizeRect,
   rotateNormRect,
   rotateTurns,
@@ -467,7 +468,19 @@ describe("agreement with the backend's rotate-then-flip order", () => {
 
 describe("aspect presets", () => {
   it("lists the presets in order", () => {
-    expect(ASPECT_PRESETS.map((p) => p.label)).toEqual(["Free", "Original", "1:1", "4:5", "3:2", "16:9", "35 mm", "50 mm"]);
+    expect(ASPECT_PRESETS.map((p) => p.label)).toEqual([
+      "Free",
+      "Original",
+      "1:1",
+      "4:5",
+      "3:2",
+      "16:9",
+      "35 mm",
+      "50 mm",
+      "85 mm",
+      "135 mm",
+    ]);
+    expect(presetById("85mm")).toMatchObject({ kind: "focal", focalMm: 85 });
     expect(presetById("16:9").ratio).toBeCloseTo(16 / 9);
   });
 
@@ -495,33 +508,63 @@ describe("aspect presets", () => {
     expect(canSwapOrientation(presetById("35mm"), FRAME)).toBe(false);
   });
 
-  it("scales GR-style crops from 28 mm by default", () => {
+  it("scales a focal crop from the photo's own focal length", () => {
     expect(focalCropScale(28, 35)).toBeCloseTo(0.8);
-    expect(focalCropScale(null, 35)).toBeCloseTo(0.8);
-    expect(focalCropScale(undefined, 50)).toBeCloseTo(0.56);
-    // A GR IIIx (40 mm) can't make a 35 mm crop; nonsense focal lengths fall back to 28 mm.
-    expect(focalCropScale(40, 35)).toBeNull();
-    expect(focalCropScale(40, 50)).toBeCloseTo(0.8);
-    expect(focalCropScale(35, 35)).toBeNull();
-    expect(focalCropScale(0, 50)).toBeCloseTo(0.56);
-    expect(focalCropScale(28, 0)).toBeNull();
+    expect(focalCropScale(28, 50)).toBeCloseTo(0.56);
+    expect(focalCropScale(24, 85)).toBeCloseTo(24 / 85);
+    expect(focalCropScale(50, 135)).toBeCloseTo(50 / 135);
   });
 
-  it("makes centred 35 mm and 50 mm crops at the photo's proportions", () => {
-    const r35 = applyPreset(presetById("35mm"), toPixels(FULL_RECT, FRAME), FRAME, 28);
+  it("offers only targets longer than the photo, up to four times its focal length", () => {
+    expect(focalCropScale(35, 35)).toBeNull();
+    expect(focalCropScale(50, 35)).toBeNull();
+    expect(focalCropScale(28, 135)).toBeNull();
+    expect(focalCropScale(33.75, 135)).toBeCloseTo(0.25);
+    expect(focalCropScale(33, 135)).toBeNull();
+    expect(focalCropScale(28, 0)).toBeNull();
+    const offered = (mm: number) => presetsFor(mm).filter((p) => p.kind === "focal").map((p) => p.label);
+    expect(offered(24)).toEqual(["35 mm", "50 mm", "85 mm"]);
+    expect(offered(28)).toEqual(["35 mm", "50 mm", "85 mm"]);
+    expect(offered(35)).toEqual(["50 mm", "85 mm", "135 mm"]);
+    expect(offered(50)).toEqual(["85 mm", "135 mm"]);
+    expect(offered(85)).toEqual(["135 mm"]);
+    expect(offered(135)).toEqual([]);
+    expect(offered(8)).toEqual([]);
+    // The ratios are always there.
+    expect(presetsFor(135).map((p) => p.label)).toEqual(["Free", "Original", "1:1", "4:5", "3:2", "16:9"]);
+  });
+
+  it("has no focal crops when the photo's focal length is unknown, rather than assuming one", () => {
+    for (const unknown of [null, undefined, 0, -28, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(focalCropScale(unknown, 50)).toBeNull();
+      expect(presetsFor(unknown).some((p) => p.kind === "focal")).toBe(false);
+    }
+    expect(applyPreset(presetById("50mm"), toPixels(FULL_RECT, FRAME), FRAME, null)).toBeNull();
+  });
+
+  it("makes centred focal crops at the photo's proportions", () => {
+    const r35 = applyPreset(presetById("35mm"), toPixels(FULL_RECT, FRAME), FRAME, 28)!;
     expect(r35.orientation).toBe("landscape");
     expectRect(toNorm(r35.rect, FRAME), { x: 0.1, y: 0.1, width: 0.8, height: 0.8 });
-    const r50 = applyPreset(presetById("50mm"), { x: 0, y: 0, width: 100, height: 100 }, FRAME, null);
+    // Centred on the frame, wherever the current crop is.
+    const r50 = applyPreset(presetById("50mm"), { x: 0, y: 0, width: 100, height: 100 }, FRAME, 28)!;
     expectRect(toNorm(r50.rect, FRAME), { x: 0.22, y: 0.22, width: 0.56, height: 0.56 });
+    const tall = { width: 4000, height: 6000 };
+    const r85 = applyPreset(presetById("85mm"), toPixels(FULL_RECT, tall), tall, 42.5)!;
+    expect(r85.orientation).toBe("portrait");
+    expectRect(toNorm(r85.rect, tall), { x: 0.25, y: 0.25, width: 0.5, height: 0.5 });
+    expect(r85.rect.width / r85.rect.height).toBeCloseTo(4000 / 6000, 9);
+    // Too long for a 28 mm photo.
+    expect(applyPreset(presetById("135mm"), toPixels(FULL_RECT, FRAME), FRAME, 28)).toBeNull();
   });
 
   it("makes the largest ratio crop around the current crop", () => {
     const current = { x: 3000, y: 0, width: 3000, height: 2000 };
-    const r = applyPreset(presetById("1:1"), current, FRAME, null);
+    const r = applyPreset(presetById("1:1"), current, FRAME, null)!;
     expect(r.orientation).toBe("landscape");
     // Centred on x = 4500 but pushed back inside the right edge.
     expectRect(r.rect, { x: 2000, y: 0, width: 4000, height: 4000 });
-    const portrait = applyPreset(presetById("3:2"), toPixels(FULL_RECT, { width: 4000, height: 6000 }), { width: 4000, height: 6000 }, null);
+    const portrait = applyPreset(presetById("3:2"), toPixels(FULL_RECT, { width: 4000, height: 6000 }), { width: 4000, height: 6000 }, null)!;
     expect(portrait.orientation).toBe("portrait");
     expectRect(portrait.rect, { x: 0, y: 0, width: 4000, height: 6000 });
   });

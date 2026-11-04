@@ -35,23 +35,23 @@ vi.mock("../../lib/api", async () => {
 describe("media URLs", () => {
   it("busts caches with the primary file's size and name", () => {
     const item = makePairItem(1);
-    expect(primaryFile(item)?.filename).toBe("R0001234.JPG");
-    expect(cacheBuster(item)).toBe("12345678-R0001234.JPG");
-    expect(thumbnailSrc(7, item)).toBe("openptp://localhost/7/thumb/102?v=12345678-R0001234.JPG");
-    expect(previewSrc(7, item)).toBe("openptp://localhost/7/preview/102?v=12345678-R0001234.JPG");
+    expect(primaryFile(item)?.filename).toBe("IMG_1234.JPG");
+    expect(cacheBuster(item)).toBe("12345678-IMG_1234.JPG");
+    expect(thumbnailSrc(7, item)).toBe("openptp://localhost/7/thumb/102?v=12345678-IMG_1234.JPG");
+    expect(previewSrc(7, item)).toBe("openptp://localhost/7/preview/102?v=12345678-IMG_1234.JPG");
   });
 
   it("changes the cache buster for a retry", () => {
     const item = makeItem(1);
-    expect(previewSrc(7, item, 2)).toBe(`openptp://localhost/7/preview/102?v=${encodeURIComponent("12345678-R0001234.JPG~retry2")}`);
+    expect(previewSrc(7, item, 2)).toBe(`openptp://localhost/7/preview/102?v=${encodeURIComponent("12345678-IMG_1234.JPG~retry2")}`);
   });
 
   it("finds the primary file by handle", () => {
     const item = makePairItem(1);
     const swapped = { ...item, files: [item.files[1], item.files[0]] };
-    expect(primaryFile(swapped)?.filename).toBe("R0001234.JPG");
+    expect(primaryFile(swapped)?.filename).toBe("IMG_1234.JPG");
     expect(primaryFile({ ...item, files: [] })).toBeNull();
-    expect(cacheBuster({ ...item, files: [] })).toBe(`${item.totalSize}-R0001234`);
+    expect(cacheBuster({ ...item, files: [] })).toBe(`${item.totalSize}-IMG_1234`);
   });
 });
 
@@ -61,8 +61,8 @@ describe("what an item can do", () => {
     expect(isCroppable(makeItem(1))).toBe(true);
     expect(isPreviewable(makeRawOnlyItem(1))).toBe(true);
     expect(isCroppable(makeRawOnlyItem(1))).toBe(true);
-    expect(isCroppable(makeItem(1, { format: "png", filename: "R0001234.PNG" }))).toBe(true);
-    const heif = makeItem(1, { format: "heif", filename: "R0001234.HEIC" });
+    expect(isCroppable(makeItem(1, { format: "png", filename: "IMG_1234.PNG" }))).toBe(true);
+    const heif = makeItem(1, { format: "heif", filename: "IMG_1234.HEIC" });
     expect(isPreviewable(heif)).toBe(false);
     expect(isCroppable(heif)).toBe(false);
   });
@@ -79,20 +79,20 @@ describe("what an item can do", () => {
     expect(canOpenOriginal(makeRawOnlyItem(1))).toBe(true);
     expect(canOpenOriginal(makePairItem(1))).toBe(false);
     expect(canOpenOriginal(makeItem(1))).toBe(false);
-    expect(canOpenOriginal(makeItem(1, { format: "tiff", filename: "R0001234.TIF" }))).toBe(true);
+    expect(canOpenOriginal(makeItem(1, { format: "tiff", filename: "IMG_1234.TIF" }))).toBe(true);
   });
 });
 
 describe("crop file names", () => {
   it("defaults to the base name, suffix and .jpg", () => {
-    expect(defaultCropFileName(makeItem(1), SETTINGS)).toBe("R0001234_crop.jpg");
-    expect(defaultCropFileName({ ...makeItem(1), baseName: "" }, { cropSuffix: "-edit" })).toBe("R0001234-edit.jpg");
+    expect(defaultCropFileName(makeItem(1), SETTINGS)).toBe("IMG_1234_crop.jpg");
+    expect(defaultCropFileName({ ...makeItem(1), baseName: "" }, { cropSuffix: "-edit" })).toBe("IMG_1234-edit.jpg");
   });
 
   it("checks what the user typed", () => {
     expect(checkCropFileName("  holiday  ")).toEqual({ name: "holiday.jpg", error: null });
     expect(checkCropFileName("Beach.JPEG")).toEqual({ name: "Beach.JPEG", error: null });
-    expect(checkCropFileName("R0001234_crop.jpg")).toEqual({ name: "R0001234_crop.jpg", error: null });
+    expect(checkCropFileName("IMG_1234_crop.jpg")).toEqual({ name: "IMG_1234_crop.jpg", error: null });
     expect(checkCropFileName("shot.png")).toEqual({ name: "shot.png.jpg", error: null });
     expect(checkCropFileName("   ").error).toBe("Enter a file name.");
     expect(checkCropFileName("a/b").error).toBe("Use a name without slashes.");

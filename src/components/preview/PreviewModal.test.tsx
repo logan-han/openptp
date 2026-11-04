@@ -85,11 +85,11 @@ describe("PreviewModal", () => {
     expect(document.activeElement).toBe(dialog);
     const header = container.querySelector("header")!;
     expect(header.getAttribute("data-tauri-drag-region")).toBe("deep");
-    expect(within(header).getByText("R0001235")).toBeTruthy();
+    expect(within(header).getByText("IMG_1235")).toBeTruthy();
     expect(within(header).getByText("2 of 3")).toBeTruthy();
     expect(within(header).getByText(/4 Nov 2026, 3:42/)).toBeTruthy();
-    expect(previewImg(container)?.getAttribute("src")).toBe("openptp://localhost/7/preview/104?v=12345678-R0001235.JPG");
-    expect(container.querySelector("img.pv-thumb")?.getAttribute("src")).toBe("openptp://localhost/7/thumb/104?v=12345678-R0001235.JPG");
+    expect(previewImg(container)?.getAttribute("src")).toBe("openptp://localhost/7/preview/104?v=12345678-IMG_1235.JPG");
+    expect(container.querySelector("img.pv-thumb")?.getAttribute("src")).toBe("openptp://localhost/7/thumb/104?v=12345678-IMG_1235.JPG");
   });
 
   it("navigates with the arrow keys, Home and End", () => {
@@ -126,9 +126,9 @@ describe("PreviewModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Previous photo" }));
     expect(props.onNavigate).toHaveBeenLastCalledWith(0);
     const strip = screen.getByRole("navigation", { name: "Filmstrip" });
-    fireEvent.click(within(strip).getByRole("button", { name: "R0001236, 3 of 3" }));
+    fireEvent.click(within(strip).getByRole("button", { name: "IMG_1236, 3 of 3" }));
     expect(props.onNavigate).toHaveBeenLastCalledWith(2);
-    expect(within(strip).getByRole("button", { name: "R0001235, 2 of 3" }).getAttribute("aria-current")).toBe("true");
+    expect(within(strip).getByRole("button", { name: "IMG_1235, 2 of 3" }).getAttribute("aria-current")).toBe("true");
   });
 
   it("ignores shortcuts with modifier keys", () => {
@@ -293,7 +293,7 @@ describe("PreviewModal", () => {
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(screen.queryByText("Couldn't load the preview.")).toBeNull();
     expect(previewImg(container)?.getAttribute("src")).toBe(
-      `openptp://localhost/7/preview/104?v=${encodeURIComponent("12345678-R0001235.JPG~retry1")}`,
+      `openptp://localhost/7/preview/104?v=${encodeURIComponent("12345678-IMG_1235.JPG~retry1")}`,
     );
   });
 
@@ -326,8 +326,8 @@ describe("PreviewModal", () => {
       expect(created).toEqual([]);
       loadPreview(container);
       expect(created).toEqual([
-        "openptp://localhost/7/preview/106?v=12345678-R0001236.JPG",
-        "openptp://localhost/7/preview/102?v=12345678-R0001234.JPG",
+        "openptp://localhost/7/preview/106?v=12345678-IMG_1236.JPG",
+        "openptp://localhost/7/preview/102?v=12345678-IMG_1234.JPG",
       ]);
     } finally {
       vi.unstubAllGlobals();
@@ -375,14 +375,14 @@ describe("PreviewModal", () => {
     expect(within(panel).getByText("1/250 s")).toBeTruthy();
     expect(within(panel).getByText("ISO 200")).toBeTruthy();
     expect(within(panel).getByText("+0.7 EV")).toBeTruthy();
-    expect(within(panel).getByText("RICOH GR IV")).toBeTruthy();
-    expect(within(panel).getByText("GR LENS 18.3mm F2.8")).toBeTruthy();
-    expect(within(panel).getByText("18.3 mm")).toBeTruthy();
+    expect(within(panel).getByText("Example Camera X1")).toBeTruthy();
+    expect(within(panel).getByText("Example Zoom 16-60mm F2.8")).toBeTruthy();
+    expect(within(panel).getByText("18.7 mm")).toBeTruthy();
     expect(within(panel).getByText("28 mm equivalent")).toBeTruthy();
     expect(within(panel).getByText("6,000 x 4,000 px")).toBeTruthy();
-    expect(within(panel).getByText("DCIM/102RICOH")).toBeTruthy();
-    expect(within(panel).getByText("R0001235.JPG")).toBeTruthy();
-    expect(within(panel).getByText("R0001235.DNG")).toBeTruthy();
+    expect(within(panel).getByText("DCIM/102MEDIA")).toBeTruthy();
+    expect(within(panel).getByText("IMG_1235.JPG")).toBeTruthy();
+    expect(within(panel).getByText("IMG_1235.DNG")).toBeTruthy();
     expect(within(panel).getByText("31.2 MB")).toBeTruthy();
     expect(within(panel).getByText("Reject")).toBeTruthy();
     expect(mockApi.itemMetadata).toHaveBeenCalledWith(104);
@@ -416,7 +416,7 @@ describe("PreviewModal", () => {
     const { props } = renderViewer();
     press("c");
     expect(screen.getByRole("button", { name: "Save crop" })).toBeTruthy();
-    expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe("Crop R0001235");
+    expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe("Crop IMG_1235");
     // Viewer shortcuts are off while cropping.
     press("ArrowRight");
     press("p");
@@ -443,7 +443,7 @@ describe("PreviewModal", () => {
   });
 
   it("hands a saved crop to the shell and returns to the viewer", async () => {
-    const result = { path: "/Users/me/Pictures/OpenPTP/R0001235_crop.jpg", width: 6000, height: 4000, deleted: [], deleteFailures: [] };
+    const result = { path: "/Users/me/Pictures/OpenPTP/IMG_1235_crop.jpg", width: 6000, height: 4000, deleted: [], deleteFailures: [] };
     mockApi.cropAndSave.mockResolvedValueOnce(result);
     const { props } = renderViewer();
     fireEvent.click(screen.getByRole("button", { name: "Crop" }));
@@ -453,7 +453,7 @@ describe("PreviewModal", () => {
   });
 
   it("won't crop videos or unsupported files", () => {
-    renderViewer({ items: [makeVideoItem(1), makeItem(2, { format: "heif", filename: "R0001235.HEIC" })], index: 0 });
+    renderViewer({ items: [makeVideoItem(1), makeItem(2, { format: "heif", filename: "IMG_1235.HEIC" })], index: 0 });
     press("c");
     expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
     expect(screen.getByText("Crop works with JPEG, DNG and PNG photos.").closest("[role='status']")).toBeTruthy();

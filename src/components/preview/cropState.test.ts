@@ -53,7 +53,7 @@ describe("cropReducer", () => {
   });
 
   it("locks 1:1 to a square in pixels, around the current crop", () => {
-    const s = run([(st) => ({ type: "preset", id: "1:1", frame: frameOf(st), baseFocalMm: null })]);
+    const s = run([(st) => ({ type: "preset", id: "1:1", frame: frameOf(st), nativeFocalMm: null })]);
     expect(s.preset).toBe("1:1");
     expect(s.orientation).toBe("landscape");
     expect(pixelAspect(s)).toBeCloseTo(1, 9);
@@ -61,18 +61,31 @@ describe("cropReducer", () => {
     expect(lockedAspect(s, frameOf(s))).toBe(1);
   });
 
-  it("makes GR-style 35 mm and 50 mm crops", () => {
-    const s35 = run([(st) => ({ type: "preset", id: "35mm", frame: frameOf(st), baseFocalMm: 28 })]);
+  it("frames the photo as a longer lens would, from its own focal length", () => {
+    const s35 = run([(st) => ({ type: "preset", id: "35mm", frame: frameOf(st), nativeFocalMm: 28 })]);
+    expect(s35.preset).toBe("35mm");
     expectRect(s35.rect, { x: 0.1, y: 0.1, width: 0.8, height: 0.8 });
     expect(lockedAspect(s35, frameOf(s35))).toBeCloseTo(1.5);
-    const s50 = cropReducer(s35, { type: "preset", id: "50mm", frame: frameOf(s35), baseFocalMm: 28 });
+    const s50 = cropReducer(s35, { type: "preset", id: "50mm", frame: frameOf(s35), nativeFocalMm: 28 });
     expectRect(s50.rect, { x: 0.22, y: 0.22, width: 0.56, height: 0.56 });
+    const s135 = cropReducer(s50, { type: "preset", id: "135mm", frame: frameOf(s50), nativeFocalMm: 50 });
+    const k = 50 / 135;
+    expectRect(s135.rect, { x: (1 - k) / 2, y: (1 - k) / 2, width: k, height: k });
+    expect(pixelAspect(s135)).toBeCloseTo(1.5, 9);
+  });
+
+  it("ignores a focal crop the photo can't make", () => {
+    const square = run([(st) => ({ type: "preset", id: "1:1", frame: frameOf(st), nativeFocalMm: null })]);
+    // Focal length unknown, the target not longer, or more than four times it.
+    expect(cropReducer(square, { type: "preset", id: "50mm", frame: frameOf(square), nativeFocalMm: null })).toBe(square);
+    expect(cropReducer(square, { type: "preset", id: "35mm", frame: frameOf(square), nativeFocalMm: 35 })).toBe(square);
+    expect(cropReducer(square, { type: "preset", id: "135mm", frame: frameOf(square), nativeFocalMm: 28 })).toBe(square);
   });
 
   it("turns the crop and a locked aspect with the picture", () => {
     const s = run([
-      (st) => ({ type: "preset", id: "3:2", frame: frameOf(st), baseFocalMm: null }),
-      (st) => ({ type: "preset", id: "16:9", frame: frameOf(st), baseFocalMm: null }),
+      (st) => ({ type: "preset", id: "3:2", frame: frameOf(st), nativeFocalMm: null }),
+      (st) => ({ type: "preset", id: "16:9", frame: frameOf(st), nativeFocalMm: null }),
       { type: "rotate", direction: "cw" },
     ]);
     expect(s.turns).toBe(1);
@@ -91,7 +104,7 @@ describe("cropReducer", () => {
 
   it("keeps covering the same part of the photo through rotations and flips", () => {
     const start = run([
-      (st) => ({ type: "preset", id: "4:5", frame: frameOf(st), baseFocalMm: null }),
+      (st) => ({ type: "preset", id: "4:5", frame: frameOf(st), nativeFocalMm: null }),
       { type: "setRect", rect: { x: 0.05, y: 0.1, width: 0.5, height: 0.6 } },
     ]);
     const region = sourceRegion(start);
@@ -111,7 +124,7 @@ describe("cropReducer", () => {
 
   it("swaps a locked ratio between landscape and portrait, keeping its centre", () => {
     const landscape = run([
-      (st) => ({ type: "preset", id: "3:2", frame: frameOf(st), baseFocalMm: null }),
+      (st) => ({ type: "preset", id: "3:2", frame: frameOf(st), nativeFocalMm: null }),
       { type: "setRect", rect: { x: 0.25, y: 0.25, width: 0.5, height: 0.5 } },
     ]);
     const portrait = cropReducer(landscape, { type: "swapOrientation", frame: frameOf(landscape) });
@@ -127,16 +140,16 @@ describe("cropReducer", () => {
   it("refuses to swap free, square and focal crops", () => {
     const free = cropReducer(INITIAL_CROP_STATE, { type: "swapOrientation", frame: SOURCE });
     expect(free).toBe(INITIAL_CROP_STATE);
-    const square = run([(st) => ({ type: "preset", id: "1:1", frame: frameOf(st), baseFocalMm: null })]);
+    const square = run([(st) => ({ type: "preset", id: "1:1", frame: frameOf(st), nativeFocalMm: null })]);
     expect(cropReducer(square, { type: "swapOrientation", frame: SOURCE })).toBe(square);
-    const focal = run([(st) => ({ type: "preset", id: "35mm", frame: frameOf(st), baseFocalMm: 28 })]);
+    const focal = run([(st) => ({ type: "preset", id: "35mm", frame: frameOf(st), nativeFocalMm: 28 })]);
     expect(cropReducer(focal, { type: "swapOrientation", frame: SOURCE })).toBe(focal);
   });
 
   it("re-fits a locked crop when the frame's real proportions arrive", () => {
     // Locked on a 4:3 guess, then the frame turns out to be 3:2.
     const guess = { width: 4000, height: 3000 };
-    const locked = cropReducer(INITIAL_CROP_STATE, { type: "preset", id: "1:1", frame: guess, baseFocalMm: null });
+    const locked = cropReducer(INITIAL_CROP_STATE, { type: "preset", id: "1:1", frame: guess, nativeFocalMm: null });
     const refit = cropReducer(locked, { type: "refit", frame: SOURCE });
     expect(pixelAspect(refit)).toBeCloseTo(1, 9);
     // Nothing to do when it already fits, or when the crop is free.

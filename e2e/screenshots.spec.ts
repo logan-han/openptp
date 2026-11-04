@@ -88,8 +88,11 @@ test("crop", async ({ page }) => {
   await expect(page.locator(".pv-preview[data-loaded]")).toBeVisible();
   await page.keyboard.press("c");
   await expect(page.locator(".pv-crop-img[data-loaded]")).toBeVisible();
-  await page.getByRole("button", { name: "35 mm" }).click();
-  await expect(page.getByRole("button", { name: "35 mm" })).toHaveAttribute("aria-pressed", "true");
+  // That photo was taken at 28 mm. A preset's name starts with its label, then its tooltip
+  // ("Frame as a 35 mm lens would (from 28 mm)"), so match the start only.
+  const preset = page.getByRole("button", { name: /^35 mm\b/ });
+  await preset.click();
+  await expect(preset).toHaveAttribute("aria-pressed", "true");
   await shoot(page, "crop");
 });
 
@@ -98,8 +101,8 @@ test("transfer", async ({ page }) => {
   await waitForGrid(page);
   // The SD card holds a protected photo: Move copies it and explains why it stayed.
   await page.getByTestId("storage-65537").click();
-  await tile(page, "R0000083").click();
-  await tile(page, "R0000081").click({ modifiers: ["Shift"] });
+  await tile(page, "IMG_0083").click();
+  await tile(page, "IMG_0081").click({ modifiers: ["Shift"] });
   await expect(page.getByTestId("selection-summary")).toContainText("3 photos selected");
   await page.getByTestId("move-button").click();
   await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/OpenPTP$/, { timeout: 20_000 });

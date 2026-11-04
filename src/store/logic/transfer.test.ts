@@ -23,7 +23,7 @@ const dest = "~/Pictures/OpenPTP";
 
 describe("progress title", () => {
   it("counts from one and names the file", () => {
-    expect(progressTitle("move", 2, 12, "R0001234.DNG")).toBe("Moving 3 of 12 · R0001234.DNG");
+    expect(progressTitle("move", 2, 12, "IMG_1234.DNG")).toBe("Moving 3 of 12 · IMG_1234.DNG");
     expect(progressTitle("copy", 0, 1, null)).toBe("Copying 1 of 1");
     expect(progressTitle("copy", 0, 0, null)).toBe("Copying…");
     expect(progressTitle("move", 40, 12, null)).toBe("Moving 12 of 12");
@@ -56,7 +56,7 @@ describe("summaries", () => {
   it("says why copied files stayed on the camera when the kinds agree", () => {
     const kept = (kind: "writeProtected" | "unsupported" | "disconnected", handle: number) => ({
       handle,
-      filename: `R000000${handle}.JPG`,
+      filename: `IMG_000${handle}.JPG`,
       kind,
       message: "Copied, but the camera didn't delete it.",
       detail: null,

@@ -37,7 +37,6 @@ export interface CameraSummary {
   usbSpeed: string | null;
   slowLink: boolean;
   isDemo: boolean;
-  knownModel: boolean;
 }
 
 export interface Capabilities {
@@ -62,7 +61,7 @@ export interface StorageSummary {
    * that only refuses new files is not read-only here, so Move and Delete stay available.
    */
   readOnly: boolean;
-  /** False for non-photo stores such as the GR's "Software License" store. */
+  /** False for stores that hold no photos, such as the read-only "Software License" store some cameras have. */
   isMedia: boolean;
 }
 
@@ -99,7 +98,7 @@ export interface CameraFile {
    * be resolved (possibly empty).
    */
   parent: number;
-  /** "DCIM/102RICOH" */
+  /** "DCIM/100MEDIA" */
   folder: string;
   filename: string;
   format: FileFormat;

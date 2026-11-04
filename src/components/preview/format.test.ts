@@ -5,6 +5,7 @@ import {
   cameraName,
   extensionOf,
   fileTypeLabel,
+  focalCropTip,
   formatAperture,
   formatBytes,
   formatCaptureDate,
@@ -92,6 +93,16 @@ describe("exposure", () => {
     expect(formatFocalLength(28)).toBe("28 mm");
   });
 
+  it("explains focal-length crops, with the article the number is said with", () => {
+    expect(focalCropTip(50, 28)).toBe("Frame as a 50 mm lens would (from 28 mm)");
+    expect(focalCropTip(85, 28)).toBe("Frame as an 85 mm lens would (from 28 mm)");
+    expect(focalCropTip(135, 42.5)).toBe("Frame as a 135 mm lens would (from 42.5 mm)");
+    expect(focalCropTip(18, 12)).toBe("Frame as an 18 mm lens would (from 12 mm)");
+    expect(focalCropTip(11, 8)).toBe("Frame as an 11 mm lens would (from 8 mm)");
+    expect(focalCropTip(180, 50)).toBe("Frame as a 180 mm lens would (from 50 mm)");
+    expect(focalCropTip(800, 400)).toBe("Frame as an 800 mm lens would (from 400 mm)");
+  });
+
   it("shows shutter speeds in seconds", () => {
     expect(formatShutter("1/250")).toBe("1/250 s");
     expect(formatShutter('2.5"')).toBe("2.5 s");
@@ -109,27 +120,28 @@ describe("exposure", () => {
   });
 
   it("names the camera once", () => {
-    expect(cameraName("RICOH IMAGING COMPANY, LTD.", "RICOH GR IV")).toBe("RICOH GR IV");
-    expect(cameraName("SONY", "ILCE-7M4")).toBe("SONY ILCE-7M4");
-    expect(cameraName(null, "GR IV")).toBe("GR IV");
-    expect(cameraName("RICOH", null)).toBe("RICOH");
+    expect(cameraName("Example Imaging", "Example Camera X1")).toBe("Example Camera X1");
+    expect(cameraName("EXAMPLE IMAGING CO., LTD.", "EXAMPLE X1")).toBe("EXAMPLE X1");
+    expect(cameraName("Example Imaging", "X1")).toBe("Example Imaging X1");
+    expect(cameraName(null, "Camera X1")).toBe("Camera X1");
+    expect(cameraName("Example Imaging", null)).toBe("Example Imaging");
     expect(cameraName(null, null)).toBeNull();
   });
 });
 
 describe("files", () => {
   it("reads extensions", () => {
-    expect(extensionOf("R0001234.JPG")).toBe("JPG");
+    expect(extensionOf("IMG_1234.JPG")).toBe("JPG");
     expect(extensionOf("archive.tar.gz")).toBe("GZ");
     expect(extensionOf("README")).toBe("");
     expect(extensionOf(".hidden")).toBe("");
   });
 
   it("labels file types", () => {
-    expect(fileTypeLabel({ format: "jpeg", filename: "R0001234.JPG" })).toBe("JPEG");
-    expect(fileTypeLabel({ format: "dng", filename: "R0001234.DNG" })).toBe("DNG");
+    expect(fileTypeLabel({ format: "jpeg", filename: "IMG_1234.JPG" })).toBe("JPEG");
+    expect(fileTypeLabel({ format: "dng", filename: "IMG_1234.DNG" })).toBe("DNG");
     expect(fileTypeLabel({ format: "raw", filename: "IMGP0001.PEF" })).toBe("PEF");
-    expect(fileTypeLabel({ format: "video", filename: "R0001235.MOV" })).toBe("MOV");
+    expect(fileTypeLabel({ format: "video", filename: "IMG_1235.MOV" })).toBe("MOV");
     expect(fileTypeLabel({ format: "video", filename: "clip" })).toBe("Video");
     expect(fileTypeLabel({ format: "other", filename: "notes" })).toBe("File");
   });

@@ -45,9 +45,6 @@ export const FULL_RECT: NormRect = { x: 0, y: 0, width: 1, height: 1 };
 /** The smallest crop side, as a fraction of the frame's shorter side. */
 export const MIN_CROP_FRACTION = 0.05;
 
-/** The Ricoh GR IV lens is 18.3 mm, which frames like 28 mm on 35 mm film. */
-export const GR_FOCAL_LENGTH_35MM = 28;
-
 export function clamp(value: number, min: number, max: number): number {
   // When min > max the upper bound wins, so a rectangle never leaves its bounds.
   return Math.min(Math.max(value, min), max);
@@ -387,16 +384,30 @@ export function imageBox(display: Size, turns: number): Rect {
 // Aspect presets
 // ---------------------------------------------------------------------------------------------
 
-export type AspectPresetId = "free" | "original" | "1:1" | "4:5" | "3:2" | "16:9" | "35mm" | "50mm";
+/** Focal lengths (35 mm equivalent) a crop can frame a photo like. */
+export const FOCAL_TARGETS_MM = [35, 50, 85, 135] as const;
+
+export type FocalTargetMm = (typeof FOCAL_TARGETS_MM)[number];
+
+/**
+ * The longest focal crop offered, as a multiple of the photo's own focal length. Four times
+ * keeps a quarter of each side, a sixteenth of the pixels.
+ */
+export const MAX_FOCAL_CROP_FACTOR = 4;
+
+export type AspectPresetId = "free" | "original" | "1:1" | "4:5" | "3:2" | "16:9" | `${FocalTargetMm}mm`;
 
 export interface AspectPreset {
   id: AspectPresetId;
   label: string;
-  /** free: no lock; source: the photo's own proportions; ratio: `ratio`; focal: a GR-style crop. */
+  /**
+   * free: no lock; source: the photo's own proportions; ratio: `ratio`; focal: frames the photo
+   * as a longer lens would, at its own proportions.
+   */
   kind: "free" | "source" | "ratio" | "focal";
   /** Long side over short side, for `ratio` presets. */
   ratio?: number;
-  /** Equivalent focal length the crop emulates, for `focal` presets. */
+  /** Equivalent focal length the crop frames like, for `focal` presets. */
   focalMm?: number;
 }
 
@@ -407,12 +418,20 @@ export const ASPECT_PRESETS: readonly AspectPreset[] = [
   { id: "4:5", label: "4:5", kind: "ratio", ratio: 5 / 4 },
   { id: "3:2", label: "3:2", kind: "ratio", ratio: 3 / 2 },
   { id: "16:9", label: "16:9", kind: "ratio", ratio: 16 / 9 },
-  { id: "35mm", label: "35 mm", kind: "focal", focalMm: 35 },
-  { id: "50mm", label: "50 mm", kind: "focal", focalMm: 50 },
+  ...FOCAL_TARGETS_MM.map((mm): AspectPreset => ({ id: `${mm}mm`, label: `${mm} mm`, kind: "focal", focalMm: mm })),
 ];
 
 export function presetById(id: AspectPresetId): AspectPreset {
   return ASPECT_PRESETS.find((p) => p.id === id) ?? ASPECT_PRESETS[0];
+}
+
+/**
+ * The presets to offer for a photo taken at `nativeFocalMm` (35 mm equivalent, from its
+ * metadata): every ratio, and the focal crops that suit it. With the focal length unknown there
+ * are no focal crops, since there is nothing to scale from.
+ */
+export function presetsFor(nativeFocalMm: number | null | undefined): AspectPreset[] {
+  return ASPECT_PRESETS.filter((p) => p.kind !== "focal" || focalCropScale(nativeFocalMm, p.focalMm ?? 0) !== null);
 }
 
 /** Long side over short side of a preset in `frame`, or null for Free. */
@@ -451,14 +470,15 @@ export function canSwapOrientation(preset: AspectPreset, frame: Size): boolean {
 }
 
 /**
- * Linear scale of a crop that turns a `baseMm` (35 mm equivalent) lens into `targetMm`, or
- * null when the photo is already that tight. The GR IV gives 28/35 and 28/50.
+ * Linear scale of a centred crop that makes a photo taken at `nativeMm` (35 mm equivalent) frame
+ * like a `targetMm` lens: native / target, so 28 mm to 50 mm keeps 0.56 of each side. Null when
+ * the native focal length is unknown, the target isn't longer than it, or the target is more
+ * than MAX_FOCAL_CROP_FACTOR times it.
  */
-export function focalCropScale(baseMm: number | null | undefined, targetMm: number): number | null {
-  const base = baseMm != null && baseMm >= 8 && baseMm <= 400 ? baseMm : GR_FOCAL_LENGTH_35MM;
-  if (!(targetMm > 0)) return null;
-  const scale = base / targetMm;
-  return scale < 1 - 1e-6 ? scale : null;
+export function focalCropScale(nativeMm: number | null | undefined, targetMm: number): number | null {
+  if (nativeMm == null || !Number.isFinite(nativeMm) || nativeMm <= 0) return null;
+  if (!Number.isFinite(targetMm) || targetMm <= nativeMm || targetMm > nativeMm * MAX_FOCAL_CROP_FACTOR) return null;
+  return nativeMm / targetMm;
 }
 
 export interface PresetResult {
@@ -469,18 +489,20 @@ export interface PresetResult {
 /**
  * Apply a preset to the current crop (pixel space). Ratio presets give the largest crop of
  * that shape around the current crop's centre, in the frame's orientation. Focal presets give
- * a centred crop of the frame's own shape at `focalCropScale`. Free leaves the crop alone.
+ * a centred crop of the frame's own shape at `focalCropScale` from `nativeFocalMm`, or null
+ * when the photo can't make that crop (see `presetsFor`). Free leaves the crop alone.
  */
 export function applyPreset(
   preset: AspectPreset,
   current: Rect,
   frame: Size,
-  baseFocalMm: number | null | undefined,
-): PresetResult {
+  nativeFocalMm: number | null | undefined,
+): PresetResult | null {
   if (preset.kind === "free") return { rect: current, orientation: null };
   const orientation = orientationOf(frame);
   if (preset.kind === "focal") {
-    const scale = focalCropScale(baseFocalMm, preset.focalMm ?? 0) ?? 1;
+    const scale = focalCropScale(nativeFocalMm, preset.focalMm ?? 0);
+    if (scale === null) return null;
     return { rect: centredAspectRect(frame, aspectOf(frame), scale), orientation };
   }
   const aspect = presetAspect(preset, frame, orientation) ?? aspectOf(frame);

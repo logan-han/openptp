@@ -1,8 +1,9 @@
 /**
  * Crop editor: a crop rectangle over the preview (handles, drag to move, keyboard nudging),
- * aspect presets including GR-style 35 mm / 50 mm crops, quarter-turn rotation and flip, and
- * the save panel. Saving calls `api.cropAndSave`; the original is only deleted when the user
- * ticks the box, and the backend only deletes after the crop is safely on disk.
+ * aspect presets including crops that frame the photo as a longer lens would (35 to 135 mm,
+ * scaled from its own focal length), quarter-turn rotation and flip, and the save panel.
+ * Saving calls `api.cropAndSave`; the original is only deleted when the user ticks the box,
+ * and the backend only deletes after the crop is safely on disk.
  */
 import {
   FlipHorizontal2,
@@ -20,12 +21,10 @@ import { api } from "../../lib/api";
 import { shortenPath } from "../../lib/paths";
 import type { ApiError, CropRequest, CropResult, NormRect, PhotoItem, Settings } from "../../lib/types";
 import {
-  ASPECT_PRESETS,
   HANDLES,
   canSwapOrientation,
   describeRatio,
   fitSize,
-  focalCropScale,
   imageBox,
   imageTransform,
   minCropSide,
@@ -33,6 +32,7 @@ import {
   normToDisplay,
   outputSize,
   presetById,
+  presetsFor,
   resizeRect,
   rotatedSize,
   roundRect,
@@ -41,7 +41,7 @@ import {
 } from "./cropMath";
 import type { AspectPresetId, Handle, Orientation, Rect, RotateDirection, Size } from "./cropMath";
 import { INITIAL_CROP_STATE, cropReducer, lockedAspect } from "./cropState";
-import { asApiError, formatDimensions, formatMegapixels, listNames } from "./format";
+import { asApiError, focalCropTip, formatDimensions, formatMegapixels, listNames } from "./format";
 import { useDelayedFlag, useElementSize, useFrameCallback, useItemMetadata, useLatest, useStableCallback } from "./hooks";
 import { checkCropFileName, cropSourceSize, defaultCropFileName, primaryFile, previewSrc, thumbnailSrc } from "./media";
 import { IconButton, Spinner, cx, isActivatableTarget, isEditableTarget } from "./ui";
@@ -144,7 +144,8 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
   const output = outputSize(state.rect, fullSource ? rotatedSize(fullSource, state.turns) : space);
   const sizeText = formatDimensions(output.width, output.height);
   const ratioText = describeRatio(output.width, output.height);
-  const baseFocalMm = metadata.data?.exif?.focalLength35mm ?? null;
+  // Focal crops scale from the photo's own 35 mm-equivalent focal length, so they wait for it.
+  const nativeFocalMm = metadata.data?.exif?.focalLength35mm ?? null;
   const preset = presetById(state.preset);
   const swappable = state.orientation !== null && canSwapOrientation(preset, space);
   const file = primaryFile(item);
@@ -281,7 +282,7 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
   };
 
   const choosePreset = useStableCallback((id: AspectPresetId) => {
-    dispatch({ type: "preset", id, frame: space, baseFocalMm });
+    dispatch({ type: "preset", id, frame: space, nativeFocalMm });
     setAnnouncement(`${presetById(id).label} crop`);
     clearError();
   });
@@ -540,7 +541,7 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
           orientation={state.orientation}
           flipped={state.flip}
           swappable={swappable}
-          baseFocalMm={baseFocalMm}
+          nativeFocalMm={nativeFocalMm}
           disabled={saving}
           onPreset={choosePreset}
           onSwap={swapOrientation}
@@ -721,7 +722,8 @@ interface CropToolsProps {
   orientation: Orientation | null;
   flipped: boolean;
   swappable: boolean;
-  baseFocalMm: number | null;
+  /** The photo's 35 mm-equivalent focal length; null hides the focal crops. */
+  nativeFocalMm: number | null;
   disabled: boolean;
   onPreset(id: AspectPresetId): void;
   onSwap(): void;
@@ -735,7 +737,7 @@ const CropTools = memo(function CropTools({
   orientation,
   flipped,
   swappable,
-  baseFocalMm,
+  nativeFocalMm,
   disabled,
   onPreset,
   onSwap,
@@ -746,13 +748,10 @@ const CropTools = memo(function CropTools({
   return (
     <div className="pv-crop-tools" role="group" aria-label="Crop tools">
       <div className="pv-seg" role="group" aria-label="Aspect ratio">
-        {ASPECT_PRESETS.map((p) => {
-          const tooTight = p.kind === "focal" && focalCropScale(baseFocalMm, p.focalMm ?? 0) === null;
+        {presetsFor(nativeFocalMm).map((p) => {
           const tip =
-            p.kind === "focal"
-              ? tooTight
-                ? "This photo is already that tight"
-                : `Frame like a ${p.focalMm} mm lens, as the GR's crop mode does`
+            p.kind === "focal" && nativeFocalMm !== null
+              ? focalCropTip(p.focalMm ?? 0, nativeFocalMm)
               : p.kind === "source"
                 ? "Keep the photo's own proportions"
                 : p.kind === "free"
@@ -766,7 +765,7 @@ const CropTools = memo(function CropTools({
               data-tip={tip}
               data-tip-side="above"
               aria-pressed={preset === p.id}
-              disabled={disabled || tooTight}
+              disabled={disabled}
               onClick={() => onPreset(p.id)}
             >
               {p.label}

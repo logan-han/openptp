@@ -126,6 +126,16 @@ export function formatFocalLength(mm: number): string {
   return `${trimNumber(mm, 1)} mm`;
 }
 
+/**
+ * Tooltip of a focal-length crop preset: "Frame as a 50 mm lens would (from 28 mm)". The
+ * article follows how the number is said: "an 85 mm lens", "an 18 mm lens".
+ */
+export function focalCropTip(targetMm: number, nativeMm: number): string {
+  const lens = formatFocalLength(targetMm);
+  const article = /^(8|1[18](?!\d))/.test(lens) ? "an" : "a";
+  return `Frame as ${article} ${lens} lens would (from ${formatFocalLength(nativeMm)})`;
+}
+
 /** The backend gives "1/250" or `2.5"`; show both in seconds: "1/250 s", "2.5 s". */
 export function formatShutter(exposureTime: string): string {
   const value = exposureTime.trim();
@@ -146,7 +156,10 @@ export function formatExposureBias(ev: number): string {
   return `${sign}${Math.abs(ev).toFixed(1)} EV`;
 }
 
-/** "RICOH GR IV" from Make "RICOH IMAGING COMPANY, LTD." and Model "RICOH GR IV". */
+/**
+ * The maker named once: "Example Camera X1" from Make "Example Imaging" and Model "Example
+ * Camera X1", but "Example Imaging X1" when the model is just "X1".
+ */
 export function cameraName(make: string | null | undefined, model: string | null | undefined): string | null {
   const mk = make?.trim() ?? "";
   const md = model?.trim() ?? "";
@@ -161,7 +174,7 @@ export function cameraName(make: string | null | undefined, model: string | null
 // Files
 // ---------------------------------------------------------------------------------------------
 
-/** "JPG" from "R0001234.JPG"; "" when there is no extension. */
+/** "JPG" from "IMG_1234.JPG"; "" when there is no extension. */
 export function extensionOf(filename: string): string {
   const dot = filename.lastIndexOf(".");
   return dot > 0 && dot < filename.length - 1 ? filename.slice(dot + 1).toUpperCase() : "";

@@ -15,7 +15,7 @@ export function verbFor(mode: TransferMode): { present: string; past: string } {
   return mode === "move" ? { present: "Moving", past: "Moved" } : { present: "Copying", past: "Copied" };
 }
 
-/** "Moving 3 of 12 · R0001234.DNG" (fileIndex is 0-based). */
+/** "Moving 3 of 12 · IMG_1234.DNG" (fileIndex is 0-based). */
 export function progressTitle(mode: TransferMode, fileIndex: number, fileCount: number, currentFile: string | null): string {
   const { present } = verbFor(mode);
   if (fileCount <= 0) return `${present}…`;

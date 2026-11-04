@@ -33,3 +33,22 @@ test("the viewer steps through photos, crops one and saves the crop", async ({ p
   await expect(viewer).toBeHidden();
   await expect(tile(page, second)).toHaveAttribute("aria-selected", "true");
 });
+
+test("focal-length crops scale from the photo's own focal length", async ({ page }) => {
+  // The second photo was taken at 28 mm (35 mm equivalent), 6,000 x 4,000 px.
+  const [, second] = await tileNames(page);
+  await tile(page, second).dblclick();
+  await expect(page.getByRole("dialog", { name: "Photo viewer" })).toBeVisible();
+  await page.keyboard.press("c");
+  const editor = page.getByRole("dialog", { name: `Crop ${second}` });
+  const presets = editor.getByRole("group", { name: "Aspect ratio" });
+  // Longer than 28 mm and at most four times it, so no 135 mm. (A browser counts the tooltip
+  // in a button's name, so the names only start with the label.)
+  await expect(presets.getByRole("button", { name: /^\d+ mm\b/ })).toHaveText(["35 mm", "50 mm", "85 mm"]);
+  const fifty = presets.getByRole("button", { name: /^50 mm\b/ });
+  await expect(fifty).toHaveAttribute("data-tip", "Frame as a 50 mm lens would (from 28 mm)");
+  await fifty.click();
+  await expect(fifty).toHaveAttribute("aria-pressed", "true");
+  // 28 / 50 of each side.
+  await expect(editor.locator(".pv-crop-size")).toHaveText("3,360 x 2,240 px");
+});

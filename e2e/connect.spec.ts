@@ -5,7 +5,7 @@ import { mock, open, snap, tile, waitForGrid } from "./helpers";
 test.describe("connecting", () => {
   test("auto-connects to the only camera and shows the catalogue grouped by day", async ({ page }, testInfo) => {
     await open(page);
-    await expect(page.getByTestId("camera-name")).toHaveText("RICOH GR IV");
+    await expect(page.getByTestId("camera-name")).toHaveText("Example Camera X1");
     await waitForGrid(page);
     await expect(page.getByTestId("titlebar")).toContainText("Firmware 1.11");
     await expect(page.getByTestId("titlebar")).toContainText("76%");
@@ -22,7 +22,7 @@ test.describe("connecting", () => {
   test("shows the catalogue loading with progress", async ({ page }, testInfo) => {
     await open(page, "slow");
     await expect(page.getByTestId("catalog-loading")).toBeVisible();
-    await expect(page.getByTestId("catalog-progress")).toContainText(/Reading camera… [\d,]+ items?, DCIM\/10\dRICOH/);
+    await expect(page.getByTestId("catalog-progress")).toContainText(/Reading camera… [\d,]+ items?, DCIM\/10\dMEDIA/);
     await snap(page, testInfo, "catalogue-loading");
   });
 
@@ -30,11 +30,11 @@ test.describe("connecting", () => {
     await open(page, "exclusive");
     const panel = page.getByTestId("connect-error-exclusive");
     await expect(panel).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Couldn't connect to RICOH GR IV" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Couldn't connect to Example Camera X1" })).toBeVisible();
     await expect(panel.getByRole("checkbox", { name: "Do this automatically" })).not.toBeChecked();
     await snap(page, testInfo, "connect-exclusive-access");
     await panel.getByRole("button", { name: "Release camera and connect" }).click();
-    await expect(page.getByTestId("camera-name")).toHaveText("RICOH GR IV");
+    await expect(page.getByTestId("camera-name")).toHaveText("Example Camera X1");
     await waitForGrid(page);
   });
 
@@ -55,7 +55,7 @@ test.describe("connecting", () => {
     await expect(help).toBeVisible();
     await expect(help).toContainText("The camera is switched on.");
     await expect(help).toContainText("Charge-only cables don't work.");
-    await expect(help).toContainText("MTP or PTP");
+    await expect(help).toContainText("If your camera has a USB mode setting, choose MTP or PTP");
     await snap(page, testInfo, "connect-no-camera");
 
     await page.getByRole("button", { name: "Try the demo camera" }).click();
@@ -66,7 +66,7 @@ test.describe("connecting", () => {
     await expect(page.getByTestId("connect-screen")).toBeVisible();
 
     await mock(page, "plug");
-    await expect(page.getByTestId("camera-name")).toHaveText("RICOH GR IV");
+    await expect(page.getByTestId("camera-name")).toHaveText("Example Camera X1");
     await waitForGrid(page);
   });
 
@@ -75,12 +75,12 @@ test.describe("connecting", () => {
     await waitForGrid(page);
     await page.getByRole("button", { name: "Disconnect" }).click();
     const card = page.getByTestId("camera-card");
-    await expect(card).toContainText("RICOH GR IV");
+    await expect(card).toContainText("Example Camera X1");
     await expect(card).toContainText("Serial 0128763 · USB 2.0 (480 Mbit/s)");
     await page.waitForTimeout(800);
     await expect(page.getByTestId("connect-screen")).toBeVisible();
     await snap(page, testInfo, "connect-camera-card");
-    await card.getByRole("button", { name: "Connect to RICOH GR IV" }).click();
+    await card.getByRole("button", { name: "Connect to Example Camera X1" }).click();
     await waitForGrid(page);
   });
 
@@ -89,16 +89,16 @@ test.describe("connecting", () => {
     await waitForGrid(page);
     await page.getByRole("button", { name: "Disconnect" }).click();
     await expect(page.getByTestId("slow-link-warning")).toHaveText(
-      "Slow USB connection. Use a USB-C data cable plugged straight into the computer.",
+      "Slow USB connection. Use a data cable plugged straight into the computer.",
     );
   });
 
   test("an unplugged camera goes back to the connect screen and keeps its marks", async ({ page }) => {
     await open(page);
     await waitForGrid(page);
-    await tile(page, "R0000219").click();
+    await tile(page, "IMG_0219").click();
     await page.keyboard.press("x");
-    await expect(tile(page, "R0000219")).toHaveAttribute("data-mark", "reject");
+    await expect(tile(page, "IMG_0219")).toHaveAttribute("data-mark", "reject");
 
     await mock(page, "unplug");
     await expect(page.getByTestId("toast").filter({ hasText: "Camera disconnected" })).toBeVisible();
@@ -106,7 +106,7 @@ test.describe("connecting", () => {
 
     await mock(page, "plug");
     await waitForGrid(page);
-    await expect(tile(page, "R0000219")).toHaveAttribute("data-mark", "reject");
+    await expect(tile(page, "IMG_0219")).toHaveAttribute("data-mark", "reject");
   });
 
   test("a camera with nothing on it says so", async ({ page }) => {

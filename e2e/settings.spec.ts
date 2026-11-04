@@ -43,17 +43,17 @@ test("settings save and apply", async ({ page }, testInfo) => {
   await snap(page, testInfo, "settings");
 
   await dialog.getByRole("combobox", { name: "Folder layout" }).selectOption("flat");
-  await expect(dialog).toContainText("For example ~/Pictures/OpenPTP/R0001234.JPG");
+  await expect(dialog).toContainText("For example ~/Pictures/OpenPTP/IMG_1234.JPG");
   await dialog.getByRole("radio", { name: /Keep both/ }).check();
   await dialog.getByRole("button", { name: "Light" }).click();
   await dialog.getByRole("checkbox", { name: /Ask before deleting/ }).uncheck();
   await dialog.getByRole("button", { name: "Choose…" }).click();
-  await expect(page.getByTestId("settings-destination")).toHaveText("~/Pictures/GR Imports");
+  await expect(page.getByTestId("settings-destination")).toHaveText("~/Pictures/Camera Imports");
   await dialog.getByRole("button", { name: "Save" }).click();
   await expect(dialog).toBeHidden();
 
   await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-  await expect(page.getByTestId("destination-chip")).toContainText("~/Pictures/GR Imports");
+  await expect(page.getByTestId("destination-chip")).toContainText("~/Pictures/Camera Imports");
   await expect(page.getByTestId("destination-chip")).toContainText("All in one folder");
   await snap(page, testInfo, "main-grid-light");
 
@@ -81,7 +81,7 @@ test("settings validate before saving", async ({ page }) => {
   await expect(dialog).toContainText("The suffix can't be empty.");
   await expect(dialog.getByRole("button", { name: "Save" })).toBeDisabled();
   await suffix.fill("-edit");
-  await expect(dialog).toContainText("Crops are saved as R0001234-edit.jpg");
+  await expect(dialog).toContainText("Crops are saved as IMG_1234-edit.jpg");
   await expect(dialog.getByRole("button", { name: "Save" })).toBeEnabled();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
@@ -103,7 +103,7 @@ test("diagnostics show the camera and the log", async ({ page }, testInfo) => {
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Diagnostics…" }).click();
   const dialog = page.getByTestId("diagnostics-dialog");
-  await expect(dialog).toContainText("RICOH GR IV");
+  await expect(dialog).toContainText("Example Camera X1");
   await expect(dialog).toContainText("1.11");
   await expect(dialog).toContainText("0128763");
   await expect(dialog).toContainText("0x100B");
