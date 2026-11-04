@@ -1,0 +1,154 @@
+# Troubleshooting
+
+- [Camera not detected](#camera-not-detected)
+- ["Image Capture is using the camera" (macOS)](#image-capture-is-using-the-camera-macos)
+- [Permission denied (Linux)](#permission-denied-linux)
+- [Camera in use by another app (Linux)](#camera-in-use-by-another-app-linux)
+- [Camera stuck or not responding](#camera-stuck-or-not-responding)
+- [Can't delete over USB](#cant-delete-over-usb)
+- [Slow transfers](#slow-transfers)
+- [Logs and the read-only probe](#logs-and-the-read-only-probe)
+- [Reporting a bug](#reporting-a-bug)
+
+## Camera not detected
+
+GRab lists a camera as soon as the computer sees it on USB. If nothing shows up:
+
+1. **Switch the camera on.**
+2. **Try another cable.** Many USB-C cables only carry power. A charge-only cable charges the camera, but the computer never sees it.
+3. **Plug straight into the computer**, not through a hub, dock or monitor, and try another port.
+4. **Check the camera's USB connection setting.** Set it to MTP or PTP. If one doesn't work, try the other.
+
+To check whether the computer sees the camera at all:
+
+- macOS: `ioreg -p IOUSB -w0 | grep -i ricoh`, or open System Information and look under USB.
+- Linux: `lsusb | grep -i -e ricoh -e 25fb`. The GR IV shows up as `25fb:2123`.
+
+If the camera appears there but not in GRab, see the sections below, then [the logs](#logs-and-the-read-only-probe).
+
+## "Image Capture is using the camera" (macOS)
+
+**What's happening.** `ptpcamerad` is the macOS background service behind Image Capture, Photos and every app that imports from cameras. It claims each camera the moment it's plugged in and starts reading its contents. While it holds the camera, no other app can open it.
+
+**What GRab does.** When GRab finds the camera taken, it says so and offers **Release camera**. That stops `ptpcamerad`, which runs as you so no admin password is needed, and opens the camera immediately. macOS restarts the service about a second later, but by then GRab has the camera. GRab can release it automatically every time; turn that on in Settings. Once you disconnect in GRab, macOS can use the camera again.
+
+Also quit Photos, Image Capture and any other photo app that is importing from the camera, or it will hold on to it.
+
+**Doing it by hand.** To see what's holding the camera:
+
+```sh
+ioreg -l -w0 | grep -i UsbExclusiveOwner
+```
+
+To stop the service yourself, run this and connect in GRab within a second:
+
+```sh
+killall -9 ptpcamerad
+```
+
+**Why not switch `ptpcamerad` off for good?** You'll find suggestions to disable it with `launchctl`. It isn't recommended:
+
+- System Integrity Protection blocks unloading it, so the workarounds mean editing launchd overrides or turning SIP off.
+- Disabling it breaks Image Capture, importing from cameras and iPhones in Photos, and scanners, for every app.
+- macOS updates can quietly undo it, or make it fail in new ways.
+
+GRab only pauses the service for the moment it needs and leaves the rest of macOS alone.
+
+**Stopping Photos from opening.** Open Image Capture with the camera connected, select the camera and set **Connecting this camera opens** (bottom left of the window) to **No application**. This stops Photos launching, not `ptpcamerad` claiming the camera.
+
+## Permission denied (Linux)
+
+Linux only lets root open USB devices unless a udev rule says otherwise. GRab's rule gives the person signed in at the computer access to cameras.
+
+- **Installed from the .deb or .rpm?** The rule is already in place. Unplug the camera and plug it back in.
+- **Using the AppImage?** Install the rule once by hand: [packaging/linux/README.md](../packaging/linux/README.md).
+- **Signed in over SSH or remote desktop?** The rule applies to the session at the computer, not to remote sessions.
+- **Distro without systemd-logind?** Use the group-based rule described in [packaging/linux/README.md](../packaging/linux/README.md#systems-without-systemd-logind).
+
+To check the rule worked, find the camera's bus and device numbers with `lsusb`, then run `getfacl /dev/bus/usb/001/007` (with your numbers). Your user should be listed with `rw-`.
+
+## Camera in use by another app (Linux)
+
+Desktop file managers mount cameras automatically: GNOME Files and other GTK desktops through gvfs, KDE's Dolphin through KIO. A mounted camera can't be opened by GRab. GRab offers to free it from gvfs; if that doesn't work:
+
+- **GNOME and other gvfs desktops**: click the eject button next to the camera in the Files sidebar, or unmount it from a terminal:
+
+  ```sh
+  gio mount -l                    # find the camera's address (gphoto2://... or mtp://...)
+  gio mount -u "gphoto2://..."    # unmount that address
+  gio mount -s gphoto2            # or unmount every gphoto2 mount
+  gio mount -s mtp                # and every MTP mount
+  ```
+
+  If it's still busy, stop the gvfs helpers (they start again when needed): `pkill -f gvfsd-gphoto2; pkill -f gvfsd-mtp`.
+- **KDE Plasma**: close Dolphin windows showing the camera and release it from the Disks & Devices popup in the panel. If it stays busy, restart the KIO daemon with `pkill kiod6` (`kiod5` on Plasma 5).
+- **Anything else**: find which process holds the camera with `fuser -v /dev/bus/usb/001/007` (bus and device numbers from `lsusb`), close that app and try again.
+
+## Camera stuck or not responding
+
+PTP cameras handle one request at a time. If an app was stopped half way through reading from the camera (for example `ptpcamerad` being killed mid-scan, or a crash), the camera can be left part way through sending a file, and every answer after that arrives one step late. The GR can't be reset over USB, so:
+
+1. **GRab recovers automatically.** When it opens the camera it clears out anything left over from an earlier request, and as a last resort it resets the USB connection.
+2. **If GRab still reports the camera isn't responding**, disconnect in GRab, unplug the cable, switch the camera off and on again, and plug it back in.
+3. **If the camera itself is frozen**, take the battery out for a few seconds.
+
+Avoid unplugging the cable or switching the camera off while GRab is moving or deleting files. GRab never deletes a photo before its copy is safe, but an interrupted delete can leave the camera needing a power cycle.
+
+## Can't delete over USB
+
+GRab reads the list of operations each camera supports when it connects. Some cameras and firmware versions don't allow deleting over USB at all; the GR III in MTP mode, for example, doesn't offer it. On those cameras GRab turns off **Delete**, and **Move** becomes **Copy**, leaving the originals on the camera.
+
+- Delete the photos on the camera after copying them.
+- If the camera has a USB connection setting, try the other mode (MTP or PTP).
+- Check for a firmware update for the camera.
+
+Deleting can also fail for single photos:
+
+- **Protected photos** (the camera's protect flag) are copied but not deleted. Remove the protection on the camera first.
+- **A locked SD card** (the write-protect switch on the card) can't be changed. Slide the switch to unlock it.
+
+## Slow transfers
+
+The GR IV connects at USB 2.0 High Speed (480 Mbit/s), so transfers top out around 35 to 40 MB/s whatever port it's plugged into. A typical RAW file takes about a second.
+
+If GRab warns about a slow connection, the camera has fallen back to USB 1.1 (about 1 MB/s). That's almost always the cable or the port:
+
+- Use a short, good-quality USB-C data cable.
+- Plug straight into the computer instead of a hub, dock or monitor.
+- Try another port.
+
+Thumbnails and previews share the same USB link as transfers, so scrolling through a big grid while a large move is running slows both down a little.
+
+## Logs and the read-only probe
+
+GRab writes a log file that helps with camera problems. The diagnostics view in GRab shows its exact path and the latest lines.
+
+| System | Log folder |
+|---|---|
+| macOS | `~/Library/Logs/life.han.grab/` |
+| Linux | `~/.local/share/life.han.grab/logs/` |
+
+Logs contain file and folder names from the camera and your computer, but never photo contents. Check them before sharing.
+
+For deeper camera problems, the read-only probe prints what the camera reports about itself: USB details, supported operations, storages and the first files. It never writes to or deletes from the camera. It needs a source checkout and Rust (see [DEVELOPMENT.md](DEVELOPMENT.md)):
+
+```sh
+cargo run -p grab-core --example probe -- --list 20
+```
+
+On macOS, quit GRab first, then build the probe and run it straight after stopping `ptpcamerad` so it can open the camera:
+
+```sh
+cargo build -p grab-core --example probe
+killall -9 ptpcamerad; ./target/debug/examples/probe --list 20
+```
+
+## Reporting a bug
+
+Open an issue at [github.com/logan-han/grab/issues](https://github.com/logan-han/grab/issues) and include:
+
+- GRab version, and your operating system and version
+- Camera model and firmware version (shown in GRab's camera details), and its USB connection mode (MTP or PTP)
+- What you did, what you expected, and what happened instead
+- The log file, or the latest lines from the diagnostics view
+- For camera problems, the probe output

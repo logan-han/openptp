@@ -1,5 +1,147 @@
+<p align="center">
+  <img src="packaging/icon/app-icon-1024.png" alt="GRab icon" width="128" height="128">
+</p>
+
 # GRab
 
-Move, cull and crop photos straight off your Ricoh GR (and other PTP/MTP cameras) on macOS and Linux.
+Move, cull and crop photos straight off your Ricoh GR, on macOS and Linux.
 
-Work in progress. See `docs/ARCHITECTURE.md`.
+GRab connects to the camera over USB, shows everything on it, and gets your photos onto the computer safely: copy, check, and only then delete from the camera. It also previews RAW files, deletes bad shots in place and crops before saving.
+
+Made for the Ricoh GR IV. It also knows the GR III and GR IIIx, and other cameras that speak PTP or MTP over USB should work too.
+
+## Why
+
+The GR IV has no USB mass-storage mode, so it never shows up as a drive. Over USB it only speaks PTP/MTP, the protocols cameras and phones use for file transfer. Windows handles that in File Explorer, but macOS only offers Image Capture and Photos, and Linux file managers (gvfs, KIO) are slow and unreliable with the GR. GRab is a proper file manager for the camera.
+
+## Features
+
+- **Browse** the camera's internal memory and SD card in one fast grid.
+- **Preview** photos full screen, RAW (DNG) files included, with exposure details.
+- **Move** photos to the computer: copy, verify, then delete from the camera. Or just **Copy**.
+- **Delete** bad shots on the camera without copying them first.
+- **Cull** with pick and reject marks as you go.
+- **Crop** before saving, with presets that match the GR's 35 mm and 50 mm crop modes.
+- **RAW+JPEG pairs** show as one shot and move together.
+- **Organise** copies into folders by date, by year then date, by camera folder, or all in one folder.
+- **Demo camera** to try everything without a camera.
+- **Private**: no network access, no accounts, no telemetry.
+
+## Screenshots
+
+<!--
+Screenshots live in docs/images/ and are taken with the demo camera:
+![The grid with RAW+JPEG pairs and culling marks](docs/images/grid.png)
+![The viewer with the info panel](docs/images/viewer.png)
+![The crop editor with the 35 mm and 50 mm presets](docs/images/crop.png)
+-->
+
+_Screenshots are on the way. Until then, the demo camera shows every feature._
+
+## Install
+
+Download the latest version from [GitHub Releases](https://github.com/logan-han/grab/releases).
+
+| System | File | Install |
+|---|---|---|
+| macOS 11 or later (Apple silicon and Intel) | `GRab_<version>_universal.dmg` | Open it and drag GRab to Applications |
+| Debian, Ubuntu and derivatives | `GRab_<version>_amd64.deb` or `_arm64.deb` | `sudo apt install ./GRab_<version>_amd64.deb` |
+| Fedora, openSUSE and other RPM distros | `GRab-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./GRab-<version>-1.x86_64.rpm` |
+| Any other Linux | `GRab_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
+
+The x86_64 Linux builds run on distros from 2022 on (glibc 2.35, such as Ubuntu 22.04 and Debian 12). The aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
+
+To build it yourself, see [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+### Opening GRab for the first time (macOS)
+
+Release builds aren't notarised by Apple yet, so macOS blocks the first launch:
+
+1. Open GRab from Applications. When macOS says it can't verify GRab, click **Done**.
+2. Open **System Settings > Privacy & Security**, scroll down to **Security** and click **Open Anyway** next to the message about GRab. Confirm with your password or Touch ID.
+
+On macOS 14 or earlier you can instead Control-click GRab in Applications and choose **Open**. Or clear the download flag in Terminal:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/GRab.app
+```
+
+## First connection
+
+### Camera settings
+
+- **USB connection mode**: the GR's setup menu has a USB connection setting with MTP and PTP. Either works with GRab; if one gives you trouble, try the other.
+- **Cable**: use a USB-C cable that carries data. Charge-only cables power the camera but the computer never sees it. Plug straight into the computer rather than through a hub.
+- Make sure the camera is switched on.
+
+### macOS
+
+macOS's Image Capture service (`ptpcamerad`) claims every camera the moment it's plugged in, which stops other apps from opening it. When that happens GRab says the camera is in use and offers **Release camera**: it stops `ptpcamerad` (no admin password needed) and connects before macOS restarts it. GRab can do this automatically; turn it on in Settings.
+
+To stop Photos opening every time you plug the camera in, open Image Capture with the camera connected, select the camera in the sidebar and set **Connecting this camera opens** (bottom left of the window) to **No application**. Image Capture still claims the camera, so GRab still needs to release it.
+
+### Linux
+
+- The .deb and .rpm packages install a udev rule that lets your desktop session open the camera without root. If GRab says it doesn't have permission, unplug the camera and plug it back in.
+- The AppImage can't install that rule; [add it by hand](packaging/linux/README.md) once.
+- If GRab says the camera is in use, your file manager has probably mounted it. Click the eject button next to the camera in the sidebar, or run `gio mount -s gphoto2; gio mount -s mtp`, then try again.
+
+More help: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
+
+## Using GRab
+
+Connect the camera, pick it in GRab, and the grid fills with everything on it. Select shots with the mouse or keyboard, then **Move**, **Copy** or **Delete**. Press Space to look closer, mark keepers and rejects as you go, and crop from the viewer.
+
+### Keyboard shortcuts
+
+Use Cmd on macOS and Ctrl on Linux. In the grid:
+
+| Key | Action |
+|---|---|
+| Arrow keys | Move between photos |
+| Shift+arrow keys | Extend the selection |
+| Space or Enter | Open the viewer |
+| Cmd/Ctrl+A | Select all |
+| Esc | Clear the selection |
+| P | Mark as pick |
+| X | Mark as reject |
+| U | Clear the mark |
+| Delete or Backspace | Delete from the camera |
+| Cmd/Ctrl+R | Refresh from the camera |
+| Cmd/Ctrl+, | Settings |
+| ? | Show all shortcuts |
+
+In the viewer:
+
+| Key | Action |
+|---|---|
+| Left and Right arrows | Previous and next photo |
+| I | Show or hide photo info |
+| C | Crop |
+| Z | Zoom |
+| Esc | Close the viewer |
+
+## How Move keeps your photos safe
+
+GRab deletes a photo from the camera only once it's safely on your computer:
+
+1. It copies the file to a hidden temporary file (`.<name>.grab-part`) in the destination folder.
+2. It flushes the data to disk (fsync) and checks the size matches the camera's.
+3. It renames the file into place. Existing files are never overwritten unless you choose **Overwrite** in Settings.
+4. Only then does it delete the camera's copy.
+
+If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected files and cameras that can't delete over USB keep their photos; GRab says so. Cropping never changes the original, and **Save crop & delete original** deletes only after the crop is saved.
+
+## Privacy
+
+GRab works entirely offline. It makes no network requests and has no accounts, telemetry or analytics. Your photos go only where you send them, and logs stay on your computer.
+
+## Troubleshooting and development
+
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, slow transfers, logs and bug reports.
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing, the demo camera and releasing.
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how GRab works and what it knows about the GR.
+
+## Licence
+
+[MIT](LICENSE). GRab is an independent project, not affiliated with or endorsed by Ricoh.
