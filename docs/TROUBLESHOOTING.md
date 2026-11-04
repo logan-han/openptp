@@ -64,7 +64,7 @@ Linux only lets root open USB devices unless a udev rule says otherwise. OpenPTP
 - **Using the AppImage?** Install the rule once by hand: [packaging/linux/README.md](../packaging/linux/README.md).
 - **Signed in over SSH or remote desktop?** The rule applies to the session at the computer, not to remote sessions.
 - **Distro without systemd-logind?** Use the group-based rule described in [packaging/linux/README.md](../packaging/linux/README.md#systems-without-systemd-logind).
-- **A camera the rule doesn't cover?** The rule matches cameras with a standard Still Image (PTP) interface, which misses some that only offer MTP. OpenPTP's permission message then shows a rule for your camera's maker (its USB vendor ID), with a **Copy** button: run it in a terminal, then unplug the camera and plug it back in.
+- **A camera the rule doesn't cover?** The rule matches cameras with a standard Still Image (PTP) interface and the MTP devices libmtp knows, which misses some cameras that only offer MTP. OpenPTP's permission message then shows a rule for your camera's maker (its USB vendor ID), with a **Copy** button: run it in a terminal, then unplug the camera and plug it back in.
 
 To check the rule worked, find the camera's bus and device numbers with `lsusb`, then run `getfacl /dev/bus/usb/001/007` (with your numbers). Your user should be listed with `rw-`.
 

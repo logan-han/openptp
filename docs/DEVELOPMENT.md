@@ -99,7 +99,7 @@ Playwright starts `pnpm dev` on port 1420, or reuses a server already running th
 
 `cargo run -p openptp-core --example probe` lists cameras, opens the first one and prints its device info, supported operations, storages and first files. It never writes to the camera, so it's the first thing to run against a new camera or firmware. Add `-- --list 50` to print more files. See [TROUBLESHOOTING.md](TROUBLESHOOTING.md#logs-and-the-read-only-probe) for running it on macOS while `ptpcamerad` holds the camera.
 
-When a camera needs special handling, write down what it does in a device notes section of [ARCHITECTURE.md](ARCHITECTURE.md#device-notes-ricoh-gr-iv), like the GR IV's, and handle it by behaviour (what the camera reports or answers) rather than by model, so every camera that does the same gets the fix. UI copy, docs and demo content stay camera-neutral.
+When a camera needs special handling, write down what it does in a device notes section of [ARCHITECTURE.md](ARCHITECTURE.md#device-notes-ricoh-gr-iv), like the GR IV's, and in a device note next to the code that copes with it. Handle it by behaviour (what the camera reports or answers) rather than by model, so every camera that does the same gets the fix. UI copy, docs and demo content stay camera-neutral.
 
 ## Self-test
 
@@ -111,7 +111,7 @@ OPENPTP_SELFTEST=target/selftest/report.json ./target/debug/openptp
 echo $?
 ```
 
-Build with the Tauri CLI, which embeds the frontend: a plain `cargo build` makes a binary that loads the UI from the dev server. Unplug your camera first, or OpenPTP connects to it by itself and the UI steps fail (the self-test only ever works on the demo camera). The window shows the connect screen for a few seconds and OpenPTP quits by itself. The exit status is 0 when every step passed, 1 when one failed and 2 when the run didn't finish within 180 s.
+Build with the Tauri CLI, which embeds the frontend: a plain `cargo build` makes a binary that loads the UI from the dev server. Unplug your camera first, and any phone set to file transfer, or OpenPTP connects to it by itself and the UI steps fail (the self-test only ever works on the demo camera). The window shows the connect screen for a few seconds and OpenPTP quits by itself. The exit status is 0 when every step passed, 1 when one failed and 2 when the run didn't finish within 180 s.
 
 With `OPENPTP_SELFTEST` set:
 

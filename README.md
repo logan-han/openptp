@@ -19,7 +19,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 - **Move** photos to the computer: copy, verify, then delete from the camera. Or just **Copy**.
 - **Delete** bad shots on the camera without copying them first.
 - **Cull** with pick and reject marks as you go.
-- **Crop** before saving: freely, to a fixed shape such as 1:1 or 16:9, or to frame like a 35, 50, 85 or 135 mm lens (full-frame equivalents), worked out from each photo's own focal length.
+- **Crop** before saving: freely, to a fixed shape such as 1:1 or 16:9, or to frame like a longer lens (35, 50, 85 or 135 mm, full-frame equivalent), worked out from the focal length each photo records.
 - **RAW+JPEG pairs** show as one shot and move together.
 - **Organise** copies into folders by date, by year then date, in the camera's own folders, or all in one folder.
 - **Demo camera**: "OpenPTP Demo Camera" holds sample photos, so you can try everything without a camera.

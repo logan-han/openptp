@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "Move, cull and crop photos straight off your Ricoh GR (PTP/MTP cameras) on macOS and Linux",
+  "description": "Move, cull and crop photos straight off any PTP/MTP camera over USB, on macOS and Linux",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit -p tsconfig.json && vite build",

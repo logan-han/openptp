@@ -14,7 +14,7 @@ Tauri 2 app (Rust + React/TS) to move, cull and crop photos on any PTP/MTP camer
 ## Conventions
 
 - Australian English in UI text, docs and comments. No em-dashes.
-- Camera-neutral: UI copy, docs, demo content and behaviour never single out one brand. Device-specific facts go in the device notes in `docs/ARCHITECTURE.md`; handle a quirk by what the camera does, not by its model.
+- Camera-neutral: UI copy, docs, demo content and behaviour never single out one brand. Device-specific facts go in device notes (in `docs/ARCHITECTURE.md` and next to the code that copes with them); handle a quirk by what the camera does, not by its model.
 - `crates/openptp-core/src/model.rs` + `settings.rs` are the source of truth for types; keep `src/lib/types.ts` in sync.
 - UI colours, spacing and type come from `src/styles/tokens.css` variables only.
 - User-facing errors: plain sentences in `CoreError.message`, technical detail in `CoreError.detail`.

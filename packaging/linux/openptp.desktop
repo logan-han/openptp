@@ -7,7 +7,7 @@ Exec={{exec}}
 StartupWMClass={{exec}}
 Icon={{icon}}
 Name=OpenPTP
-Keywords=camera;photos;Ricoh;GR;PTP;MTP;import;
+Keywords=camera;photos;PTP;MTP;import;
 Terminal=false
 Type=Application
 {{#if mime_type}}

@@ -3,9 +3,9 @@
 USB device nodes (`/dev/bus/usb/BBB/DDD`) belong to root, so a normal user can't open a camera without help. [`60-openptp-camera.rules`](60-openptp-camera.rules) is a udev rule that tags cameras with `uaccess`, which tells systemd-logind to give the person signed in at the computer read and write access. It matches:
 
 - any camera with a standard Still Image (PTP) interface (USB class 06, subclass 01, protocol 01), whatever its maker
-- by USB vendor ID, Ricoh Imaging devices (`25fb`, which includes current Pentax bodies) and older Ricoh devices (`05ca`)
+- MTP devices that libmtp's hardware database lists (udev sets `ID_MTP_DEVICE` for them), such as Android-based cameras and phones. The database comes with libmtp, which most desktops install for their file manager's MTP support.
 
-Other cameras that only offer MTP on a vendor-specific interface aren't matched. If OpenPTP says it doesn't have permission to open one, its message shows a rule for that camera's USB vendor ID, ready to copy into a terminal.
+A camera that matches neither, such as an MTP device that libmtp only recognises by probing it, isn't covered. If OpenPTP says it doesn't have permission to open one, its message shows a rule for that camera's USB vendor ID, ready to copy into a terminal.
 
 The .deb and .rpm packages install it as `/usr/lib/udev/rules.d/60-openptp-camera.rules` and remove it when OpenPTP is uninstalled. The AppImage can't install anything, so AppImage users add the rule once by hand.
 
@@ -29,9 +29,8 @@ sudo tee /etc/udev/rules.d/60-openptp-camera.rules >/dev/null <<'EOF'
 ACTION=="remove", GOTO="openptp_camera_end"
 SUBSYSTEM!="usb", GOTO="openptp_camera_end"
 ENV{DEVTYPE}!="usb_device", GOTO="openptp_camera_end"
-ATTR{idVendor}=="25fb", TAG+="uaccess"
-ATTR{idVendor}=="05ca", TAG+="uaccess"
 ENV{ID_USB_INTERFACES}=="*:060101:*", TAG+="uaccess"
+ENV{ID_MTP_DEVICE}=="1", TAG+="uaccess"
 LABEL="openptp_camera_end"
 EOF
 sudo udevadm control --reload-rules

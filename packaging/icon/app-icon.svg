@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-  <title>GRab</title>
+  <title>OpenPTP</title>
   <!--
-    GRab app icon. Source of truth for every generated icon: run scripts/generate-icons.sh
+    OpenPTP app icon. Source of truth for every generated icon: run scripts/generate-icons.sh
     after editing.
 
     Layout follows the macOS app icon grid: a 824 px continuous-corner square (corner
