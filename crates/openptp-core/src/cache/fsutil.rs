@@ -477,9 +477,9 @@ mod tests {
     #[test]
     fn temp_paths_clean_up_unless_disarmed() {
         let tmp = tempfile::tempdir().unwrap();
-        let (temp, file) = create_part(tmp.path(), "R0001234.JPG").unwrap();
+        let (temp, file) = create_part(tmp.path(), "IMG_1234.JPG").unwrap();
         drop(file);
-        assert_eq!(names(tmp.path()), [".R0001234.JPG.openptp-part"]);
+        assert_eq!(names(tmp.path()), [".IMG_1234.JPG.openptp-part"]);
         drop(temp);
         assert!(names(tmp.path()).is_empty());
 

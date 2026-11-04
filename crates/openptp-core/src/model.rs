@@ -22,7 +22,8 @@ pub struct CameraSummary {
     /// Stable for the life of the USB connection: `usb-<location id hex>` or `demo`.
     pub id: String,
     pub manufacturer: Option<String>,
-    /// Product string, e.g. "RICOH GR IV". Falls back to "Camera (25fb:2123)".
+    /// USB product string. Without one it is "Camera (vvvv:pppp)", the vendor and product ids
+    /// in hex, until a connected session reads the model from DeviceInfo.
     pub model: String,
     pub serial: Option<String>,
     pub vendor_id: u16,
@@ -32,9 +33,6 @@ pub struct CameraSummary {
     /// True when the link is USB 1.1 or slower (bad cable / port); UI shows a warning.
     pub slow_link: bool,
     pub is_demo: bool,
-    /// True for models we know and test against (Ricoh GR III/IIIx/IV families), and for
-    /// the demo camera.
-    pub known_model: bool,
 }
 
 /// What the connected camera can do over USB, from its PTP DeviceInfo.
@@ -66,7 +64,8 @@ pub enum StorageKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageSummary {
-    /// PTP StorageID, e.g. 0x00010001 (SD) or 0x00080001 (GR IV internal memory).
+    /// PTP StorageID: the physical store in the high 16 bits and the logical one in the low
+    /// 16 bits, e.g. 0x00010001.
     pub id: u32,
     /// Friendly label: "SD card", "Internal memory", or the camera's description.
     pub label: String,
@@ -77,8 +76,8 @@ pub struct StorageSummary {
     /// ReadOnlyWithoutDeletion). A store that only refuses new files (ReadOnlyWithDeletion,
     /// common on PTP cameras) is not read-only here, so Move and Delete stay available.
     pub read_only: bool,
-    /// False for non-photo stores such as the GR's read-only "Software License" store.
-    /// Hidden in the UI unless `Settings::show_hidden_storages`.
+    /// False for stores that hold no photos, such as the read-only "Software License" store
+    /// on the Ricoh GR III. Hidden in the UI unless `Settings::show_hidden_storages`.
     pub is_media: bool,
 }
 
@@ -167,14 +166,14 @@ impl FileFormat {
 pub struct CameraFile {
     pub handle: u32,
     pub storage_id: u32,
-    /// Parent folder handle, normalised so the storage root is always 0
-    /// (the GR IV reports 0xFFFFFFFF for root objects). When the camera couldn't describe a
-    /// parent folder, this keeps that folder's raw handle and `folder` holds only the part of
+    /// Parent folder handle, normalised so the storage root is always 0 (some cameras, such as
+    /// the Ricoh GR IV, report 0xFFFFFFFF for root objects). When the camera couldn't describe
+    /// a parent folder, this keeps that folder's raw handle and `folder` holds only the part of
     /// the path that could be resolved (possibly empty).
     pub parent: u32,
-    /// Folder path below the storage root, `/`-separated, no leading slash: "DCIM/102RICOH".
+    /// Folder path below the storage root, `/`-separated, no leading slash: "DCIM/100MEDIA".
     pub folder: String,
-    /// "R0001234.JPG"
+    /// "IMG_1234.JPG"
     pub filename: String,
     pub format: FileFormat,
     pub size: u64,
@@ -189,7 +188,7 @@ pub struct CameraFile {
 }
 
 impl CameraFile {
-    /// Filename without extension: "R0001234".
+    /// Filename without extension: "IMG_1234".
     pub fn stem(&self) -> &str {
         self.filename
             .rsplit_once('.')
@@ -214,7 +213,7 @@ pub struct PhotoItem {
     pub id: String,
     pub storage_id: u32,
     pub folder: String,
-    /// Shared stem, e.g. "R0001234".
+    /// Shared stem, e.g. "IMG_1234".
     pub base_name: String,
     pub kind: ItemKind,
     pub captured_at: Option<String>,
@@ -322,7 +321,7 @@ pub enum FolderLayout {
     ByDate,
     /// `2026/2026-11-04/`
     ByYearThenDate,
-    /// Keep the camera folder name: `102RICOH/`
+    /// Keep the camera folder name: `102MEDIA/`
     CameraFolders,
 }
 
@@ -334,7 +333,7 @@ pub enum ConflictPolicy {
     /// bytes match before deleting the camera copy). Different size: keep both by renaming.
     #[default]
     SkipIdentical,
-    /// Always keep both: "R0001234-1.JPG".
+    /// Always keep both: "IMG_1234-1.JPG".
     Rename,
     /// Replace the existing file.
     Overwrite,
@@ -528,10 +527,10 @@ mod tests {
 
     #[test]
     fn formats_from_extension() {
-        assert_eq!(FileFormat::from_filename("R0001234.JPG"), FileFormat::Jpeg);
-        assert_eq!(FileFormat::from_filename("R0001234.DNG"), FileFormat::Dng);
+        assert_eq!(FileFormat::from_filename("IMG_1234.JPG"), FileFormat::Jpeg);
+        assert_eq!(FileFormat::from_filename("IMG_1234.DNG"), FileFormat::Dng);
         assert_eq!(FileFormat::from_filename("IMGP0001.PEF"), FileFormat::Raw);
-        assert_eq!(FileFormat::from_filename("R0001235.MOV"), FileFormat::Video);
+        assert_eq!(FileFormat::from_filename("IMG_1235.MOV"), FileFormat::Video);
         assert_eq!(FileFormat::from_filename("README"), FileFormat::Other);
         assert!(FileFormat::Dng.is_raw());
         assert!(FileFormat::Jpeg.is_previewable());
@@ -557,8 +556,8 @@ mod tests {
             handle: 1,
             storage_id: 1,
             parent: 0,
-            folder: "DCIM/100RICOH".into(),
-            filename: "R0001234.JPG".into(),
+            folder: "DCIM/100MEDIA".into(),
+            filename: "IMG_1234.JPG".into(),
             format: FileFormat::Jpeg,
             size: 1,
             captured_at: None,
@@ -568,6 +567,6 @@ mod tests {
             protected: false,
             has_thumbnail: true,
         };
-        assert_eq!(f.stem(), "R0001234");
+        assert_eq!(f.stem(), "IMG_1234");
     }
 }

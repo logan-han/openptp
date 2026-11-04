@@ -253,7 +253,7 @@ mod tests {
             let mut ifd1 = IfdBuilder::new();
             ifd1.short(tag::COMPRESSION, 6);
             let mut ifd0 = IfdBuilder::new();
-            ifd0.ascii(tag::MAKE, "RICOH IMAGING COMPANY, LTD.")
+            ifd0.ascii(tag::MAKE, "Example Camera Makers, Ltd.")
                 .short(tag::ORIENTATION, 8)
                 .set(tag::EXIF_IFD, Value::Ifds(vec![exif]))
                 .set(tag::SUB_IFDS, Value::Ifds(vec![sub_a, sub_b]))
@@ -269,7 +269,7 @@ mod tests {
             assert_eq!(tags, sorted, "entries must be sorted");
             assert_eq!(
                 t.ascii(&ifd0.find(tag::MAKE).unwrap()).as_deref(),
-                Some("RICOH IMAGING COMPANY, LTD.")
+                Some("Example Camera Makers, Ltd.")
             );
             assert_eq!(t.first_uint(&ifd0, tag::ORIENTATION), Some(8));
 

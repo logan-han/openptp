@@ -12,9 +12,9 @@ use openptp_core::ErrorKind;
 #[tokio::test]
 async fn open_demo_reuses_existing_content_with_demo_latency() {
     let tmp = tempfile::tempdir().unwrap();
-    let folder = tmp.path().join("Internal memory/DCIM/100RICOH");
+    let folder = tmp.path().join("Internal memory/DCIM/100MEDIA");
     fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("R0000001.JPG"), b"already here").unwrap();
+    fs::write(folder.join("IMG_0001.JPG"), b"already here").unwrap();
 
     let cam = MockCamera::open_demo(tmp.path()).unwrap();
     assert_eq!(cam.options().latency, MockOptions::demo().latency);
@@ -35,9 +35,25 @@ async fn open_demo_reuses_existing_content_with_demo_latency() {
         .unwrap();
     assert_eq!(files.len(), 1, "existing content is served as is");
     assert_eq!(
-        fs::read(folder.join("R0000001.JPG")).unwrap(),
+        fs::read(folder.join("IMG_0001.JPG")).unwrap(),
         b"already here"
     );
+}
+
+#[test]
+fn open_demo_replaces_the_layout_of_earlier_versions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let old = tmp.path().join("Internal memory/DCIM/100RICOH");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("R0001001.JPG"), b"old demo photo").unwrap();
+    fs::create_dir_all(tmp.path().join("SD card/DCIM/101RICOH")).unwrap();
+
+    let cam = MockCamera::open_demo(tmp.path()).unwrap();
+    let files = cam.files();
+    assert_eq!(files.len(), 30);
+    assert!(files.iter().all(|f| f.filename.starts_with("IMG_")));
+    assert!(files.iter().all(|f| f.folder.ends_with("MEDIA")));
+    assert!(!old.exists());
 }
 
 #[test]
@@ -104,7 +120,7 @@ async fn open_demo_generates_a_realistic_camera() {
 
     // The camera serves real pictures: an EXIF thumbnail, and a header that decodes.
     let jpeg = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0001001.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
     let thumb = cam
         .camera_thumbnail(jpeg)
@@ -114,22 +130,23 @@ async fn open_demo_generates_a_realistic_camera() {
     assert!(thumb.starts_with(&[0xFF, 0xD8]));
     let head = cam.read_range(jpeg, 0, 128 * 1024).await.unwrap();
     let exif = openptp_core::imaging::exif_summary(&head).expect("EXIF in the first 128 KiB");
-    assert_eq!(exif.model.as_deref(), Some("RICOH GR IV"));
+    assert_eq!(exif.make.as_deref(), Some("OpenPTP"));
+    assert_eq!(exif.model.as_deref(), Some("Demo Camera"));
     assert_eq!(exif.orientation.unwrap_or(1), 1, "landscape shot");
 
     let portrait = cam
-        .handle_of("Internal memory/DCIM/100RICOH/R0001006.JPG")
+        .handle_of("Internal memory/DCIM/100MEDIA/IMG_0006.JPG")
         .unwrap();
     let head = cam.read_range(portrait, 0, 128 * 1024).await.unwrap();
     assert_eq!(openptp_core::imaging::orientation_of(&head), Some(6));
 
     // A second open finds the content and doesn't regenerate it.
-    let before = fs::metadata(dir.join("Internal memory/DCIM/100RICOH/R0001001.JPG"))
+    let before = fs::metadata(dir.join("Internal memory/DCIM/100MEDIA/IMG_0001.JPG"))
         .unwrap()
         .modified()
         .unwrap();
     let again = MockCamera::open_demo(&dir).unwrap();
-    let after = fs::metadata(dir.join("Internal memory/DCIM/100RICOH/R0001001.JPG"))
+    let after = fs::metadata(dir.join("Internal memory/DCIM/100MEDIA/IMG_0001.JPG"))
         .unwrap()
         .modified()
         .unwrap();

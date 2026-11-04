@@ -11,7 +11,7 @@ use openptp_core::imaging::{
 };
 use openptp_core::model::{FileFormat, NormRect};
 
-/// GR IV-sized frame: 6240 x 4160 is just under 26 MP.
+/// A full frame from a 26 MP sensor: 6240 x 4160.
 const WIDTH: u32 = 6240;
 const HEIGHT: u32 = 4160;
 

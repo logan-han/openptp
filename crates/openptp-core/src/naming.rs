@@ -28,8 +28,8 @@ const MAX_CANDIDATES: u32 = 10_000;
 /// Dates are the camera's local calendar date (the first ten characters of the timestamp),
 /// so a shot taken at 23:30 on the camera's clock lands in that day's folder whatever the
 /// computer's time zone. A malformed `today` falls back to the computer's current date.
-/// `CameraFolders` keeps the last component of the camera folder ("DCIM/102RICOH" gives
-/// "102RICOH"); files at the storage root go straight into `base`.
+/// `CameraFolders` keeps the last component of the camera folder ("DCIM/102MEDIA" gives
+/// "102MEDIA"); files at the storage root go straight into `base`.
 pub fn destination_dir(
     base: &Path,
     layout: FolderLayout,
@@ -77,8 +77,8 @@ pub fn sanitise_filename(name: &str) -> String {
     shorten(trimmed, MAX_FILENAME_BYTES)
 }
 
-/// "name.ext" with "-n" before the extension: `numbered_filename("R0001234.JPG", 2)` is
-/// "R0001234-2.JPG". `n == 0` returns the name unchanged; a name without an extension gets
+/// "name.ext" with "-n" before the extension: `numbered_filename("IMG_1234.JPG", 2)` is
+/// "IMG_1234-2.JPG". `n == 0` returns the name unchanged; a name without an extension gets
 /// the suffix at the end ("README-1"), and so does a name whose only dot is its first
 /// character (".profile-1").
 pub fn numbered_filename(filename: &str, n: u32) -> String {
@@ -198,7 +198,7 @@ fn camera_folder_name(folder: &str) -> Option<String> {
 }
 
 /// Unicode formatting characters that reorder text (LRE, RLE, PDF, LRO, RLO, LRI, RLI, FSI,
-/// PDI, LRM, RLM, ALM). "R0001234\u{202E}GPJ.exe" would otherwise display as "R0001234exe.JPG".
+/// PDI, LRM, RLM, ALM). "IMG_1234\u{202E}GPJ.exe" would otherwise display as "IMG_1234exe.JPG".
 fn is_bidi_control(c: char) -> bool {
     matches!(
         c,
@@ -252,7 +252,7 @@ mod tests {
             storage_id: 0x0001_0001,
             parent: 3,
             folder: folder.into(),
-            filename: "R0001234.JPG".into(),
+            filename: "IMG_1234.JPG".into(),
             format: FileFormat::Jpeg,
             size: 100,
             captured_at: captured.map(Into::into),
@@ -271,7 +271,7 @@ mod tests {
     #[test]
     fn layouts() {
         let f = file(
-            "DCIM/102RICOH",
+            "DCIM/102MEDIA",
             Some("2026-11-04T09:30:00"),
             Some("2026-11-05T10:00:00"),
         );
@@ -290,18 +290,18 @@ mod tests {
         );
         assert_eq!(
             destination_dir(&base(), FolderLayout::CameraFolders, &f, today),
-            base().join("102RICOH")
+            base().join("102MEDIA")
         );
     }
 
     #[test]
     fn dates_fall_back_from_capture_to_modified_to_today() {
-        let modified_only = file("DCIM/100RICOH", None, Some("2026-10-31T23:59:59"));
+        let modified_only = file("DCIM/100MEDIA", None, Some("2026-10-31T23:59:59"));
         assert_eq!(
             destination_dir(&base(), FolderLayout::ByDate, &modified_only, "2027-01-01"),
             base().join("2026-10-31")
         );
-        let undated = file("DCIM/100RICOH", None, None);
+        let undated = file("DCIM/100MEDIA", None, None);
         assert_eq!(
             destination_dir(
                 &base(),
@@ -313,7 +313,7 @@ mod tests {
         );
         // Garbage and impossible dates are skipped, not used as folder names.
         let garbage = file(
-            "DCIM/100RICOH",
+            "DCIM/100MEDIA",
             Some("0000-00-00T00:00:00"),
             Some("not a date"),
         );
@@ -363,9 +363,9 @@ mod tests {
     #[test]
     fn camera_folders_are_sanitised() {
         let cases = [
-            ("DCIM/102RICOH", Some("102RICOH")),
-            ("DCIM/102RICOH/", Some("102RICOH")),
-            ("102RICOH", Some("102RICOH")),
+            ("DCIM/102MEDIA", Some("102MEDIA")),
+            ("DCIM/102MEDIA/", Some("102MEDIA")),
+            ("102MEDIA", Some("102MEDIA")),
             ("DCIM/..", None),
             ("DCIM/.", None),
             ("..", None),
@@ -389,8 +389,8 @@ mod tests {
     #[test]
     fn sanitising_keeps_normal_names() {
         for name in [
-            "R0001234.JPG",
-            "R0001234.DNG",
+            "IMG_1234.JPG",
+            "IMG_1234.DNG",
             "IMG_0001.HEIC",
             "Photo 1.jpeg",
             "写真.jpg",
@@ -426,7 +426,7 @@ mod tests {
             ("c1\u{85}.JPG", "c1.JPG"),
             ("what?.JPG", "what_.JPG"),
             ("a:b*c\"d<e>f|g.JPG", "a_b_c_d_e_f_g.JPG"),
-            ("R0001234\u{202E}GPJ.exe", "R0001234GPJ.exe"),
+            ("IMG_1234\u{202E}GPJ.exe", "IMG_1234GPJ.exe"),
             ("\u{2066}x\u{2069}.JPG", "x.JPG"),
         ];
         for (input, expected) in cases {
@@ -470,9 +470,9 @@ mod tests {
 
     #[test]
     fn numbered_names_go_before_the_extension() {
-        assert_eq!(numbered_filename("R0001234.JPG", 0), "R0001234.JPG");
-        assert_eq!(numbered_filename("R0001234.JPG", 1), "R0001234-1.JPG");
-        assert_eq!(numbered_filename("R0001234.JPG", 12), "R0001234-12.JPG");
+        assert_eq!(numbered_filename("IMG_1234.JPG", 0), "IMG_1234.JPG");
+        assert_eq!(numbered_filename("IMG_1234.JPG", 1), "IMG_1234-1.JPG");
+        assert_eq!(numbered_filename("IMG_1234.JPG", 12), "IMG_1234-12.JPG");
         assert_eq!(numbered_filename("archive.tar.gz", 2), "archive.tar-2.gz");
         assert_eq!(numbered_filename("README", 1), "README-1");
         assert_eq!(numbered_filename(".profile", 1), ".profile-1");
@@ -492,8 +492,8 @@ mod tests {
             ConflictPolicy::Overwrite,
         ] {
             assert_eq!(
-                resolve_conflict(tmp.path(), "R0001234.JPG", 10, policy).unwrap(),
-                ConflictResolution::Write(tmp.path().join("R0001234.JPG"))
+                resolve_conflict(tmp.path(), "IMG_1234.JPG", 10, policy).unwrap(),
+                ConflictResolution::Write(tmp.path().join("IMG_1234.JPG"))
             );
         }
     }
@@ -502,24 +502,24 @@ mod tests {
     fn skip_identical_compares_sizes() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        write(dir, "R0001234.JPG", 10);
+        write(dir, "IMG_1234.JPG", 10);
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 10, ConflictPolicy::SkipIdentical).unwrap(),
-            ConflictResolution::Identical(dir.join("R0001234.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 10, ConflictPolicy::SkipIdentical).unwrap(),
+            ConflictResolution::Identical(dir.join("IMG_1234.JPG"))
         );
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 11, ConflictPolicy::SkipIdentical).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234-1.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 11, ConflictPolicy::SkipIdentical).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234-1.JPG"))
         );
         // A copy kept earlier under a numbered name is recognised, not imported again.
-        write(dir, "R0001234-1.JPG", 11);
+        write(dir, "IMG_1234-1.JPG", 11);
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 11, ConflictPolicy::SkipIdentical).unwrap(),
-            ConflictResolution::Identical(dir.join("R0001234-1.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 11, ConflictPolicy::SkipIdentical).unwrap(),
+            ConflictResolution::Identical(dir.join("IMG_1234-1.JPG"))
         );
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 12, ConflictPolicy::SkipIdentical).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234-2.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 12, ConflictPolicy::SkipIdentical).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234-2.JPG"))
         );
     }
 
@@ -527,16 +527,16 @@ mod tests {
     fn rename_always_keeps_both() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        write(dir, "R0001234.JPG", 10);
+        write(dir, "IMG_1234.JPG", 10);
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 10, ConflictPolicy::Rename).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234-1.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 10, ConflictPolicy::Rename).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234-1.JPG"))
         );
-        write(dir, "R0001234-1.JPG", 10);
-        write(dir, "R0001234-2.JPG", 3);
+        write(dir, "IMG_1234-1.JPG", 10);
+        write(dir, "IMG_1234-2.JPG", 3);
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 10, ConflictPolicy::Rename).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234-3.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 10, ConflictPolicy::Rename).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234-3.JPG"))
         );
         write(dir, "README", 1);
         assert_eq!(
@@ -549,10 +549,10 @@ mod tests {
     fn overwrite_replaces_files_but_not_folders() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        write(dir, "R0001234.JPG", 10);
+        write(dir, "IMG_1234.JPG", 10);
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", 99, ConflictPolicy::Overwrite).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", 99, ConflictPolicy::Overwrite).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234.JPG"))
         );
         fs::create_dir(dir.join("FOLDER.JPG")).unwrap();
         write(dir, "FOLDER-1.JPG", 5);
@@ -567,13 +567,13 @@ mod tests {
     fn folders_and_links_are_never_identical() {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
-        fs::create_dir(dir.join("R0001234.JPG")).unwrap();
-        let size = fs::symlink_metadata(dir.join("R0001234.JPG"))
+        fs::create_dir(dir.join("IMG_1234.JPG")).unwrap();
+        let size = fs::symlink_metadata(dir.join("IMG_1234.JPG"))
             .unwrap()
             .len();
         assert_eq!(
-            resolve_conflict(dir, "R0001234.JPG", size, ConflictPolicy::SkipIdentical).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234-1.JPG"))
+            resolve_conflict(dir, "IMG_1234.JPG", size, ConflictPolicy::SkipIdentical).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234-1.JPG"))
         );
         #[cfg(unix)]
         {
@@ -613,8 +613,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().join("not-yet");
         assert_eq!(
-            resolve_conflict(&dir, "R0001234.JPG", 1, ConflictPolicy::SkipIdentical).unwrap(),
-            ConflictResolution::Write(dir.join("R0001234.JPG"))
+            resolve_conflict(&dir, "IMG_1234.JPG", 1, ConflictPolicy::SkipIdentical).unwrap(),
+            ConflictResolution::Write(dir.join("IMG_1234.JPG"))
         );
     }
 }

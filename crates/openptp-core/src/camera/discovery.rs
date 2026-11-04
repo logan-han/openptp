@@ -16,23 +16,15 @@ use crate::camera::{Camera, OpenOptions};
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::{CameraSummary, DEMO_CAMERA_ID};
 
-/// USB vendor id of Ricoh Imaging (GR III, GR IIIx, GR IV, Pentax bodies).
-pub const RICOH_IMAGING_VID: u16 = 0x25fb;
-/// (vendor, product) pairs we know and test against.
-pub const KNOWN_MODELS: &[(u16, u16, &str)] = &[
-    (0x25fb, 0x210f, "RICOH GR III"),
-    (0x25fb, 0x2115, "RICOH GR IIIx"),
-    (0x25fb, 0x2123, "RICOH GR IV"),
-];
-
 /// Quiet time after a hotplug event before telling the app, so one plug-in (which can arrive as
 /// several USB events) becomes one refresh.
 const HOTPLUG_DEBOUNCE: Duration = Duration::from_millis(300);
 /// How often to enumerate when the OS can't deliver hotplug events.
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 
-/// Connected PTP/MTP devices (USB enumeration only, no session). Never includes the demo
-/// camera. Never fails because one device can't be inspected; it is skipped instead.
+/// Connected PTP/MTP devices (USB enumeration only, no session), sorted by model name and
+/// then id. Never includes the demo camera. Never fails because one device can't be
+/// inspected; it is skipped instead.
 pub fn list_cameras() -> CoreResult<Vec<CameraSummary>> {
     let devices = PtpDevice::list_devices().map_err(|err| {
         let mut core = CoreError::from(err);
@@ -43,7 +35,7 @@ pub fn list_cameras() -> CoreResult<Vec<CameraSummary>> {
         .iter()
         .map(|info| summary_for(&UsbListing::from(info)))
         .collect();
-    sort_known_first(&mut cameras);
+    sort_by_model(&mut cameras);
     Ok(cameras)
 }
 
@@ -183,13 +175,6 @@ impl From<&MtpDeviceInfo> for UsbListing {
     }
 }
 
-fn known_model(vendor_id: u16, product_id: u16) -> Option<&'static str> {
-    KNOWN_MODELS
-        .iter()
-        .find(|(v, p, _)| *v == vendor_id && *p == product_id)
-        .map(|(_, _, name)| *name)
-}
-
 /// Human description of a negotiated link, and whether it is slow enough to warn about.
 fn speed_label(speed: UsbSpeed) -> Option<(&'static str, bool)> {
     match speed {
@@ -202,6 +187,8 @@ fn speed_label(speed: UsbSpeed) -> Option<(&'static str, bool)> {
     }
 }
 
+/// The summary of one enumerated device. Without a USB product string the model is
+/// "Camera (vvvv:pppp)" until `PtpCamera::open` reads the real one from DeviceInfo.
 fn summary_for(listing: &UsbListing) -> CameraSummary {
     let text = |value: &Option<String>| {
         value
@@ -210,15 +197,12 @@ fn summary_for(listing: &UsbListing) -> CameraSummary {
             .filter(|s| !s.is_empty())
             .map(str::to_string)
     };
-    let known = known_model(listing.vendor_id, listing.product_id);
-    let model = text(&listing.product)
-        .or_else(|| known.map(str::to_string))
-        .unwrap_or_else(|| {
-            format!(
-                "Camera ({:04x}:{:04x})",
-                listing.vendor_id, listing.product_id
-            )
-        });
+    let model = text(&listing.product).unwrap_or_else(|| {
+        format!(
+            "Camera ({:04x}:{:04x})",
+            listing.vendor_id, listing.product_id
+        )
+    });
     let speed = listing.speed.and_then(speed_label);
     CameraSummary {
         id: format!("usb-{:x}", listing.location_id),
@@ -230,13 +214,13 @@ fn summary_for(listing: &UsbListing) -> CameraSummary {
         usb_speed: speed.map(|(label, _)| label.to_string()),
         slow_link: speed.is_some_and(|(_, slow)| slow),
         is_demo: false,
-        known_model: known.is_some(),
     }
 }
 
-/// Known cameras first, otherwise in enumeration order.
-fn sort_known_first(cameras: &mut [CameraSummary]) {
-    cameras.sort_by_key(|camera| !camera.known_model);
+/// By model name ignoring case, then by id, so the list keeps its order from one scan to the
+/// next and two cameras of the same model stay apart.
+fn sort_by_model(cameras: &mut [CameraSummary]) {
+    cameras.sort_by_cached_key(|camera| (camera.model.to_lowercase(), camera.id.clone()));
 }
 
 async fn listed_ids() -> Option<BTreeSet<String>> {
@@ -309,11 +293,15 @@ mod tests {
 
     use super::*;
 
+    /// USB ids of a made-up camera for these tests.
+    const VID: u16 = 0x1234;
+    const PID: u16 = 0x5678;
+
     fn listing(vendor_id: u16, product_id: u16, product: Option<&str>) -> UsbListing {
         UsbListing {
             vendor_id,
             product_id,
-            manufacturer: Some(" RICOH IMAGING ".into()),
+            manufacturer: Some(" Camera Maker ".into()),
             product: product.map(str::to_string),
             serial: Some("00123456".into()),
             location_id: 0x0014_2000_ABCD,
@@ -323,30 +311,29 @@ mod tests {
 
     #[test]
     fn summaries_from_enumeration() {
-        let gr = summary_for(&listing(0x25fb, 0x2123, Some("RICOH GR IV")));
-        assert_eq!(gr.id, "usb-142000abcd");
-        assert_eq!(gr.model, "RICOH GR IV");
-        assert_eq!(gr.manufacturer.as_deref(), Some("RICOH IMAGING"));
-        assert_eq!(gr.serial.as_deref(), Some("00123456"));
-        assert_eq!(gr.usb_speed.as_deref(), Some("USB 2.0 (480 Mbit/s)"));
-        assert!(!gr.slow_link);
-        assert!(gr.known_model);
-        assert!(!gr.is_demo);
+        let camera = summary_for(&listing(VID, PID, Some(" Test Camera ")));
+        assert_eq!(camera.id, "usb-142000abcd");
+        assert_eq!(camera.model, "Test Camera");
+        assert_eq!(camera.manufacturer.as_deref(), Some("Camera Maker"));
+        assert_eq!(camera.serial.as_deref(), Some("00123456"));
+        assert_eq!(camera.usb_speed.as_deref(), Some("USB 2.0 (480 Mbit/s)"));
+        assert!(!camera.slow_link);
+        assert!(!camera.is_demo);
 
-        let unnamed = summary_for(&listing(0x25fb, 0x210f, Some("  ")));
-        assert_eq!(unnamed.model, "RICOH GR III");
+        // Without a product string the ids stand in until the session reads DeviceInfo.
+        let unnamed = summary_for(&listing(VID, PID, Some("  ")));
+        assert_eq!(unnamed.model, "Camera (1234:5678)");
 
         let mut phone = listing(0x18d1, 0x4ee1, None);
         phone.speed = Some(UsbSpeed::Full);
         phone.serial = None;
         let phone = summary_for(&phone);
         assert_eq!(phone.model, "Camera (18d1:4ee1)");
-        assert!(!phone.known_model);
         assert!(phone.slow_link);
         assert_eq!(phone.usb_speed.as_deref(), Some("USB 1.1 (12 Mbit/s)"));
         assert_eq!(phone.serial, None);
 
-        let mut unknown_speed = listing(0x25fb, 0x2123, None);
+        let mut unknown_speed = listing(VID, PID, None);
         unknown_speed.speed = None;
         let unknown_speed = summary_for(&unknown_speed);
         assert_eq!(unknown_speed.usb_speed, None);
@@ -370,15 +357,34 @@ mod tests {
     }
 
     #[test]
-    fn known_cameras_come_first() {
+    fn cameras_sort_by_model_then_id() {
+        let at = |location_id: u64, product: &str| {
+            let mut device = listing(VID, PID, Some(product));
+            device.location_id = location_id;
+            summary_for(&device)
+        };
         let mut cameras = vec![
-            summary_for(&listing(0x18d1, 0x4ee1, Some("Pixel"))),
-            summary_for(&listing(0x25fb, 0x2123, Some("RICOH GR IV"))),
-            summary_for(&listing(0x04b0, 0x0442, Some("Nikon"))),
+            at(0x30, "Travel Zoom"),
+            at(0x20, "Mirrorless"),
+            at(0x50, "Phone"),
+            at(0x10, "Mirrorless"),
+            at(0x40, "action camera"),
         ];
-        sort_known_first(&mut cameras);
-        let models: Vec<&str> = cameras.iter().map(|c| c.model.as_str()).collect();
-        assert_eq!(models, vec!["RICOH GR IV", "Pixel", "Nikon"]);
+        sort_by_model(&mut cameras);
+        let order: Vec<(&str, &str)> = cameras
+            .iter()
+            .map(|c| (c.model.as_str(), c.id.as_str()))
+            .collect();
+        assert_eq!(
+            order,
+            vec![
+                ("action camera", "usb-40"),
+                ("Mirrorless", "usb-10"),
+                ("Mirrorless", "usb-20"),
+                ("Phone", "usb-50"),
+                ("Travel Zoom", "usb-30"),
+            ]
+        );
     }
 
     #[test]
@@ -387,8 +393,6 @@ mod tests {
         assert_eq!(demo.id, "demo");
         assert_eq!(demo.model, "OpenPTP Demo Camera");
         assert!(demo.is_demo);
-        // No "untested camera" note for the app's own demo camera.
-        assert!(demo.known_model);
         assert_eq!((demo.vendor_id, demo.product_id), (0, 0));
         assert_eq!(demo, MockOptions::demo().summary());
     }
@@ -404,7 +408,7 @@ mod tests {
 
     #[test]
     fn ids_round_trip() {
-        let summary = summary_for(&listing(0x25fb, 0x2123, None));
+        let summary = summary_for(&listing(VID, PID, None));
         assert_eq!(location_from_id(&summary.id), Some(0x0014_2000_ABCD));
         assert_eq!(location_from_id("usb-ffffffffffffffff"), Some(u64::MAX));
         assert_eq!(location_from_id("demo"), None);
@@ -415,10 +419,10 @@ mod tests {
 
     #[test]
     fn finding_a_camera() {
-        let cameras = vec![summary_for(&listing(0x25fb, 0x2123, None))];
+        let cameras = vec![summary_for(&listing(VID, PID, Some("Test Camera")))];
         assert_eq!(
             find_camera(&cameras, "usb-142000abcd").unwrap().model,
-            "RICOH GR IV"
+            "Test Camera"
         );
         let err = find_camera(&cameras, "usb-1").unwrap_err();
         assert_eq!(err.kind, ErrorKind::NotFound);
@@ -427,10 +431,10 @@ mod tests {
 
     #[test]
     fn refinding_after_reenumeration() {
-        let original = summary_for(&listing(0x25fb, 0x2123, None));
-        let mut moved = listing(0x25fb, 0x2123, None);
+        let original = summary_for(&listing(VID, PID, None));
+        let mut moved = listing(VID, PID, None);
         moved.location_id = 0x99;
-        let mut other = listing(0x25fb, 0x2123, None);
+        let mut other = listing(VID, PID, None);
         other.location_id = 0x55;
         other.serial = Some("OTHER".into());
         let cameras = vec![summary_for(&other), summary_for(&moved)];

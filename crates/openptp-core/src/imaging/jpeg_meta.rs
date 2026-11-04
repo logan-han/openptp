@@ -540,7 +540,7 @@ mod tests {
             )
             .long(tag::JPEG_INTERCHANGE_FORMAT_LENGTH, 8);
         let mut ifd0 = IfdBuilder::new();
-        ifd0.ascii(tag::MAKE, "RICOH")
+        ifd0.ascii(tag::MAKE, "Maker")
             .short(tag::ORIENTATION, 6)
             .set(tag::EXIF_IFD, Value::Ifds(vec![exif]))
             .set_next(ifd1);
@@ -564,7 +564,7 @@ mod tests {
                 assert_eq!(ifd0.next, Some(0));
                 assert_eq!(
                     t.ascii(&ifd0.find(tag::MAKE).unwrap()).as_deref(),
-                    Some("RICOH")
+                    Some("Maker")
                 );
                 let exif = t.child(&ifd0, tag::EXIF_IFD).unwrap();
                 let x = exif.find(tag::PIXEL_X_DIMENSION).unwrap();
@@ -606,7 +606,7 @@ mod tests {
         ifd1.long(tag::JPEG_INTERCHANGE_FORMAT, 8)
             .long(tag::JPEG_INTERCHANGE_FORMAT_LENGTH, 64);
         let mut ifd0 = IfdBuilder::new();
-        ifd0.ascii(tag::MAKE, "RICOH IMAGING COMPANY, LTD.")
+        ifd0.ascii(tag::MAKE, "Example Camera Makers, Ltd.")
             .short(tag::ORIENTATION, 3)
             .set_next(ifd1);
         let block = build(ByteOrder::Big, &ifd0);
@@ -616,7 +616,7 @@ mod tests {
         assert_eq!(ifd0.entries.len(), 2);
         assert_eq!(
             t.ascii(&ifd0.find(tag::MAKE).unwrap()).as_deref(),
-            Some("RICOH IMAGING COMPANY, LTD.")
+            Some("Example Camera Makers, Ltd.")
         );
         assert_eq!(t.first_uint(&ifd0, tag::ORIENTATION), Some(1));
         assert_eq!(ifd0.next, Some(0));

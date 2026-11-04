@@ -669,8 +669,8 @@ mod tests {
             ..Default::default()
         };
         let jpeg = openptp_core::imaging::fixtures::synthetic_jpeg(60, 40, 1, &exif);
-        fs::write(dir.join("2026-11-04").join("R0001001.JPG"), &jpeg).unwrap();
-        fs::write(dir.join(".R0001002.JPG.openptp-part"), b"partial").unwrap();
+        fs::write(dir.join("2026-11-04").join("IMG_1001.JPG"), &jpeg).unwrap();
+        fs::write(dir.join(".IMG_1002.JPG.openptp-part"), b"partial").unwrap();
         fs::write(dir.join("notes.txt"), b"hello").unwrap();
 
         let files = list_files(&root, &dir).unwrap();
@@ -678,13 +678,13 @@ mod tests {
             files,
             [
                 ListedFile {
-                    path: ".R0001002.JPG.openptp-part".into(),
+                    path: ".IMG_1002.JPG.openptp-part".into(),
                     size: 7,
                     width: None,
                     height: None,
                 },
                 ListedFile {
-                    path: "2026-11-04/R0001001.JPG".into(),
+                    path: "2026-11-04/IMG_1001.JPG".into(),
                     size: jpeg.len() as u64,
                     // Stored 60x40, displayed upright.
                     width: Some(40),

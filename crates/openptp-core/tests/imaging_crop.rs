@@ -298,13 +298,10 @@ fn exif_is_carried_over_with_orientation_size_and_thumbnail_fixed() {
             exif.fields().all(|f| f.ifd_num == In::PRIMARY),
             "{case}: IFD1 must be gone"
         );
-        assert_eq!(
-            kamadak_ascii(&exif, Tag::Make).as_deref(),
-            Some("RICOH IMAGING COMPANY, LTD.")
-        );
+        assert_eq!(kamadak_ascii(&exif, Tag::Make).as_deref(), Some("OpenPTP"));
         assert_eq!(
             kamadak_ascii(&exif, Tag::Model).as_deref(),
-            Some("RICOH GR IV")
+            Some("Fixture Camera")
         );
         assert_eq!(
             kamadak_ascii(&exif, Tag::DateTimeOriginal).as_deref(),
@@ -447,13 +444,10 @@ fn dng_crops_use_the_preview_and_the_dng_orientation() {
 
     let exif = kamadak(&out.jpeg);
     assert_eq!(kamadak_uint(&exif, Tag::Orientation, In::PRIMARY), Some(1));
-    assert_eq!(
-        kamadak_ascii(&exif, Tag::Make).as_deref(),
-        Some("RICOH IMAGING COMPANY, LTD.")
-    );
+    assert_eq!(kamadak_ascii(&exif, Tag::Make).as_deref(), Some("OpenPTP"));
     assert_eq!(
         kamadak_ascii(&exif, Tag::Model).as_deref(),
-        Some("RICOH GR IV")
+        Some("Fixture Camera")
     );
     assert_eq!(
         kamadak_ascii(&exif, Tag::DateTimeOriginal).as_deref(),

@@ -61,13 +61,10 @@ fn jpeg_exif_reads_back_with_kamadak_exif() {
         assert_eq!(&jpeg[2..4], &[0xFF, 0xE1]);
         let exif = kamadak(&jpeg);
         assert_eq!(exif.little_endian(), !big_endian);
-        assert_eq!(
-            kamadak_ascii(&exif, Tag::Make).as_deref(),
-            Some("RICOH IMAGING COMPANY, LTD.")
-        );
+        assert_eq!(kamadak_ascii(&exif, Tag::Make).as_deref(), Some("OpenPTP"));
         assert_eq!(
             kamadak_ascii(&exif, Tag::Model).as_deref(),
-            Some("RICOH GR IV")
+            Some("Fixture Camera")
         );
         assert_eq!(kamadak_uint(&exif, Tag::Orientation, In::PRIMARY), Some(6));
         assert_eq!(
@@ -137,7 +134,7 @@ fn jpeg_options_add_the_requested_segments() {
         icc_chunk_len: 60_000,
         with_xmp: true,
         with_mpf: true,
-        lens_model: Some("GR LENS 18.3mm F2.8".into()),
+        lens_model: Some("Fixture Lens 18.3mm F2.8".into()),
         long_pixel_dimensions: true,
         ..JpegFixtureOptions::default()
     };
@@ -157,7 +154,7 @@ fn jpeg_options_add_the_requested_segments() {
     let exif = kamadak(&jpeg);
     assert_eq!(
         kamadak_ascii(&exif, Tag::LensModel).as_deref(),
-        Some("GR LENS 18.3mm F2.8")
+        Some("Fixture Lens 18.3mm F2.8")
     );
     assert!(matches!(
         exif.get_field(Tag::PixelXDimension, In::PRIMARY)
@@ -212,13 +209,10 @@ fn dng_is_a_valid_tiff_with_the_documented_structure() {
 
     // kamadak-exif reads IFD0 and the EXIF IFD of the DNG directly.
     let exif = exif::Reader::new().read_raw(dng.clone()).unwrap();
-    assert_eq!(
-        kamadak_ascii(&exif, Tag::Make).as_deref(),
-        Some("RICOH IMAGING COMPANY, LTD.")
-    );
+    assert_eq!(kamadak_ascii(&exif, Tag::Make).as_deref(), Some("OpenPTP"));
     assert_eq!(
         kamadak_ascii(&exif, Tag::Model).as_deref(),
-        Some("RICOH GR IV")
+        Some("Fixture Camera")
     );
     assert_eq!(kamadak_uint(&exif, Tag::Orientation, In::PRIMARY), Some(8));
     assert_eq!(
@@ -286,7 +280,7 @@ fn dng_options_change_byte_order_and_add_previews() {
     let options = DngFixtureOptions {
         big_endian: true,
         extra_previews: vec![(small.clone(), 160, 120)],
-        lens_model: Some("GR LENS".into()),
+        lens_model: Some("Fixture Lens".into()),
     };
     let dng = synthetic_dng_with(&large, 640, 480, &FixtureExif::default(), &options);
     assert_eq!(&dng[..4], b"MM\0*");
@@ -294,7 +288,7 @@ fn dng_options_change_byte_order_and_add_previews() {
     assert!(!exif.little_endian());
     assert_eq!(
         kamadak_ascii(&exif, Tag::LensModel).as_deref(),
-        Some("GR LENS")
+        Some("Fixture Lens")
     );
     let (locations, _) = locate_dng_previews(&dng);
     assert_eq!(locations.len(), 2);

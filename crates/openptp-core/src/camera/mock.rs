@@ -1,7 +1,7 @@
 //! A camera backed by a folder on disk. Used for demo mode, UI development and tests.
 //!
 //! Layout: every sub-directory of `root` is a storage, in sorted order, e.g.
-//! `root/Internal memory/DCIM/100RICOH/R0000001.JPG` and `root/SD card/DCIM/101RICOH/...`.
+//! `root/Internal memory/DCIM/100MEDIA/IMG_0001.JPG` and `root/SD card/DCIM/101MEDIA/...`.
 //! A storage directory whose name contains "SD" is `Removable`, otherwise `Internal`.
 //! Handles are assigned at open time (folders and files, stable for the session) and stay
 //! valid until deleted. Deleting removes the real file from disk.
@@ -50,7 +50,7 @@ const LATENCY_BYTES: u64 = 4 * 1024 * 1024;
 const THUMBNAIL_HEAD: u64 = 128 * 1024;
 /// Per-request delay of the demo camera: enough to see loading states, not enough to annoy.
 const DEMO_LATENCY: Duration = Duration::from_millis(20);
-/// Reported size of storages that look like internal memory (the GR IV has 53 GB).
+/// Reported size of storages that look like built-in memory.
 const INTERNAL_CAPACITY: u64 = 53_000_000_000;
 /// Reported size of storages that look like a memory card.
 const REMOVABLE_CAPACITY: u64 = 64_000_000_000;
@@ -87,7 +87,8 @@ pub struct MockOptions {
     pub serial: String,
     /// Artificial delay per operation, to make UI states visible (0 in tests).
     pub latency: Duration,
-    /// Simulate cameras that can't delete over USB (GR III behaviour).
+    /// False simulates a camera that can't delete over USB because DeviceInfo doesn't list
+    /// DeleteObject (as on the Ricoh GR III in MTP mode).
     pub can_delete: bool,
     /// Whether `camera_thumbnail` returns embedded EXIF thumbnails like a real camera.
     pub can_thumbnail: bool,
@@ -131,9 +132,6 @@ impl MockOptions {
             usb_speed: None,
             slow_link: false,
             is_demo: true,
-            // OpenPTP is built and tested against its own demo camera, so no "untested model"
-            // warning applies.
-            known_model: true,
         }
     }
 }
@@ -199,7 +197,7 @@ impl MockCamera {
 
     /// Write `files` under `root` and open it: the quickest way to get a camera in a test.
     /// Paths are relative to `root` and start with the storage folder, e.g.
-    /// `("SD card/DCIM/100RICOH/R0000001.JPG", bytes)`. Missing folders are created; `root`
+    /// `("SD card/DCIM/100MEDIA/IMG_0001.JPG", bytes)`. Missing folders are created; `root`
     /// itself is created too, so an empty `files` gives a camera without storages.
     pub fn create<P, B>(
         root: &Path,
@@ -243,7 +241,7 @@ impl MockCamera {
     }
 
     /// Handle of a file or folder by its path below `root`, e.g.
-    /// `"Internal memory/DCIM/100RICOH/R0001001.JPG"`. `None` when unknown or deleted.
+    /// `"Internal memory/DCIM/100MEDIA/IMG_0001.JPG"`. `None` when unknown or deleted.
     pub fn handle_of(&self, relative: impl AsRef<Path>) -> Option<u32> {
         self.lock_index().handle_of(relative.as_ref())
     }

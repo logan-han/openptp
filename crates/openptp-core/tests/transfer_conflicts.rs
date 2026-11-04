@@ -16,7 +16,7 @@ use media_support::{
     path_buf, request, transfer, Probe, Run,
 };
 
-const A: &str = "Internal memory/DCIM/100RICOH/R0000001.JPG";
+const A: &str = "Internal memory/DCIM/100MEDIA/IMG_0001.JPG";
 const SIZE: usize = 50_000;
 
 struct Setup {
@@ -86,7 +86,7 @@ fn names(dir: &Path) -> Vec<String> {
 async fn skip_identical_skips_a_same_sized_file_without_downloading() {
     let s = setup();
     // Same name and size: treated as already imported, even with other bytes.
-    let existing = s.existing("R0000001.JPG", &bytes(SIZE, 9));
+    let existing = s.existing("IMG_0001.JPG", &bytes(SIZE, 9));
     let run = s
         .run(TransferMode::Copy, ConflictPolicy::SkipIdentical)
         .await;
@@ -94,7 +94,7 @@ async fn skip_identical_skips_a_same_sized_file_without_downloading() {
     assert_eq!(status, FileStatus::Skipped);
     assert_eq!(path, existing);
     assert_eq!(message, None);
-    assert_eq!(s.read("R0000001.JPG"), bytes(SIZE, 9), "left alone");
+    assert_eq!(s.read("IMG_0001.JPG"), bytes(SIZE, 9), "left alone");
     assert_eq!(s.cam.calls.downloads(), 0);
     assert_eq!(run.outcome.skipped, 1);
     assert_eq!(run.outcome.bytes_transferred, 0);
@@ -104,33 +104,33 @@ async fn skip_identical_skips_a_same_sized_file_without_downloading() {
 #[tokio::test]
 async fn skip_identical_keeps_both_when_sizes_differ() {
     let s = setup();
-    s.existing("R0000001.JPG", b"another picture");
+    s.existing("IMG_0001.JPG", b"another picture");
     let run = s
         .run(TransferMode::Copy, ConflictPolicy::SkipIdentical)
         .await;
     let (status, path, _) = s.only(&run);
     assert_eq!(status, FileStatus::Copied);
-    assert_eq!(path, s.dest.join("R0000001-1.JPG"));
-    assert_eq!(s.read("R0000001-1.JPG"), s.camera_bytes);
-    assert_eq!(s.read("R0000001.JPG"), b"another picture");
+    assert_eq!(path, s.dest.join("IMG_0001-1.JPG"));
+    assert_eq!(s.read("IMG_0001-1.JPG"), s.camera_bytes);
+    assert_eq!(s.read("IMG_0001.JPG"), b"another picture");
 
     // Importing again finds the numbered copy instead of making a third.
     let again = s
         .run(TransferMode::Copy, ConflictPolicy::SkipIdentical)
         .await;
     assert_eq!(s.only(&again).0, FileStatus::Skipped);
-    assert_eq!(names(&s.dest), ["R0000001-1.JPG", "R0000001.JPG"]);
+    assert_eq!(names(&s.dest), ["IMG_0001-1.JPG", "IMG_0001.JPG"]);
 }
 
 #[tokio::test]
 async fn rename_always_keeps_both() {
     let s = setup();
-    s.existing("R0000001.JPG", &s.camera_bytes);
+    s.existing("IMG_0001.JPG", &s.camera_bytes);
     let run = s.run(TransferMode::Copy, ConflictPolicy::Rename).await;
-    assert_eq!(s.only(&run).1, s.dest.join("R0000001-1.JPG"));
+    assert_eq!(s.only(&run).1, s.dest.join("IMG_0001-1.JPG"));
     let run = s.run(TransferMode::Copy, ConflictPolicy::Rename).await;
-    assert_eq!(s.only(&run).1, s.dest.join("R0000001-2.JPG"));
-    for name in ["R0000001.JPG", "R0000001-1.JPG", "R0000001-2.JPG"] {
+    assert_eq!(s.only(&run).1, s.dest.join("IMG_0001-2.JPG"));
+    for name in ["IMG_0001.JPG", "IMG_0001-1.JPG", "IMG_0001-2.JPG"] {
         assert_eq!(s.read(name), s.camera_bytes);
     }
     assert_eq!(run.outcome.copied, 1);
@@ -139,34 +139,34 @@ async fn rename_always_keeps_both() {
 #[tokio::test]
 async fn overwrite_replaces_the_existing_file() {
     let s = setup();
-    let existing = s.existing("R0000001.JPG", b"old");
+    let existing = s.existing("IMG_0001.JPG", b"old");
     let run = s.run(TransferMode::Copy, ConflictPolicy::Overwrite).await;
     let (status, path, _) = s.only(&run);
     assert_eq!((status, path), (FileStatus::Copied, existing.clone()));
-    assert_eq!(s.read("R0000001.JPG"), s.camera_bytes);
+    assert_eq!(s.read("IMG_0001.JPG"), s.camera_bytes);
     assert!(about_the_same(
         mtime_of(&existing),
         local(2026, 11, 1, 9, 30, 0)
     ));
-    assert_eq!(names(&s.dest), ["R0000001.JPG"]);
+    assert_eq!(names(&s.dest), ["IMG_0001.JPG"]);
     assert_no_temp_files(&s.dest);
 }
 
 #[tokio::test]
 async fn overwrite_never_replaces_a_folder() {
     let s = setup();
-    fs::create_dir(s.dest.join("R0000001.JPG")).unwrap();
+    fs::create_dir(s.dest.join("IMG_0001.JPG")).unwrap();
     let run = s.run(TransferMode::Copy, ConflictPolicy::Overwrite).await;
     let (status, path, _) = s.only(&run);
     assert_eq!(status, FileStatus::Copied);
-    assert_eq!(path, s.dest.join("R0000001-1.JPG"));
-    assert!(s.dest.join("R0000001.JPG").is_dir());
+    assert_eq!(path, s.dest.join("IMG_0001-1.JPG"));
+    assert!(s.dest.join("IMG_0001.JPG").is_dir());
 }
 
 #[tokio::test]
 async fn move_onto_an_identical_file_compares_bytes_then_deletes() {
     let s = setup();
-    let existing = s.existing("R0000001.JPG", &s.camera_bytes);
+    let existing = s.existing("IMG_0001.JPG", &s.camera_bytes);
     let run = s
         .run(TransferMode::Move, ConflictPolicy::SkipIdentical)
         .await;
@@ -175,7 +175,7 @@ async fn move_onto_an_identical_file_compares_bytes_then_deletes() {
     assert_eq!(path, existing);
     assert!(!s.cam.has(A), "verified identical, so the camera copy went");
     assert_eq!(s.cam.calls.downloads(), 1, "downloaded to compare");
-    assert_eq!(names(&s.dest), ["R0000001.JPG"], "no second copy");
+    assert_eq!(names(&s.dest), ["IMG_0001.JPG"], "no second copy");
     assert_eq!(run.outcome.removed_handles, [s.file.handle]);
     assert_eq!(run.outcome.bytes_transferred, 0);
     assert_no_temp_files(&s.dest);
@@ -184,19 +184,19 @@ async fn move_onto_an_identical_file_compares_bytes_then_deletes() {
 #[tokio::test]
 async fn move_onto_a_same_sized_different_file_keeps_both_and_the_camera_copy() {
     let s = setup();
-    s.existing("R0000001.JPG", &bytes(SIZE, 9));
+    s.existing("IMG_0001.JPG", &bytes(SIZE, 9));
     let run = s
         .run(TransferMode::Move, ConflictPolicy::SkipIdentical)
         .await;
     let (status, path, message) = s.only(&run);
     assert_eq!(status, FileStatus::CopiedNotDeleted);
-    assert_eq!(path, s.dest.join("R0000001-1.JPG"));
+    assert_eq!(path, s.dest.join("IMG_0001-1.JPG"));
     let message = message.expect("an explanation");
-    assert!(message.contains("R0000001-1.JPG"), "{message}");
+    assert!(message.contains("IMG_0001-1.JPG"), "{message}");
     assert!(message.contains("kept on the camera"), "{message}");
-    assert_eq!(s.read("R0000001-1.JPG"), s.camera_bytes);
+    assert_eq!(s.read("IMG_0001-1.JPG"), s.camera_bytes);
     assert_eq!(
-        s.read("R0000001.JPG"),
+        s.read("IMG_0001.JPG"),
         bytes(SIZE, 9),
         "the other file is untouched"
     );
@@ -220,9 +220,9 @@ async fn move_onto_a_same_sized_different_file_keeps_both_and_the_camera_copy() 
         .await;
     let (status, path, _) = s.only(&again);
     assert_eq!(status, FileStatus::Moved);
-    assert_eq!(path, s.dest.join("R0000001-1.JPG"));
+    assert_eq!(path, s.dest.join("IMG_0001-1.JPG"));
     assert!(!s.cam.has(A));
-    assert_eq!(names(&s.dest), ["R0000001-1.JPG", "R0000001.JPG"]);
+    assert_eq!(names(&s.dest), ["IMG_0001-1.JPG", "IMG_0001.JPG"]);
     assert_no_temp_files(&s.dest);
 }
 
@@ -233,7 +233,7 @@ async fn move_onto_an_identical_file_compares_with_the_cached_original() {
         .original(s.cam.as_ref(), &s.file, &CancelToken::new())
         .await
         .unwrap();
-    s.existing("R0000001.JPG", &s.camera_bytes);
+    s.existing("IMG_0001.JPG", &s.camera_bytes);
     let run = s
         .run(TransferMode::Move, ConflictPolicy::SkipIdentical)
         .await;
@@ -249,23 +249,23 @@ async fn move_onto_an_identical_file_compares_with_the_cached_original() {
 #[tokio::test]
 async fn move_with_overwrite_replaces_then_deletes() {
     let s = setup();
-    s.existing("R0000001.JPG", b"old");
+    s.existing("IMG_0001.JPG", b"old");
     let run = s.run(TransferMode::Move, ConflictPolicy::Overwrite).await;
     assert_eq!(s.only(&run).0, FileStatus::Moved);
-    assert_eq!(s.read("R0000001.JPG"), s.camera_bytes);
+    assert_eq!(s.read("IMG_0001.JPG"), s.camera_bytes);
     assert!(!s.cam.has(A));
 }
 
 #[tokio::test]
 async fn move_with_rename_keeps_both_then_deletes() {
     let s = setup();
-    s.existing("R0000001.JPG", &s.camera_bytes);
+    s.existing("IMG_0001.JPG", &s.camera_bytes);
     let run = s.run(TransferMode::Move, ConflictPolicy::Rename).await;
     let (status, path, _) = s.only(&run);
     assert_eq!(status, FileStatus::Moved);
-    assert_eq!(path, s.dest.join("R0000001-1.JPG"));
+    assert_eq!(path, s.dest.join("IMG_0001-1.JPG"));
     assert!(!s.cam.has(A));
-    assert_eq!(names(&s.dest), ["R0000001-1.JPG", "R0000001.JPG"]);
+    assert_eq!(names(&s.dest), ["IMG_0001-1.JPG", "IMG_0001.JPG"]);
 }
 
 #[tokio::test]

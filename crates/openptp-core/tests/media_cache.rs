@@ -23,7 +23,7 @@ fn file(handle: u32, size: u64, name: &str) -> CameraFile {
         handle,
         storage_id: 0x0008_0001,
         parent: 2,
-        folder: "DCIM/100RICOH".into(),
+        folder: "DCIM/100MEDIA".into(),
         filename: name.into(),
         format: FileFormat::from_filename(name),
         size,
@@ -67,24 +67,24 @@ fn new_explains_an_unusable_root() {
 fn layout_is_deterministic_and_safe() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let f = file(42, 1234, "R0001234.JPG");
+    let f = file(42, 1234, "IMG_1234.JPG");
     let root = cache.root().to_path_buf();
     let base = root.join(KEY).join("00080001");
     assert_eq!(
         cache.path_for(CacheKind::Thumb, KEY, &f),
-        base.join("42-1234-R0001234.JPG.thumb.jpg")
+        base.join("42-1234-IMG_1234.JPG.thumb.jpg")
     );
     assert_eq!(
         cache.path_for(CacheKind::Preview, KEY, &f),
-        base.join("42-1234-R0001234.JPG.preview.jpg")
+        base.join("42-1234-IMG_1234.JPG.preview.jpg")
     );
     assert_eq!(
         cache.path_for(CacheKind::Meta, KEY, &f),
-        base.join("42-1234-R0001234.JPG.meta.json")
+        base.join("42-1234-IMG_1234.JPG.meta.json")
     );
     assert_eq!(
         cache.path_for(CacheKind::Original, KEY, &f),
-        base.join("42-1234-R0001234.JPG.orig.JPG"),
+        base.join("42-1234-IMG_1234.JPG.orig.JPG"),
         "originals keep their extension last so they open in the right app"
     );
     // Same input, same path; any change of handle, size, name or storage, another path.
@@ -93,9 +93,9 @@ fn layout_is_deterministic_and_safe() {
         cache.path_for(CacheKind::Thumb, KEY, &f.clone())
     );
     let mut variants = vec![
-        file(43, 1234, "R0001234.JPG"),
-        file(42, 1235, "R0001234.JPG"),
-        file(42, 1234, "R0001235.JPG"),
+        file(43, 1234, "IMG_1234.JPG"),
+        file(42, 1235, "IMG_1234.JPG"),
+        file(42, 1234, "IMG_1235.JPG"),
     ];
     let mut other_storage = f.clone();
     other_storage.storage_id = 0x0001_0001;
@@ -148,7 +148,7 @@ fn layout_is_deterministic_and_safe() {
 async fn put_and_get_round_trip_atomically() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let f = file(7, 5, "R0000007.JPG");
+    let f = file(7, 5, "IMG_0007.JPG");
     assert_eq!(cache.get(CacheKind::Thumb, KEY, &f).await, None);
 
     let path = cache
@@ -180,7 +180,7 @@ async fn put_and_get_round_trip_atomically() {
 async fn originals_must_match_the_catalogue_size() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let f = file(7, 5, "R0000007.JPG");
+    let f = file(7, 5, "IMG_0007.JPG");
     let err = cache
         .put(CacheKind::Original, KEY, &f, b"too long")
         .await
@@ -218,7 +218,7 @@ async fn originals_must_match_the_catalogue_size() {
 async fn get_or_make_runs_make_once_for_many_concurrent_callers() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let f = file(9, 100, "R0000009.JPG");
+    let f = file(9, 100, "IMG_0009.JPG");
     let makes = Arc::new(AtomicUsize::new(0));
     let mut tasks = Vec::new();
     for _ in 0..64 {
@@ -259,7 +259,7 @@ async fn get_or_make_runs_make_once_for_many_concurrent_callers() {
 async fn get_or_make_shares_a_failure_then_tries_again() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let f = file(10, 100, "R0000010.JPG");
+    let f = file(10, 100, "IMG_0010.JPG");
     let makes = Arc::new(AtomicUsize::new(0));
     let mut tasks = Vec::new();
     for _ in 0..16 {
@@ -326,8 +326,8 @@ async fn different_entries_are_made_independently() {
 async fn forget_removes_every_kind_for_one_file() {
     let tmp = tempfile::tempdir().unwrap();
     let cache = cache(tmp.path());
-    let gone = file(1, 3, "R0000001.JPG");
-    let kept = file(2, 3, "R0000002.JPG");
+    let gone = file(1, 3, "IMG_0001.JPG");
+    let kept = file(2, 3, "IMG_0002.JPG");
     for f in [&gone, &kept] {
         for kind in [CacheKind::Thumb, CacheKind::Preview, CacheKind::Meta] {
             cache.put(kind, KEY, f, b"x").await.unwrap();

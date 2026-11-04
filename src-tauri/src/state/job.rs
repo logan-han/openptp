@@ -238,12 +238,12 @@ mod tests {
     use super::*;
 
     fn file(handle: u32) -> CameraFile {
-        let filename = format!("R{handle:07}.JPG");
+        let filename = format!("IMG_{handle:04}.JPG");
         CameraFile {
             handle,
             storage_id: 0x0001_0001,
             parent: 0,
-            folder: "DCIM/100RICOH".into(),
+            folder: "DCIM/100MEDIA".into(),
             format: FileFormat::from_filename(&filename),
             filename,
             size: 1000,
@@ -274,9 +274,9 @@ mod tests {
         TransferEvent::FileDone {
             job_id: "job-1".into(),
             handle,
-            filename: format!("R{handle:07}.JPG"),
+            filename: format!("IMG_{handle:04}.JPG"),
             status,
-            path: saved.then(|| format!("/out/R{handle:07}.JPG")),
+            path: saved.then(|| format!("/out/IMG_{handle:04}.JPG")),
             message: message.map(str::to_string),
         }
     }
@@ -286,7 +286,7 @@ mod tests {
             job_id: "job-1".into(),
             file_index: 5,
             file_count: 6,
-            current_file: "R0000006.JPG".into(),
+            current_file: "IMG_0006.JPG".into(),
             bytes_done,
             bytes_total: 6000,
             file_bytes_done: 500,
@@ -349,10 +349,10 @@ mod tests {
         assert_eq!(
             outcome.saved_paths,
             [
-                "/out/R0000001.JPG",
-                "/out/R0000002.JPG",
-                "/out/R0000003.JPG",
-                "/out/R0000004.JPG"
+                "/out/IMG_0001.JPG",
+                "/out/IMG_0002.JPG",
+                "/out/IMG_0003.JPG",
+                "/out/IMG_0004.JPG"
             ]
         );
         assert_eq!(outcome.bytes_transferred, 4500, "the most reported");
@@ -367,9 +367,9 @@ mod tests {
         assert_eq!(
             failures,
             [
-                (4, "R0000004.JPG", "This file is protected on the camera."),
-                (5, "R0000005.JPG", FAILED),
-                (6, "R0000006.JPG", NOT_TRANSFERRED)
+                (4, "IMG_0004.JPG", "This file is protected on the camera."),
+                (5, "IMG_0005.JPG", FAILED),
+                (6, "IMG_0006.JPG", NOT_TRANSFERRED)
             ]
         );
         assert!(outcome

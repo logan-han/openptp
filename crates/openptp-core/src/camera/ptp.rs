@@ -1,15 +1,22 @@
 //! Real cameras over USB: PTP via `mtp-rs` (`mtp_rs::ptp::{PtpDevice, PtpSession}`).
 //!
-//! Known Ricoh GR IV (25fb:2123) behaviour this must cope with:
-//! - Interface class 06/01/01 (Still Image). macOS `ptpcamerad` claims it on plug-in, so the
+//! Only standard PTP operations are used, plus MTP ones when DeviceInfo lists them
+//! (GetPartialObject64, GetObjectPropValue). What a camera can do is read from DeviceInfo,
+//! never assumed from its maker or model.
+//!
+//! Device notes: camera behaviour this has to cope with, and where it was seen.
+//! - macOS `ptpcamerad` claims every Still Image interface (class 06/01/01) on plug-in, so the
 //!   first open fails with exclusive access until it is stopped (see `release`).
-//! - Root objects (the DCIM folder) report ParentObject = 0xFFFFFFFF instead of 0.
-//! - Refuses the class Device Reset request (0x66) with a pipe error. When a previous host
-//!   process died mid data phase the camera keeps sending the tail of that transfer;
-//!   `mtp-rs` drains it on OpenSession, a USB port reset is the last resort.
-//! - Storages: internal memory (e.g. 0x00080001), SD card (0x00010001) and a read-only
-//!   "Software License" store that is not media.
-//! - The GR III lacks DeleteObject; always gate deletes on DeviceInfo.OperationsSupported.
+//! - Root objects may report ParentObject 0xFFFFFFFF instead of 0, as the DCIM folder does on
+//!   the Ricoh GR IV; the catalogue walk treats every form of the root as 0.
+//! - Some cameras refuse the class Device Reset request (0x66) with a pipe error (the Ricoh
+//!   GR IV does). When a previous host process died mid data phase, such a camera keeps
+//!   sending the tail of that transfer: `mtp-rs` drains it on OpenSession, and a USB port
+//!   reset is the last resort.
+//! - Besides internal memory and card slots, a camera can have stores that hold no photos,
+//!   such as the read-only "Software License" store on the Ricoh GR III.
+//! - Not every camera can delete over USB (the Ricoh GR III in MTP mode lists no
+//!   DeleteObject), so deletes are always gated on DeviceInfo.OperationsSupported.
 
 mod download;
 mod errors;
@@ -989,7 +996,8 @@ mod tests {
         assert_eq!(calls, 1);
     }
 
-    /// `PtpCamera` against the scripted GR IV in `fake.rs`, through a real `PtpSession`.
+    /// `PtpCamera` against the scripted camera in `fake.rs`, quirks included, through a real
+    /// `PtpSession`.
     mod end_to_end {
         use std::sync::{Arc, Mutex};
 
@@ -1012,14 +1020,13 @@ mod tests {
             let summary = CameraSummary {
                 id: "usb-1a2b".into(),
                 manufacturer: None,
-                model: "RICOH GR IV".into(),
+                model: "Test Camera".into(),
                 serial: None,
-                vendor_id: 0x25fb,
-                product_id: 0x2123,
+                vendor_id: 0x1234,
+                product_id: 0x5678,
                 usb_speed: Some("USB 2.0 (480 Mbit/s)".into()),
                 slow_link: false,
                 is_demo: false,
-                known_model: true,
             };
             (PtpCamera::assemble(summary, session, device_info), shared)
         }
@@ -1051,15 +1058,12 @@ mod tests {
 
         #[tokio::test]
         async fn identity_details_and_storages() {
-            let (camera, _) = connect(State::gr_iv()).await;
+            let (camera, _) = connect(State::camera()).await;
             let summary = camera.summary();
             assert_eq!(summary.id, "usb-1a2b");
             assert_eq!(summary.serial.as_deref(), Some("00123456"));
-            assert_eq!(
-                summary.manufacturer.as_deref(),
-                Some("RICOH IMAGING COMPANY, LTD.")
-            );
-            assert_eq!(camera.cache_key(), "25fb-2123-00123456");
+            assert_eq!(summary.manufacturer.as_deref(), Some("Camera Maker Ltd."));
+            assert_eq!(camera.cache_key(), "1234-5678-00123456");
 
             let details = camera.details().await.unwrap();
             assert_eq!(details.firmware.as_deref(), Some("1.11"));
@@ -1110,7 +1114,7 @@ mod tests {
 
         #[tokio::test]
         async fn lists_dcim_with_one_flat_listing() {
-            let (camera, state) = connect(State::gr_iv()).await;
+            let (camera, state) = connect(State::camera()).await;
             let files = camera
                 .list_files(fake::INTERNAL, &no_progress)
                 .await
@@ -1122,15 +1126,15 @@ mod tests {
             assert_eq!(
                 names,
                 vec![
-                    ("DCIM/102RICOH", "R0000001.JPG"),
-                    ("DCIM/102RICOH", "R0000001.DNG"),
-                    ("DCIM/102RICOH", "R0000002.JPG"),
+                    ("DCIM/100MEDIA", "IMG_0001.JPG"),
+                    ("DCIM/100MEDIA", "IMG_0001.DNG"),
+                    ("DCIM/100MEDIA", "IMG_0002.JPG"),
                 ]
             );
             let jpg = &files[0];
             assert_eq!(
                 (jpg.handle, jpg.parent, jpg.storage_id),
-                (fake::JPG, fake::RICOH_102, fake::INTERNAL)
+                (fake::JPG, fake::MEDIA_100, fake::INTERNAL)
             );
             assert_eq!(jpg.size, 150_000);
             assert_eq!(jpg.format, FileFormat::Jpeg);
@@ -1163,9 +1167,9 @@ mod tests {
 
         #[tokio::test]
         async fn objects_the_camera_cant_describe_are_left_out() {
-            let mut gr = State::gr_iv();
-            gr.undescribable.push(fake::DNG);
-            let (camera, _) = connect(gr).await;
+            let mut scripted = State::camera();
+            scripted.undescribable.push(fake::DNG);
+            let (camera, _) = connect(scripted).await;
             let files = camera
                 .list_files(fake::INTERNAL, &no_progress)
                 .await
@@ -1176,7 +1180,7 @@ mod tests {
 
         #[tokio::test]
         async fn thumbnails_and_ranges() {
-            let (camera, state) = connect(State::gr_iv()).await;
+            let (camera, state) = connect(State::camera()).await;
             let thumb = camera.camera_thumbnail(fake::JPG).await.unwrap().unwrap();
             assert_eq!(&thumb[..2], &[0xFF, 0xD8]);
             assert_eq!(camera.camera_thumbnail(fake::DNG).await.unwrap(), None);
@@ -1201,7 +1205,7 @@ mod tests {
 
         #[tokio::test]
         async fn windowed_downloads_match_the_file() {
-            let (camera, state) = connect(State::gr_iv()).await;
+            let (camera, state) = connect(State::camera()).await;
             let cancel = CancelToken::new();
             let (result, bytes) = fetch(&camera, fake::JPG, 150_000, &cancel).await;
             assert_eq!(result.unwrap(), 150_000);
@@ -1231,7 +1235,7 @@ mod tests {
 
         #[tokio::test]
         async fn whole_object_stream_without_partial_reads() {
-            let (camera, state) = connect(State::gr_iv().without_operation(0x101B)).await;
+            let (camera, state) = connect(State::camera().without_operation(0x101B)).await;
             assert!(
                 !camera
                     .details()
@@ -1252,7 +1256,7 @@ mod tests {
 
         #[tokio::test]
         async fn cancelling_a_stream_cancels_on_the_camera_and_keeps_the_session() {
-            let (camera, state) = connect(State::gr_iv().without_operation(0x101B)).await;
+            let (camera, state) = connect(State::camera().without_operation(0x101B)).await;
             let cancel = CancelToken::new();
             let mut chunks = 0;
             let mut sink = |_: &[u8]| -> CoreResult<()> {
@@ -1273,7 +1277,7 @@ mod tests {
 
         #[tokio::test]
         async fn deletes() {
-            let (camera, _) = connect(State::gr_iv()).await;
+            let (camera, _) = connect(State::camera()).await;
             camera.delete(fake::JPG).await.unwrap();
             let files = camera
                 .list_files(fake::INTERNAL, &no_progress)
@@ -1303,12 +1307,12 @@ mod tests {
             };
 
             // Without a catalogue walk, the camera is asked what the handle is.
-            let (camera, state) = connect(State::gr_iv()).await;
-            let detail = refused(camera.delete(fake::RICOH_102).await.unwrap_err());
+            let (camera, state) = connect(State::camera()).await;
+            let detail = refused(camera.delete(fake::MEDIA_100).await.unwrap_err());
             assert!(detail.contains("0x01000002"), "{detail}");
             assert_eq!(log(&state).last(), Some(&GET_OBJECT_INFO));
             assert_eq!(deletes(&state), 0);
-            assert!(state.lock().unwrap().objects.contains_key(&fake::RICOH_102));
+            assert!(state.lock().unwrap().objects.contains_key(&fake::MEDIA_100));
             // A file it hasn't walked is checked the same way, then deleted.
             camera.delete(fake::DNG).await.unwrap();
             assert_eq!(deletes(&state), 1);
@@ -1319,13 +1323,13 @@ mod tests {
             assert_eq!(deletes(&state), 1);
 
             // After a walk, the folders it found are refused without asking again.
-            let (camera, state) = connect(State::gr_iv()).await;
+            let (camera, state) = connect(State::camera()).await;
             camera
                 .list_files(fake::INTERNAL, &no_progress)
                 .await
                 .unwrap();
             let asked = log(&state).len();
-            for folder in [fake::DCIM, fake::RICOH_102] {
+            for folder in [fake::DCIM, fake::MEDIA_100] {
                 refused(camera.delete(folder).await.unwrap_err());
             }
             assert_eq!(log(&state).len(), asked, "no USB traffic for known folders");
@@ -1337,12 +1341,12 @@ mod tests {
             );
             let state = state.lock().unwrap();
             assert!(state.objects.contains_key(&fake::DCIM));
-            assert!(state.objects.contains_key(&fake::RICOH_102));
+            assert!(state.objects.contains_key(&fake::MEDIA_100));
         }
 
         #[tokio::test]
         async fn cameras_without_delete_are_never_asked_to() {
-            let (camera, state) = connect(State::gr_iv().without_operation(DELETE_OBJECT)).await;
+            let (camera, state) = connect(State::camera().without_operation(DELETE_OBJECT)).await;
             let err = camera.delete(fake::JPG).await.unwrap_err();
             assert_eq!(err.kind, ErrorKind::Unsupported);
             assert_eq!(
@@ -1355,7 +1359,7 @@ mod tests {
 
         #[tokio::test]
         async fn close_is_idempotent() {
-            let (camera, state) = connect(State::gr_iv()).await;
+            let (camera, state) = connect(State::camera()).await;
             camera.close().await.unwrap();
             camera.close().await.unwrap();
             let closes = log(&state).iter().filter(|op| **op == 0x1003).count();
@@ -1370,7 +1374,7 @@ mod tests {
 
         #[tokio::test]
         async fn an_unplugged_camera_fails_fast() {
-            let (camera, state) = connect(State::gr_iv()).await;
+            let (camera, state) = connect(State::camera()).await;
             state.lock().unwrap().unplugged = true;
             let err = camera
                 .list_files(fake::INTERNAL, &no_progress)

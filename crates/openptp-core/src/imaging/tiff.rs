@@ -496,7 +496,7 @@ mod tests {
                 1,
                 [short[0], short[1], 0, 0],
             );
-            // "RICOH" (6 bytes with NUL) lives out of line at offset 50.
+            // "Maker" (6 bytes with NUL) lives out of line at offset 50.
             push_entry(&mut v, order, tag::MAKE, field::ASCII, 6, order.u32_to(50));
             push_entry(
                 &mut v,
@@ -508,7 +508,7 @@ mod tests {
             );
             v.extend_from_slice(&order.u32_to(0));
             assert_eq!(v.len(), 50);
-            v.extend_from_slice(b"RICOH\0");
+            v.extend_from_slice(b"Maker\0");
             v.extend_from_slice(&order.u32_to(28));
             v.extend_from_slice(&order.u32_to(10));
 
@@ -520,7 +520,7 @@ mod tests {
             assert_eq!(t.first_uint(&ifd, tag::ORIENTATION), Some(6));
             assert_eq!(
                 t.ascii(&ifd.find(tag::MAKE).unwrap()).as_deref(),
-                Some("RICOH")
+                Some("Maker")
             );
             let f = ifd.find(tag::F_NUMBER).unwrap();
             assert_eq!(t.rational(&f, 0), Some((28, 10)));

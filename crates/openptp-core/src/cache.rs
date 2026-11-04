@@ -393,7 +393,7 @@ mod tests {
             handle,
             storage_id: 0x0008_0001,
             parent: 0,
-            folder: "DCIM/100RICOH".into(),
+            folder: "DCIM/100MEDIA".into(),
             filename: name.into(),
             format: FileFormat::from_filename(name),
             size,
@@ -408,22 +408,22 @@ mod tests {
 
     #[test]
     fn entry_names_follow_the_layout() {
-        let f = file(42, 1234, "R0001234.JPG");
+        let f = file(42, 1234, "IMG_1234.JPG");
         assert_eq!(
             entry_name(CacheKind::Thumb, &f),
-            "42-1234-R0001234.JPG.thumb.jpg"
+            "42-1234-IMG_1234.JPG.thumb.jpg"
         );
         assert_eq!(
             entry_name(CacheKind::Preview, &f),
-            "42-1234-R0001234.JPG.preview.jpg"
+            "42-1234-IMG_1234.JPG.preview.jpg"
         );
         assert_eq!(
             entry_name(CacheKind::Meta, &f),
-            "42-1234-R0001234.JPG.meta.json"
+            "42-1234-IMG_1234.JPG.meta.json"
         );
         assert_eq!(
             entry_name(CacheKind::Original, &f),
-            "42-1234-R0001234.JPG.orig.JPG"
+            "42-1234-IMG_1234.JPG.orig.JPG"
         );
         assert_eq!(
             entry_name(CacheKind::Original, &file(1, 2, "README")),
@@ -440,7 +440,7 @@ mod tests {
         assert!(a
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "._-~".contains(c)));
-        assert_eq!(safe_name("R0001234.JPG"), "R0001234.JPG");
+        assert_eq!(safe_name("IMG_1234.JPG"), "IMG_1234.JPG");
         assert!(safe_name("../x").starts_with("_._x~"));
         let long = safe_name(&"x".repeat(500));
         assert!(long.len() <= MAX_NAME_PART + 17);
@@ -466,7 +466,7 @@ mod tests {
 
     #[test]
     fn entry_kinds_are_recognised_from_names() {
-        let f = file(42, 1234, "R0001234.JPG");
+        let f = file(42, 1234, "IMG_1234.JPG");
         for kind in CacheKind::ALL {
             assert_eq!(entry_kind(&entry_name(kind, &f)), EntryKind::Entry(kind));
         }

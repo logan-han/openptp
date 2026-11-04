@@ -9,7 +9,7 @@ use crate::model::{CameraFile, CatalogOptions, FileFormat, ItemKind, PhotoItem};
 /// filename descending; undated items last).
 ///
 /// With `pair_raw_jpeg`, files in the same storage + folder whose stems match
-/// case-insensitively ("R0001234.JPG" + "R0001234.DNG") become one item whose primary is
+/// case-insensitively ("IMG_1234.JPG" + "IMG_1234.DNG") become one item whose primary is
 /// the JPEG. Videos and other files are never paired with photos. Every input file appears
 /// in exactly one item.
 ///
@@ -210,8 +210,8 @@ mod tests {
     #[test]
     fn raw_and_jpeg_with_the_same_stem_become_one_item() {
         let files = [
-            file(11, INTERNAL, "DCIM/100RICOH", "R0001234.DNG"),
-            file(10, INTERNAL, "DCIM/100RICOH", "R0001234.JPG"),
+            file(11, INTERNAL, "DCIM/100MEDIA", "IMG_1234.DNG"),
+            file(10, INTERNAL, "DCIM/100MEDIA", "IMG_1234.JPG"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(items.len(), 1);
@@ -220,8 +220,8 @@ mod tests {
         assert_eq!(item.id, item_id(INTERNAL, 10));
         assert_eq!(item.primary, 10);
         assert_eq!(handles(item), vec![10, 11]);
-        assert_eq!(item.base_name, "R0001234");
-        assert_eq!(item.folder, "DCIM/100RICOH");
+        assert_eq!(item.base_name, "IMG_1234");
+        assert_eq!(item.folder, "DCIM/100MEDIA");
         assert_eq!(item.storage_id, INTERNAL);
         assert_eq!(item.kind, ItemKind::Photo);
         assert!(item.has_raw);
@@ -233,14 +233,14 @@ mod tests {
     #[test]
     fn pairing_ignores_case_of_stem_and_extension() {
         let files = [
-            file(1, INTERNAL, "DCIM/100RICOH", "r0000001.dng"),
-            file(2, INTERNAL, "DCIM/100RICOH", "R0000001.JPG"),
+            file(1, INTERNAL, "DCIM/100MEDIA", "img_0001.dng"),
+            file(2, INTERNAL, "DCIM/100MEDIA", "IMG_0001.JPG"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].primary, 2);
         assert_eq!(
-            items[0].base_name, "R0000001",
+            items[0].base_name, "IMG_0001",
             "base name comes from the primary"
         );
         assert_eq!(handles(&items[0]), vec![2, 1]);
@@ -249,10 +249,10 @@ mod tests {
     #[test]
     fn same_stem_in_other_folders_or_storages_is_not_paired() {
         let files = [
-            file(1, INTERNAL, "DCIM/100RICOH", "R0000001.JPG"),
-            file(2, INTERNAL, "DCIM/101RICOH", "R0000001.DNG"),
-            file(3, SD, "DCIM/100RICOH", "R0000001.DNG"),
-            file(4, INTERNAL, "", "R0000001.DNG"),
+            file(1, INTERNAL, "DCIM/100MEDIA", "IMG_0001.JPG"),
+            file(2, INTERNAL, "DCIM/101MEDIA", "IMG_0001.DNG"),
+            file(3, SD, "DCIM/100MEDIA", "IMG_0001.DNG"),
+            file(4, INTERNAL, "", "IMG_0001.DNG"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(items.len(), 4);
@@ -262,11 +262,11 @@ mod tests {
     #[test]
     fn videos_and_other_files_are_never_paired() {
         let files = [
-            file(1, INTERNAL, "DCIM/100RICOH", "R0000001.JPG"),
-            file(2, INTERNAL, "DCIM/100RICOH", "R0000001.MOV"),
-            file(3, INTERNAL, "DCIM/100RICOH", "R0000001.WAV"),
-            file(4, INTERNAL, "DCIM/100RICOH", "R0000001.XMP"),
-            file(5, INTERNAL, "DCIM/100RICOH", "R0000001.MP4"),
+            file(1, INTERNAL, "DCIM/100MEDIA", "IMG_0001.JPG"),
+            file(2, INTERNAL, "DCIM/100MEDIA", "IMG_0001.MOV"),
+            file(3, INTERNAL, "DCIM/100MEDIA", "IMG_0001.WAV"),
+            file(4, INTERNAL, "DCIM/100MEDIA", "IMG_0001.XMP"),
+            file(5, INTERNAL, "DCIM/100MEDIA", "IMG_0001.MP4"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(items.len(), 5);
@@ -278,15 +278,15 @@ mod tests {
         assert_eq!(kind_of(5), ItemKind::Video);
         let video = items.iter().find(|i| i.primary == 2).unwrap();
         assert!(!video.has_jpeg && !video.has_raw);
-        assert_eq!(video.base_name, "R0000001");
+        assert_eq!(video.base_name, "IMG_0001");
     }
 
     #[test]
     fn without_pairing_every_file_is_its_own_item() {
         let files = [
-            file(1, INTERNAL, "DCIM/100RICOH", "R0000001.JPG"),
-            file(2, INTERNAL, "DCIM/100RICOH", "R0000001.DNG"),
-            file(3, INTERNAL, "DCIM/100RICOH", "R0000002.JPG"),
+            file(1, INTERNAL, "DCIM/100MEDIA", "IMG_0001.JPG"),
+            file(2, INTERNAL, "DCIM/100MEDIA", "IMG_0001.DNG"),
+            file(3, INTERNAL, "DCIM/100MEDIA", "IMG_0002.JPG"),
         ];
         let items = build_items(&files, unpaired());
         assert_eq!(items.len(), 3);
@@ -300,7 +300,7 @@ mod tests {
         // Same date: filename descending keeps the two halves of a shot next to each other.
         assert_eq!(
             names(&items),
-            vec!["R0000002.JPG", "R0000001.JPG", "R0000001.DNG"]
+            vec!["IMG_0002.JPG", "IMG_0001.JPG", "IMG_0001.DNG"]
         );
     }
 
@@ -316,7 +316,7 @@ mod tests {
         assert_eq!(handles(&items[0]), vec![8, 7]);
         assert!(items[0].has_raw && !items[0].has_jpeg);
 
-        let raw_only = build_items(&[file(9, INTERNAL, "DCIM", "R0000009.DNG")], paired());
+        let raw_only = build_items(&[file(9, INTERNAL, "DCIM", "IMG_0009.DNG")], paired());
         assert_eq!(raw_only[0].primary, 9);
         assert_eq!(raw_only[0].kind, ItemKind::Photo);
     }
@@ -337,26 +337,26 @@ mod tests {
     #[test]
     fn jpeg_is_primary_over_raw_and_other_images() {
         let files = [
-            file(1, INTERNAL, "DCIM", "R0000001.DNG"),
-            file(2, INTERNAL, "DCIM", "R0000001.HEIC"),
-            file(3, INTERNAL, "DCIM", "R0000001.PEF"),
-            file(4, INTERNAL, "DCIM", "R0000001.JPG"),
+            file(1, INTERNAL, "DCIM", "IMG_0001.DNG"),
+            file(2, INTERNAL, "DCIM", "IMG_0001.HEIC"),
+            file(3, INTERNAL, "DCIM", "IMG_0001.PEF"),
+            file(4, INTERNAL, "DCIM", "IMG_0001.JPG"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].primary, 4);
         assert_eq!(
             names(&items),
-            vec!["R0000001.JPG+R0000001.DNG+R0000001.HEIC+R0000001.PEF"]
+            vec!["IMG_0001.JPG+IMG_0001.DNG+IMG_0001.HEIC+IMG_0001.PEF"]
         );
     }
 
     #[test]
     fn several_jpegs_with_one_stem_pick_the_first_by_name() {
         let files = [
-            file(5, INTERNAL, "DCIM", "r0000001.jpg"),
-            file(6, INTERNAL, "DCIM", "R0000001.JPG"),
-            file(7, INTERNAL, "DCIM", "R0000001.DNG"),
+            file(5, INTERNAL, "DCIM", "img_0001.jpg"),
+            file(6, INTERNAL, "DCIM", "IMG_0001.JPG"),
+            file(7, INTERNAL, "DCIM", "IMG_0001.DNG"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(items.len(), 1);
@@ -366,10 +366,10 @@ mod tests {
 
     #[test]
     fn protected_and_sizes_cover_every_file() {
-        let mut dng = file(2, INTERNAL, "DCIM", "R0000001.DNG");
+        let mut dng = file(2, INTERNAL, "DCIM", "IMG_0001.DNG");
         dng.protected = true;
         dng.size = u64::MAX;
-        let files = [file(1, INTERNAL, "DCIM", "R0000001.JPG"), dng];
+        let files = [file(1, INTERNAL, "DCIM", "IMG_0001.JPG"), dng];
         let items = build_items(&files, paired());
         assert!(items[0].protected);
         assert_eq!(
@@ -382,12 +382,12 @@ mod tests {
     #[test]
     fn captured_at_comes_from_the_primary_or_any_file() {
         let jpeg = dated(
-            file(1, INTERNAL, "DCIM", "R0000001.JPG"),
+            file(1, INTERNAL, "DCIM", "IMG_0001.JPG"),
             Some("2026-11-02T10:00:00"),
             None,
         );
         let dng = dated(
-            file(2, INTERNAL, "DCIM", "R0000001.DNG"),
+            file(2, INTERNAL, "DCIM", "IMG_0001.DNG"),
             Some("2026-11-02T10:00:01"),
             None,
         );
@@ -408,22 +408,22 @@ mod tests {
     fn sorts_newest_first_by_capture_date() {
         let files = [
             dated(
-                file(1, INTERNAL, "DCIM", "R0000001.JPG"),
+                file(1, INTERNAL, "DCIM", "IMG_0001.JPG"),
                 Some("2026-11-01T09:00:00"),
                 None,
             ),
             dated(
-                file(2, INTERNAL, "DCIM", "R0000002.JPG"),
+                file(2, INTERNAL, "DCIM", "IMG_0002.JPG"),
                 Some("2026-11-03T07:00:00"),
                 None,
             ),
             dated(
-                file(3, INTERNAL, "DCIM", "R0000003.JPG"),
+                file(3, INTERNAL, "DCIM", "IMG_0003.JPG"),
                 Some("2026-11-02T23:59:59"),
                 None,
             ),
             dated(
-                file(4, SD, "DCIM", "R0000004.JPG"),
+                file(4, SD, "DCIM", "IMG_0004.JPG"),
                 Some("2026-11-03T07:00:01"),
                 None,
             ),
@@ -456,34 +456,34 @@ mod tests {
     #[test]
     fn filename_descending_breaks_date_ties() {
         let files = [
-            file(1, INTERNAL, "DCIM", "R0000001.JPG"),
-            file(3, INTERNAL, "DCIM", "R0000003.JPG"),
-            file(2, INTERNAL, "DCIM", "R0000002.JPG"),
+            file(1, INTERNAL, "DCIM", "IMG_0001.JPG"),
+            file(3, INTERNAL, "DCIM", "IMG_0003.JPG"),
+            file(2, INTERNAL, "DCIM", "IMG_0002.JPG"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(
             names(&items),
-            vec!["R0000003.JPG", "R0000002.JPG", "R0000001.JPG"]
+            vec!["IMG_0003.JPG", "IMG_0002.JPG", "IMG_0001.JPG"]
         );
     }
 
     #[test]
     fn undated_items_go_last() {
         let files = [
-            dated(file(1, INTERNAL, "DCIM", "R0000001.JPG"), None, None),
+            dated(file(1, INTERNAL, "DCIM", "IMG_0001.JPG"), None, None),
             dated(
-                file(2, INTERNAL, "DCIM", "R0000002.JPG"),
+                file(2, INTERNAL, "DCIM", "IMG_0002.JPG"),
                 Some("2000-01-01T00:00:00"),
                 None,
             ),
             dated(
-                file(3, INTERNAL, "DCIM", "R0000003.JPG"),
+                file(3, INTERNAL, "DCIM", "IMG_0003.JPG"),
                 None,
                 Some("2030-01-01T00:00:00"),
             ),
-            dated(file(4, INTERNAL, "DCIM", "R0000004.JPG"), None, None),
+            dated(file(4, INTERNAL, "DCIM", "IMG_0004.JPG"), None, None),
             dated(
-                file(5, INTERNAL, "DCIM", "R0000005.JPG"),
+                file(5, INTERNAL, "DCIM", "IMG_0005.JPG"),
                 Some("2026-11-04T08:00:00"),
                 None,
             ),
@@ -498,10 +498,10 @@ mod tests {
     #[test]
     fn identical_items_in_different_places_have_a_fixed_order() {
         let files = [
-            file(1, INTERNAL, "DCIM/100RICOH", "R0000001.JPG"),
-            file(2, SD, "DCIM/100RICOH", "R0000001.JPG"),
-            file(3, INTERNAL, "DCIM/101RICOH", "R0000001.JPG"),
-            file(4, SD, "DCIM/100RICOH", "R0000001.jpg.JPG"),
+            file(1, INTERNAL, "DCIM/100MEDIA", "IMG_0001.JPG"),
+            file(2, SD, "DCIM/100MEDIA", "IMG_0001.JPG"),
+            file(3, INTERNAL, "DCIM/101MEDIA", "IMG_0001.JPG"),
+            file(4, SD, "DCIM/100MEDIA", "IMG_0001.jpg.JPG"),
         ];
         let forward = build_items(&files, paired());
         let mut reversed_input = files.to_vec();
@@ -516,22 +516,22 @@ mod tests {
     #[test]
     fn mixed_formats_in_a_folder_group_correctly() {
         let files = [
-            file(1, INTERNAL, "DCIM/100RICOH", "R0000001.JPG"),
-            file(2, INTERNAL, "DCIM/100RICOH", "R0000001.DNG"),
-            file(3, INTERNAL, "DCIM/100RICOH", "R0000002.JPG"),
-            file(4, INTERNAL, "DCIM/100RICOH", "R0000003.DNG"),
-            file(5, INTERNAL, "DCIM/100RICOH", "R0000004.MOV"),
-            file(6, INTERNAL, "DCIM/100RICOH", "README"),
+            file(1, INTERNAL, "DCIM/100MEDIA", "IMG_0001.JPG"),
+            file(2, INTERNAL, "DCIM/100MEDIA", "IMG_0001.DNG"),
+            file(3, INTERNAL, "DCIM/100MEDIA", "IMG_0002.JPG"),
+            file(4, INTERNAL, "DCIM/100MEDIA", "IMG_0003.DNG"),
+            file(5, INTERNAL, "DCIM/100MEDIA", "IMG_0004.MOV"),
+            file(6, INTERNAL, "DCIM/100MEDIA", "README"),
         ];
         let items = build_items(&files, paired());
         assert_eq!(
             names(&items),
             vec![
                 "README",
-                "R0000004.MOV",
-                "R0000003.DNG",
-                "R0000002.JPG",
-                "R0000001.JPG+R0000001.DNG"
+                "IMG_0004.MOV",
+                "IMG_0003.DNG",
+                "IMG_0002.JPG",
+                "IMG_0001.JPG+IMG_0001.DNG"
             ]
         );
         let readme = &items[0];
@@ -557,8 +557,8 @@ mod tests {
 
     fn random_files(rng: &mut XorShift, count: u32) -> Vec<CameraFile> {
         let storages = [INTERNAL, SD];
-        let folders = ["", "DCIM/100RICOH", "DCIM/101RICOH"];
-        let stems = ["R0000001", "r0000001", "R0000002", "IMG_0003", "R0000004"];
+        let folders = ["", "DCIM/100MEDIA", "DCIM/101MEDIA"];
+        let stems = ["IMG_0001", "img_0001", "IMG_0002", "DSC_0003", "IMG_0004"];
         let extensions = [
             "JPG", "jpg", "DNG", "dng", "PEF", "HEIC", "MOV", "MP4", "WAV", "XMP", "TIF",
         ];

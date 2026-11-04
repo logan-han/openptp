@@ -59,15 +59,17 @@ pub fn release_system_hold() -> CoreResult<ReleaseReport> {
 /// Copy-paste remediation for Linux permission errors (udev rule + reload commands).
 pub fn linux_permission_help(vendor_id: u16) -> String {
     let vid = format!("{vendor_id:04x}");
-    // Same rule as packaging/linux/60-openptp-camera.rules, for this vendor.
+    // The device-node conditions of packaging/linux/60-openptp-camera.rules, but matching
+    // this camera's vendor, so it also covers a camera that the packaged rules miss.
     let rule = format!(
         "SUBSYSTEM==\"usb\", ENV{{DEVTYPE}}==\"usb_device\", \
          ATTR{{idVendor}}==\"{vid}\", TAG+=\"uaccess\""
     );
     format!(
         "Linux only lets your user open a USB camera when a udev rule allows it. The OpenPTP .deb \
-         and .rpm packages install one. For other installs, add a rule for this camera's maker \
-         (USB vendor {vid}) by running:\n\n\
+         and .rpm packages install one for standard PTP and MTP cameras. For other installs, or a \
+         camera that rule doesn't cover, add a rule for this camera's maker (USB vendor {vid}) \
+         by running:\n\n\
          echo '{rule}' | sudo tee /etc/udev/rules.d/60-openptp-camera-{vid}.rules\n\
          sudo udevadm control --reload-rules\n\n\
          Then unplug the camera and plug it back in."
@@ -504,7 +506,7 @@ struct GioMount {
 }
 
 /// gphoto2:// and mtp:// mounts from `gio mount -l`, e.g.
-/// `Mount(0): RICOH GR IV -> gphoto2://%5Busb%3A001%2C007%5D/`. Each URI once.
+/// `Mount(0): <camera name> -> gphoto2://%5Busb%3A001%2C007%5D/`. Each URI once.
 fn camera_mounts(listing: &str) -> Vec<GioMount> {
     let mut seen = BTreeSet::new();
     let mut mounts = Vec::new();
@@ -671,7 +673,7 @@ fn parse_sysfs_hex(text: &str) -> Option<u16> {
 mod tests {
     use super::*;
 
-    /// Trimmed from a real `ioreg -p IOUSB -l -w 0` on macOS, with a GR IV added.
+    /// Trimmed from a real `ioreg -p IOUSB -l -w 0` on macOS, with a camera added.
     const IOREG_USB_PLANE: &str = r#"+-o Root  <class IORegistryEntry, id 0x100000100, retain 37>
   | {
   |   "IOKitBuildVersion" = "Darwin Kernel Version 27.2.0"
@@ -686,14 +688,14 @@ mod tests {
   | | |   "idVendor" = 7516
   | | | }
   | | |
-  | | +-o RICOH GR IV@03140000  <class IOUSBHostDevice, id 0x100012dbb, registered, matched, active, busy 0 (577 ms), retain 64>
+  | | +-o Test Camera@03140000  <class IOUSBHostDevice, id 0x100012dbb, registered, matched, active, busy 0 (577 ms), retain 64>
   | |     {
   | |       "sessionID" = 2157588324346
   | |       "USBSpeed" = 3
-  | |       "idProduct" = 8483
-  | |       "USB Product Name" = "RICOH GR IV"
+  | |       "idProduct" = 22136
+  | |       "USB Product Name" = "Test Camera"
   | |       "UsbExclusiveOwner" = "pid 523, ptpcamerad"
-  | |       "idVendor" = 9723
+  | |       "idVendor" = 4660
   | |       "locationID" = 51642368
   | |     }
   | |
@@ -711,15 +713,15 @@ mod tests {
 +-o IOUSBHostInterface@0  <class IOUSBHostInterface, id 0x100014090, registered, matched, active, busy 0 (4 ms), retain 14>
   | {
   |   "bInterfaceClass" = 6
-  |   "idProduct" = 0x2123
+  |   "idProduct" = 0x5678
   |   "UsbExclusiveOwner" = "AppleUSBStillImageDriver"
-  |   "idVendor" = 0x25fb
+  |   "idVendor" = 0x1234
   | }
 "#;
 
     #[test]
     fn ioreg_device_owner() {
-        let owner = owner_from_ioreg(IOREG_USB_PLANE, 0x25fb, 0x2123).unwrap();
+        let owner = owner_from_ioreg(IOREG_USB_PLANE, 0x1234, 0x5678).unwrap();
         assert_eq!(
             owner,
             Owner {
@@ -730,7 +732,7 @@ mod tests {
         // A hub's kernel driver is not a holder worth naming.
         assert_eq!(owner_from_ioreg(IOREG_USB_PLANE, 7516, 22529), None);
         assert_eq!(owner_from_ioreg(IOREG_USB_PLANE, 0x04b0, 0x0442), None);
-        assert_eq!(owner_from_ioreg("", 0x25fb, 0x2123), None);
+        assert_eq!(owner_from_ioreg("", 0x1234, 0x5678), None);
     }
 
     #[test]
@@ -738,7 +740,7 @@ mod tests {
         let audio = owner_from_ioreg(IOREG_INTERFACES, 16700, 49211).unwrap();
         assert_eq!(audio.text, "usbaudiod (pid 784)");
         // A driver bound to the camera's interface is named when no process is.
-        let driver = owner_from_ioreg(IOREG_INTERFACES, 0x25fb, 0x2123).unwrap();
+        let driver = owner_from_ioreg(IOREG_INTERFACES, 0x1234, 0x5678).unwrap();
         assert_eq!(
             driver,
             Owner {
@@ -753,9 +755,9 @@ mod tests {
         let nodes = parse_ioreg(IOREG_USB_PLANE);
         assert_eq!(nodes.len(), 4);
         assert_eq!(nodes[2].class, "IOUSBHostDevice");
-        assert_eq!(nodes[3].prop("USB Product Name"), Some("\"RICOH GR IV\""));
-        assert_eq!(ioreg_int("9723"), Some(9723));
-        assert_eq!(ioreg_int("0x25fb"), Some(0x25fb));
+        assert_eq!(nodes[3].prop("USB Product Name"), Some("\"Test Camera\""));
+        assert_eq!(ioreg_int("4660"), Some(4660));
+        assert_eq!(ioreg_int("0x1234"), Some(0x1234));
         assert_eq!(ioreg_int("Yes"), None);
         assert_eq!(
             format_process_owner("pid 523, ptpcamerad").as_deref(),
@@ -773,11 +775,11 @@ mod tests {
 
     const GIO_MOUNTS: &str = "Drive(0): Samsung SSD 970 EVO Plus 500GB
   Type: GProxyDrive (GProxyVolumeMonitorUDisks2)
-Volume(0): RICOH GR IV
+Volume(0): Test Camera
   Type: GProxyVolume (GProxyVolumeMonitorGPhoto2)
-  Mount(0): RICOH GR IV -> gphoto2://RICOH_GR_IV_00123456/
+  Mount(0): Test Camera -> gphoto2://Test_Camera_00123456/
     Type: GProxyShadowMount (GProxyVolumeMonitorGPhoto2)
-Mount(0): RICOH GR IV -> gphoto2://%5Busb%3A001%2C007%5D/
+Mount(0): Test Camera -> gphoto2://%5Busb%3A001%2C007%5D/
   Type: GDaemonMount
 Mount(1): Pixel 8 -> mtp://Google_Pixel_8_ABC123/
   Type: GDaemonMount
@@ -792,11 +794,11 @@ Mount(3): Pixel 8 -> mtp://Google_Pixel_8_ABC123/
             mounts,
             vec![
                 GioMount {
-                    name: "RICOH GR IV".into(),
-                    uri: "gphoto2://RICOH_GR_IV_00123456/".into()
+                    name: "Test Camera".into(),
+                    uri: "gphoto2://Test_Camera_00123456/".into()
                 },
                 GioMount {
-                    name: "RICOH GR IV".into(),
+                    name: "Test Camera".into(),
                     uri: "gphoto2://%5Busb%3A001%2C007%5D/".into()
                 },
                 GioMount {
@@ -860,15 +862,15 @@ Mount(3): Pixel 8 -> mtp://Google_Pixel_8_ABC123/
             std::fs::write(dir.join("busnum"), format!("{bus}\n")).unwrap();
             std::fs::write(dir.join("devnum"), format!("{dev}\n")).unwrap();
         };
-        add("1-2", "25fb", "2123", "1", "7");
+        add("1-2", "1234", "abcd", "1", "7");
         add("1-3", "046d", "c077", "1", "8");
         // Interfaces and hubs without ids are ignored.
         std::fs::create_dir(root.path().join("1-2:1.0")).unwrap();
-        let nodes = usb_device_nodes(root.path(), 0x25fb, 0x2123);
+        let nodes = usb_device_nodes(root.path(), 0x1234, 0xabcd);
         assert_eq!(nodes, vec![PathBuf::from("/dev/bus/usb/001/007")]);
-        assert!(usb_device_nodes(root.path(), 0x25fb, 0x210f).is_empty());
-        assert!(usb_device_nodes(&root.path().join("missing"), 0x25fb, 0x2123).is_empty());
-        assert_eq!(parse_sysfs_hex("25fb\n"), Some(0x25fb));
+        assert!(usb_device_nodes(root.path(), 0x1234, 0xabce).is_empty());
+        assert!(usb_device_nodes(&root.path().join("missing"), 0x1234, 0xabcd).is_empty());
+        assert_eq!(parse_sysfs_hex("abcd\n"), Some(0xabcd));
         assert_eq!(parse_sysfs_hex("zz"), None);
     }
 
@@ -879,16 +881,51 @@ Mount(3): Pixel 8 -> mtp://Google_Pixel_8_ABC123/
             "/../../packaging/linux/60-openptp-camera.rules"
         ))
         .unwrap();
-        let ricoh_rule = packaged
+        let rules: Vec<&str> = packaged
             .lines()
-            .find(|line| line.contains(r#"ATTR{idVendor}=="25fb""#))
-            .unwrap();
-        let help = linux_permission_help(0x25fb);
-        assert!(help.contains(ricoh_rule), "{help}");
-        assert!(help.contains("sudo tee /etc/udev/rules.d/60-openptp-camera-25fb.rules"));
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !line.starts_with('#'))
+            .collect();
+        // The packaged file skips everything but USB device nodes. Its `KEY!="value"` guards
+        // are the conditions of the one-line rule, in the same order.
+        let conditions: Vec<String> = rules
+            .iter()
+            .filter_map(|line| line.strip_suffix(r#", GOTO="openptp_camera_end""#))
+            .filter_map(|guard| guard.split_once("!="))
+            .map(|(key, value)| format!("{key}=={value}"))
+            .collect();
+        assert_eq!(
+            conditions,
+            [r#"SUBSYSTEM=="usb""#, r#"ENV{DEVTYPE}=="usb_device""#]
+        );
+        // Both grant access the same way.
+        let grants: Vec<&str> = rules
+            .iter()
+            .copied()
+            .filter(|line| line.contains("TAG+="))
+            .collect();
+        assert!(!grants.is_empty());
+        assert!(
+            grants
+                .iter()
+                .all(|line| line.ends_with(r#", TAG+="uaccess""#)),
+            "{grants:?}"
+        );
+
+        let help = linux_permission_help(0x1234);
+        let rule = format!(
+            r#"{}, ATTR{{idVendor}}=="1234", TAG+="uaccess""#,
+            conditions.join(", ")
+        );
+        assert!(
+            help.contains(&format!(
+                "echo '{rule}' | sudo tee /etc/udev/rules.d/60-openptp-camera-1234.rules"
+            )),
+            "{help}"
+        );
         assert!(help.contains("sudo udevadm control --reload-rules"));
         assert!(help.contains("unplug the camera"));
-        assert!(linux_permission_help(0x04b0).contains(r#"ATTR{idVendor}=="04b0""#));
+        assert!(linux_permission_help(0xabcd).contains(r#"ATTR{idVendor}=="abcd""#));
         assert!(!help.contains('\u{2014}'));
     }
 
