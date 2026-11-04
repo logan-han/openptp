@@ -2,12 +2,14 @@
 //!
 //! [`run`] wires up logging, the shared [`state::AppState`], the USB hotplug watcher, the
 //! `grab://` media protocol and the commands, and closes the camera cleanly when the app quits.
+//! With `GRAB_SELFTEST` set it also runs the end-to-end self-test ([`selftest`]).
 
 mod commands;
 pub mod events;
 mod logging;
 mod panic_guard;
 pub mod protocol;
+pub mod selftest;
 pub mod state;
 mod system;
 mod throttle;
@@ -22,6 +24,7 @@ use tauri::{App, AppHandle, Manager, RunEvent, Runtime};
 use tracing::{debug, error, info, warn};
 
 use crate::events::EventSink;
+use crate::selftest::SelfTestState;
 use crate::state::{AppPaths, AppState};
 
 /// Upper bound on stopping transfers and closing the camera when the app quits.
@@ -29,10 +32,14 @@ const SHUTDOWN_LIMIT: Duration = Duration::from_secs(8);
 
 /// Builds and runs the app.
 pub fn run() {
+    // First, while this is the only thread: on Linux it points the webview's storage into the
+    // self-test's folder through the environment.
+    let selftest = SelfTestState::from_env();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .register_asynchronous_uri_scheme_protocol(protocol::SCHEME, protocol::handle)
+        .manage(selftest)
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
             commands::list_cameras,
@@ -51,18 +58,28 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::diagnostics,
+            selftest::selftest_config,
+            selftest::selftest_progress,
+            selftest::selftest_files,
+            selftest::selftest_finish,
         ])
         .build(tauri::generate_context!())
         .expect("error while starting GRab");
     app.run(|app, event| {
         if let RunEvent::Exit = event {
             shut_down(app);
+            selftest::clean_up(app);
         }
     });
 }
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
-    let paths = app_paths(app.handle())?;
+    let selftest = app.state::<SelfTestState>();
+    // A self-test never touches the user's settings, cache, demo camera or logs.
+    let paths = match selftest.paths() {
+        Some(paths) => paths,
+        None => app_paths(app.handle())?,
+    };
     logging::init(&paths.log_dir);
     info!(
         version = %app.package_info().version,
@@ -70,6 +87,7 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         arch = std::env::consts::ARCH,
         "GRab is starting"
     );
+    selftest.begin();
     debug!(
         config = %paths.config_dir.display(),
         cache = %paths.cache_dir.display(),

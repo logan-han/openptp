@@ -1,7 +1,7 @@
 import { AlertTriangle, ImageOff, Loader2, RotateCw, SearchX } from "lucide-react";
 import { useMemo, useRef } from "react";
 
-import { formatNumber } from "../../lib/format";
+import { plural } from "../../lib/format";
 import { actions, useAppShallow, useView } from "../../store";
 import { TechnicalDetails } from "../common/controls";
 import { PhotoGrid, spacingFromTokens } from "../grid/PhotoGrid";
@@ -57,7 +57,9 @@ export function CatalogContent() {
         <div className="catalog-state" data-testid="no-matches">
           <SearchX size={28} className="catalog-state-icon" aria-hidden />
           <h2>Nothing matches these filters</h2>
-          <p>{formatNumber(view.scoped.length)} items are hidden by the filters above.</p>
+          <p>
+            {plural(view.scoped.length, "item")} {view.scoped.length === 1 ? "is" : "are"} hidden by the filters above.
+          </p>
           <div className="actions">
             <button
               type="button"
@@ -94,7 +96,7 @@ function CatalogLoading() {
 
   let text = "Reading camera…";
   if (progress && progress.scanned > 0) {
-    text = `Reading camera… ${formatNumber(progress.scanned)} items`;
+    text = `Reading camera… ${plural(progress.scanned, "item")}`;
     if (progress.currentFolder) text += `, ${progress.currentFolder}`;
   }
 

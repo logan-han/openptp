@@ -7,6 +7,7 @@ Tauri 2 app (Rust + React/TS) to move, cull and crop photos on PTP/MTP cameras (
 - Rust: `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all`
 - Frontend: `pnpm install`, `pnpm typecheck`, `pnpm test`, `pnpm build`, `pnpm e2e` (Playwright against the mock backend)
 - App: `pnpm tauri dev`, `pnpm tauri build`
+- Self-test of the real app (demo camera, temporary folders): `pnpm tauri build --debug --no-bundle`, then `GRAB_SELFTEST=target/selftest/report.json ./target/debug/grab` (exit 0 = passed); on Linux in Docker: `scripts/linux-selftest.sh`
 - Hardware check (read-only): `cargo run -p grab-core --example probe`
 - Cargo may not be on PATH in non-interactive shells: `export PATH="$HOME/.cargo/bin:$PATH"`.
 
