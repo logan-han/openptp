@@ -1,0 +1,953 @@
+/*
+ * Full-screen viewer. Colours, spacing, type and motion come from src/styles/tokens.css.
+ * The photo sits on --viewer-bg (dark in both themes); chrome uses the panel tokens so it
+ * reads in light and dark. Avoids selectors and functions older WebKit (macOS 11) lacks.
+ */
+
+@keyframes pv-fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pv-rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, var(--space-2));
+  }
+}
+
+@keyframes pv-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.pv-overlay {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  /* Low on purpose: the shell's confirmations and toasts must be able to sit above. */
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  background: var(--viewer-bg);
+  color: var(--text);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  outline: none;
+  overscroll-behavior: contain;
+  -webkit-user-select: none;
+  user-select: none;
+  animation: pv-fade-in var(--dur) var(--ease);
+}
+
+.pv-overlay button {
+  font-family: inherit;
+}
+
+.pv-spin {
+  animation: pv-spin 0.9s linear infinite;
+}
+
+.pv-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Top bar                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-topbar {
+  position: relative;
+  z-index: 4;
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  height: var(--titlebar-height);
+  padding: 0 var(--space-3) 0 calc(var(--traffic-light-inset) + var(--space-4));
+  background: var(--bg-elev);
+  border-bottom: 1px solid var(--border);
+}
+
+.pv-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-3);
+  overflow: hidden;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.pv-title-mode {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.pv-title-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: var(--text-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.pv-title-meta {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-title-protected {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  align-self: center;
+  color: var(--warning);
+}
+
+.pv-topbar-hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+  white-space: nowrap;
+}
+
+.pv-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pv-toolbar-sep {
+  flex: none;
+  width: 1px;
+  height: 20px;
+  margin: 0 var(--space-1);
+  background: var(--border-strong);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Buttons and tooltips                                                                       */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-icon-btn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.pv-icon-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pv-icon-btn:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.pv-icon-btn:disabled {
+  color: var(--text-faint);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.pv-icon-btn[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text);
+}
+
+.pv-icon-btn--pick[aria-pressed="true"],
+.pv-icon-btn--pick[aria-pressed="true"]:hover:not(:disabled) {
+  color: var(--pick);
+}
+
+.pv-icon-btn--reject[aria-pressed="true"],
+.pv-icon-btn--reject[aria-pressed="true"]:hover:not(:disabled) {
+  color: var(--reject);
+}
+
+.pv-icon-btn--danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.pv-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  height: 32px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.pv-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+}
+
+.pv-btn:active:not(:disabled) {
+  background: var(--bg-active);
+}
+
+.pv-btn:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+
+.pv-btn--primary {
+  border-color: transparent;
+  background: var(--accent);
+  color: var(--accent-contrast);
+}
+
+.pv-btn--primary:hover:not(:disabled),
+.pv-btn--primary:active:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.pv-btn--danger {
+  border-color: transparent;
+  background: var(--danger);
+  color: var(--bg);
+}
+
+.pv-btn--danger:hover:not(:disabled),
+.pv-btn--danger:active:not(:disabled) {
+  background: var(--danger-hover);
+}
+
+.pv-btn--ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-dim);
+}
+
+.pv-btn--ghost:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.pv-btn--small {
+  height: 28px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-sm);
+}
+
+/* Keyboard focus rings. Kept in their own rules: older WebKit drops a whole rule it can't parse. */
+.pv-overlay :focus-visible {
+  outline: none;
+  box-shadow: var(--focus-ring);
+}
+
+.pv-overlay :focus:not(:focus-visible) {
+  outline: none;
+}
+
+.pv-overlay:focus {
+  outline: none;
+}
+
+.pv-overlay:focus-visible {
+  box-shadow: none;
+}
+
+/* Tooltips: the label and shortcut from data-tip, after a short hover or on keyboard focus. */
+.pv-tip::after {
+  content: attr(data-tip);
+  position: absolute;
+  top: calc(100% + var(--space-2));
+  left: 50%;
+  z-index: 6;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev-2);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -2px);
+  transition:
+    opacity var(--dur-fast) var(--ease),
+    transform var(--dur-fast) var(--ease);
+}
+
+.pv-tip:hover::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+  transition-delay: 450ms;
+}
+
+.pv-tip:focus-visible::after {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.pv-tip[data-tip-side="above"]::after {
+  top: auto;
+  bottom: calc(100% + var(--space-2));
+}
+
+.pv-tip[data-tip-align="end"]::after,
+.pv-tip[data-tip-align="end"]:hover::after {
+  left: auto;
+  right: 0;
+  transform: none;
+}
+
+.pv-tip[data-tip-align="end"]:focus-visible::after {
+  transform: none;
+}
+
+.pv-tip[data-tip-align="start"]::after,
+.pv-tip[data-tip-align="start"]:hover::after {
+  left: 0;
+  transform: none;
+}
+
+.pv-tip[data-tip-align="start"]:focus-visible::after {
+  transform: none;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Body, stage and photo                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-body {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+
+.pv-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pv-stage-area {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.pv-stage {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  overflow: hidden;
+  touch-action: none;
+}
+
+.pv-stage[data-can-zoom] {
+  cursor: zoom-in;
+}
+
+.pv-stage[data-zoomed] {
+  cursor: grab;
+}
+
+.pv-stage[data-dragging] {
+  cursor: grabbing;
+}
+
+.pv-canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+}
+
+.pv-thumb,
+.pv-preview {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  -webkit-user-drag: none;
+}
+
+/* The thumbnail stands in, softened, until the preview has faded in over it. */
+.pv-thumb {
+  filter: blur(10px);
+  transform: scale(1.03);
+  transition: opacity var(--dur) var(--ease) var(--dur);
+}
+
+.pv-thumb[data-hidden] {
+  opacity: 0;
+}
+
+.pv-thumb[data-dim] {
+  opacity: 0.35;
+}
+
+.pv-preview {
+  opacity: 0;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.pv-preview[data-loaded] {
+  opacity: 1;
+}
+
+.pv-preview[data-instant] {
+  transition: none;
+}
+
+.pv-stage-spinner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  padding: var(--space-3);
+  border-radius: 50%;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.pv-stage-centre {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6);
+  pointer-events: none;
+}
+
+.pv-stage-centre > * {
+  pointer-events: auto;
+}
+
+.pv-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: 380px;
+  padding: var(--space-5) var(--space-6);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  text-align: center;
+  cursor: default;
+}
+
+.pv-card-icon {
+  display: flex;
+  color: var(--text-dim);
+}
+
+.pv-card[data-tone="error"] .pv-card-icon {
+  color: var(--danger);
+}
+
+.pv-card-title {
+  margin: 0;
+  font-size: var(--text-lg);
+  font-weight: 600;
+}
+
+.pv-card-body {
+  margin: 0;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+
+.pv-card-actions {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* Previous / next chevrons appear when the pointer is over the photo. */
+.pv-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-top: -20px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  cursor: pointer;
+  opacity: 0;
+  transition:
+    opacity var(--dur) var(--ease),
+    background-color var(--dur-fast) var(--ease);
+}
+
+.pv-nav--prev {
+  left: var(--space-4);
+}
+
+.pv-nav--next {
+  right: var(--space-4);
+}
+
+.pv-stage-area:hover .pv-nav {
+  opacity: 0.85;
+}
+
+.pv-stage-area .pv-nav:hover {
+  opacity: 1;
+  background: var(--bg-elev-2);
+}
+
+.pv-stage-area .pv-nav:focus-visible {
+  opacity: 1;
+}
+
+@media (hover: none) {
+  .pv-nav {
+    opacity: 0.85;
+  }
+}
+
+.pv-mark-badge {
+  position: absolute;
+  top: var(--space-4);
+  left: var(--space-4);
+  z-index: 3;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
+  border-radius: 999px;
+  color: var(--viewer-bg);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.pv-mark-badge[data-mark="pick"] {
+  background: var(--pick);
+}
+
+.pv-mark-badge[data-mark="reject"] {
+  background: var(--reject);
+}
+
+.pv-notice {
+  position: absolute;
+  bottom: var(--space-5);
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  max-width: calc(100% - 2 * var(--space-6));
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  line-height: 1.4;
+  transform: translateX(-50%);
+  animation: pv-rise var(--dur) var(--ease);
+}
+
+.pv-notice[data-tone="error"] {
+  border-color: var(--danger);
+}
+
+.pv-notice-close {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+
+.pv-notice-close:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Filmstrip                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-strip {
+  position: relative;
+  flex: none;
+  height: 76px;
+  overflow: hidden;
+  border-top: 1px solid var(--border);
+  background: var(--viewer-bg);
+}
+
+.pv-strip-track {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  height: 56px;
+  margin-top: -28px;
+}
+
+/* 56 px wide with an 8 px gap: SLOT in Filmstrip.tsx. */
+.pv-strip-thumb {
+  position: absolute;
+  top: 0;
+  left: -28px;
+  width: 56px;
+  height: 56px;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev-2);
+  cursor: pointer;
+  opacity: 0.55;
+  transition:
+    transform var(--dur) var(--ease),
+    opacity var(--dur-fast) var(--ease);
+}
+
+.pv-strip-thumb:hover {
+  opacity: 0.9;
+}
+
+.pv-strip-thumb[data-current] {
+  opacity: 1;
+  box-shadow:
+    0 0 0 2px var(--viewer-bg),
+    0 0 0 4px var(--accent);
+}
+
+.pv-strip-thumb img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  -webkit-user-drag: none;
+}
+
+.pv-strip-thumb[data-mark]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+}
+
+.pv-strip-thumb[data-mark="pick"]::after {
+  background: var(--pick);
+}
+
+.pv-strip-thumb[data-mark="reject"]::after {
+  background: var(--reject);
+}
+
+.pv-strip-thumb[data-mark="reject"] img {
+  opacity: 0.5;
+}
+
+.pv-strip-placeholder {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  color: var(--text-faint);
+}
+
+.pv-strip-badge {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  display: flex;
+  padding: 2px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elev);
+  color: var(--text);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Info panel                                                                                 */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-info {
+  flex: none;
+  width: 300px;
+  padding: var(--space-4) var(--space-4) var(--space-6);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elev);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pv-info-heading,
+.pv-info-subheading {
+  margin: 0 0 var(--space-3);
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.pv-info-subheading {
+  margin-top: var(--space-5);
+}
+
+.pv-info-status {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.pv-exposure {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  margin: 0 0 var(--space-4);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--border);
+  list-style: none;
+}
+
+.pv-exposure-cell {
+  padding: var(--space-2) var(--space-3);
+  background: var(--bg-elev-2);
+  font-size: var(--text-md);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.pv-dl {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.pv-dl-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+.pv-dl-row dt {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.pv-dl-row dd {
+  margin: 0;
+  font-size: var(--text-md);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.pv-dl-secondary {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+}
+
+.pv-protected {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  color: var(--warning);
+}
+
+.pv-mark-text[data-mark="pick"] {
+  color: var(--pick);
+  font-weight: 600;
+}
+
+.pv-mark-text[data-mark="reject"] {
+  color: var(--reject);
+  font-weight: 600;
+}
+
+.pv-files {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pv-file {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.pv-file-name {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-file-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-file-type {
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.pv-inline-error {
+  display: flex;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-4);
+  padding: var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  color: var(--text);
+  font-size: var(--text-sm);
+}
+
+.pv-inline-error > svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--danger);
+}
+
+.pv-inline-error p {
+  margin: 0 0 var(--space-2);
+  line-height: 1.45;
+}
+
+.pv-inline-error p:last-child {
+  margin-bottom: 0;
+}
+
+.pv-inline-error details {
+  margin-bottom: var(--space-2);
+  color: var(--text-dim);
+}
+
+.pv-inline-error summary {
+  cursor: pointer;
+}
+
+.pv-inline-error code {
+  display: block;
+  margin-top: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pv-overlay,
+  .pv-notice {
+    animation: none;
+  }
+
+  .pv-overlay *,
+  .pv-overlay *::after {
+    transition-duration: 1ms !important;
+    transition-delay: 0s !important;
+  }
+}

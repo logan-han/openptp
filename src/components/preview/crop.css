@@ -1,0 +1,655 @@
+/*
+ * Crop editor. Colours, spacing, type and motion come from src/styles/tokens.css. The crop
+ * frame and handles use the accent so they read on any photo in both themes.
+ */
+
+.pv-crop {
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+  outline: none;
+}
+
+.pv-overlay .pv-crop:focus-visible {
+  box-shadow: none;
+}
+
+.pv-crop-main {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.pv-crop-stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--viewer-bg);
+}
+
+.pv-crop-stage[data-saving] .pv-crop-overlay {
+  pointer-events: none;
+}
+
+/* The picture, clipped to the displayed frame so the dimming stops at its edges. */
+.pv-crop-frame {
+  position: absolute;
+  overflow: hidden;
+}
+
+/* No fade here: the thumbnail underneath is removed the moment the preview is ready. */
+.pv-crop-img {
+  position: absolute;
+  max-width: none;
+  transform-origin: 50% 50%;
+  pointer-events: none;
+  -webkit-user-drag: none;
+  opacity: 0;
+}
+
+.pv-crop-img[data-loaded] {
+  opacity: 1;
+}
+
+.pv-crop-img--thumb {
+  opacity: 1;
+  filter: blur(10px);
+}
+
+.pv-crop-shade {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-shadow: 0 0 0 100vmax var(--scrim);
+  pointer-events: none;
+}
+
+/* Interaction layer: same box as the frame, not clipped, so edge handles stay grabbable. */
+.pv-crop-overlay {
+  position: absolute;
+  touch-action: none;
+}
+
+/* The overlay captures the pointer while dragging; keep the grabbed handle's cursor. */
+.pv-crop-stage .pv-crop-overlay[data-drag="move"],
+.pv-crop-stage .pv-crop-overlay[data-drag="move"] * {
+  cursor: move;
+}
+
+.pv-crop-stage .pv-crop-overlay[data-drag="nw"],
+.pv-crop-stage .pv-crop-overlay[data-drag="nw"] *,
+.pv-crop-stage .pv-crop-overlay[data-drag="se"],
+.pv-crop-stage .pv-crop-overlay[data-drag="se"] * {
+  cursor: nwse-resize;
+}
+
+.pv-crop-stage .pv-crop-overlay[data-drag="ne"],
+.pv-crop-stage .pv-crop-overlay[data-drag="ne"] *,
+.pv-crop-stage .pv-crop-overlay[data-drag="sw"],
+.pv-crop-stage .pv-crop-overlay[data-drag="sw"] * {
+  cursor: nesw-resize;
+}
+
+.pv-crop-stage .pv-crop-overlay[data-drag="n"],
+.pv-crop-stage .pv-crop-overlay[data-drag="n"] *,
+.pv-crop-stage .pv-crop-overlay[data-drag="s"],
+.pv-crop-stage .pv-crop-overlay[data-drag="s"] * {
+  cursor: ns-resize;
+}
+
+.pv-crop-stage .pv-crop-overlay[data-drag="e"],
+.pv-crop-stage .pv-crop-overlay[data-drag="e"] *,
+.pv-crop-stage .pv-crop-overlay[data-drag="w"],
+.pv-crop-stage .pv-crop-overlay[data-drag="w"] * {
+  cursor: ew-resize;
+}
+
+.pv-crop-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--accent);
+  box-shadow: 0 0 0 1px var(--scrim);
+  cursor: move;
+  outline: none;
+  touch-action: none;
+}
+
+.pv-overlay .pv-crop-box:focus-visible {
+  box-shadow:
+    0 0 0 1px var(--accent),
+    0 0 0 2px var(--scrim);
+}
+
+.pv-crop-grid {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--dur) var(--ease);
+}
+
+.pv-crop-box[data-active] .pv-crop-grid {
+  opacity: 1;
+}
+
+.pv-crop-grid span {
+  position: absolute;
+  background: var(--accent);
+  opacity: 0.55;
+}
+
+.pv-crop-grid span:nth-child(1),
+.pv-crop-grid span:nth-child(2) {
+  top: 0;
+  bottom: 0;
+  width: 1px;
+}
+
+.pv-crop-grid span:nth-child(1) {
+  left: 33.333%;
+}
+
+.pv-crop-grid span:nth-child(2) {
+  left: 66.667%;
+}
+
+.pv-crop-grid span:nth-child(3),
+.pv-crop-grid span:nth-child(4) {
+  right: 0;
+  left: 0;
+  height: 1px;
+}
+
+.pv-crop-grid span:nth-child(3) {
+  top: 33.333%;
+}
+
+.pv-crop-grid span:nth-child(4) {
+  top: 66.667%;
+}
+
+/* Handles: a 28 px hit area centred on the corner or edge, with a smaller mark drawn inside. */
+.pv-crop-handle {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  margin: -14px 0 0 -14px;
+  outline: none;
+  touch-action: none;
+}
+
+.pv-crop-handle::before {
+  content: "";
+  position: absolute;
+}
+
+.pv-crop-handle[data-pos="nw"] {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.pv-crop-handle[data-pos="ne"] {
+  top: 0;
+  left: 100%;
+  cursor: nesw-resize;
+}
+
+.pv-crop-handle[data-pos="se"] {
+  top: 100%;
+  left: 100%;
+  cursor: nwse-resize;
+}
+
+.pv-crop-handle[data-pos="sw"] {
+  top: 100%;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.pv-crop-handle[data-pos="n"] {
+  top: 0;
+  left: 50%;
+  cursor: ns-resize;
+}
+
+.pv-crop-handle[data-pos="s"] {
+  top: 100%;
+  left: 50%;
+  cursor: ns-resize;
+}
+
+.pv-crop-handle[data-pos="e"] {
+  top: 50%;
+  left: 100%;
+  cursor: ew-resize;
+}
+
+.pv-crop-handle[data-pos="w"] {
+  top: 50%;
+  left: 0;
+  cursor: ew-resize;
+}
+
+/* Corner brackets sit just outside the crop edge. */
+.pv-crop-handle[data-pos="nw"]::before,
+.pv-crop-handle[data-pos="ne"]::before,
+.pv-crop-handle[data-pos="se"]::before,
+.pv-crop-handle[data-pos="sw"]::before {
+  width: 16px;
+  height: 16px;
+  border: 0 solid var(--accent);
+}
+
+.pv-crop-handle[data-pos="nw"]::before {
+  top: 11px;
+  left: 11px;
+  border-top-width: 3px;
+  border-left-width: 3px;
+}
+
+.pv-crop-handle[data-pos="ne"]::before {
+  top: 11px;
+  right: 11px;
+  border-top-width: 3px;
+  border-right-width: 3px;
+}
+
+.pv-crop-handle[data-pos="se"]::before {
+  right: 11px;
+  bottom: 11px;
+  border-right-width: 3px;
+  border-bottom-width: 3px;
+}
+
+.pv-crop-handle[data-pos="sw"]::before {
+  bottom: 11px;
+  left: 11px;
+  border-bottom-width: 3px;
+  border-left-width: 3px;
+}
+
+.pv-crop-handle[data-pos="n"]::before,
+.pv-crop-handle[data-pos="s"]::before {
+  left: 4px;
+  right: 4px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.pv-crop-handle[data-pos="n"]::before {
+  top: 11px;
+}
+
+.pv-crop-handle[data-pos="s"]::before {
+  bottom: 11px;
+}
+
+.pv-crop-handle[data-pos="e"]::before,
+.pv-crop-handle[data-pos="w"]::before {
+  top: 4px;
+  bottom: 4px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.pv-crop-handle[data-pos="e"]::before {
+  right: 11px;
+}
+
+.pv-crop-handle[data-pos="w"]::before {
+  left: 11px;
+}
+
+.pv-crop-handle::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  bottom: 4px;
+  left: 4px;
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.pv-overlay .pv-crop-handle:focus-visible {
+  box-shadow: none;
+}
+
+.pv-crop-handle:focus-visible::after {
+  opacity: 1;
+  box-shadow: var(--focus-ring);
+}
+
+/* Small crops keep only the corners so the handles don't pile up. */
+.pv-crop-box[data-narrow] .pv-crop-handle[data-pos="n"],
+.pv-crop-box[data-narrow] .pv-crop-handle[data-pos="s"],
+.pv-crop-box[data-short] .pv-crop-handle[data-pos="e"],
+.pv-crop-box[data-short] .pv-crop-handle[data-pos="w"] {
+  display: none;
+}
+
+.pv-crop-loading {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  display: flex;
+  padding: var(--space-3);
+  border-radius: 50%;
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--accent);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.pv-crop-message {
+  position: absolute;
+  top: var(--space-4);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-6));
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  transform: translateX(-50%);
+}
+
+.pv-crop-message svg {
+  flex: none;
+  color: var(--danger);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Tools under the picture                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-crop-tools {
+  position: relative;
+  z-index: 2;
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4);
+  border-top: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+/* Wraps as one unit under the presets when the window is narrow. */
+.pv-crop-tool-group {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.pv-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+}
+
+.pv-seg-btn {
+  position: relative;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.pv-seg-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pv-seg-btn[aria-pressed="true"],
+.pv-seg-btn[aria-pressed="true"]:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.pv-seg-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Save panel                                                                                 */
+/* ------------------------------------------------------------------------------------------ */
+
+.pv-crop-panel {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  width: 300px;
+  min-height: 0;
+  margin: 0;
+  border-left: 1px solid var(--border);
+  background: var(--bg-elev);
+}
+
+.pv-crop-panel-body {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.pv-crop-actions {
+  flex: none;
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-top: 1px solid var(--border);
+}
+
+.pv-crop-readout {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-elev-2);
+}
+
+.pv-crop-size {
+  margin: 0;
+  font-size: var(--text-xl);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.01em;
+}
+
+.pv-crop-ratio {
+  margin: var(--space-1) 0 0;
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-crop-approx {
+  color: var(--text-faint);
+}
+
+.pv-note {
+  margin: var(--space-2) 0 0;
+  color: var(--text-faint);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.pv-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pv-field-label-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.pv-field-label {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+.pv-field-value {
+  color: var(--text);
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.pv-field-hint {
+  margin: 0;
+  color: var(--text-faint);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+.pv-field-hint--error {
+  color: var(--danger);
+}
+
+.pv-input {
+  height: 32px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--text-md);
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.pv-overlay .pv-input:focus {
+  outline: none;
+  border-color: var(--selection);
+  box-shadow: 0 0 0 3px var(--selection-soft);
+}
+
+.pv-input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.pv-input:disabled {
+  opacity: 0.6;
+}
+
+.pv-path-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pv-path {
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+.pv-path-parent,
+.pv-path-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pv-path-parent {
+  color: var(--text-faint);
+}
+
+.pv-path-name {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.pv-range {
+  width: 100%;
+  margin: var(--space-1) 0 0;
+  accent-color: var(--accent);
+}
+
+.pv-check {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.pv-check input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--danger);
+}
+
+.pv-check--disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.pv-warning {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--danger);
+  border-radius: var(--radius);
+  background: var(--danger-soft);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.pv-warning svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--danger);
+}
+
+.pv-warning p {
+  margin: 0;
+}
+
+.pv-crop-panel .pv-inline-error {
+  margin: 0;
+}
