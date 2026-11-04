@@ -149,6 +149,8 @@ export interface AppActions {
   camerasChanged(cameras: CameraSummary[]): void;
   connect(id: string, opts?: { release?: boolean; auto?: boolean }): Promise<void>;
   connectDemo(): Promise<void>;
+  /** Never connect on its own again (the self-test drives the backend and must keep the demo camera). */
+  stopAutoConnect(): void;
   disconnect(): Promise<void>;
   /** The connected camera went away (event or a disconnected error). */
   cameraGone(reason?: string): void;

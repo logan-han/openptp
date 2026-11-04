@@ -20,7 +20,10 @@ export function createApiMock(): Backend {
     itemMetadata: vi.fn(() => new Promise<ItemMetadata>(() => {})),
     cropAndSave: vi.fn(),
     pickFolder: vi.fn(async () => null),
-    openOriginal: vi.fn(async () => "/Users/me/Library/Caches/OpenPTP/originals/IMG_1234.MOV"),
+    openOriginal: vi.fn(async (_handle: number, reveal: boolean) => ({
+      path: "/Users/me/Library/Caches/OpenPTP/originals/IMG_1234.MOV",
+      revealed: reveal,
+    })),
   };
   return api as Backend;
 }
@@ -89,10 +92,10 @@ export function makeRawOnlyItem(n = 1): PhotoItem {
   ]);
 }
 
-export function makeVideoItem(n = 1): PhotoItem {
+export function makeVideoItem(n = 1, overrides: Partial<CameraFile> = {}): PhotoItem {
   const name = baseName(n);
   return itemFrom(name, [
-    makeFile({ handle: 100 + n * 2, filename: `${name}.MOV`, format: "video", size: 412_000_000, width: 1920, height: 1080 }),
+    makeFile({ handle: 100 + n * 2, filename: `${name}.MOV`, format: "video", size: 412_000_000, width: 1920, height: 1080, ...overrides }),
   ]);
 }
 

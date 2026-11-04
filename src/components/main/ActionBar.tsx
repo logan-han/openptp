@@ -5,6 +5,7 @@ import { formatBytes, plural } from "../../lib/format";
 import { FOLDER_LAYOUT_LABELS, shortenPath } from "../../lib/paths";
 import { describeItems, fileCount, totalBytes } from "../../store/logic/items";
 import { actions, isTransferRunning, useAppShallow, useView } from "../../store";
+import { destructiveButton } from "../common/destructive";
 
 export const NO_DELETE_REASON = "This camera can't delete files over USB, so photos can only be copied.";
 const BUSY_REASON = "Wait for the current transfer or delete to finish.";
@@ -61,6 +62,7 @@ export function ActionBar() {
           aria-disabled={!canDelete || busy}
           title={moveTitle}
           data-testid="move-button"
+          {...destructiveButton}
           onClick={() => {
             if (canDelete && !busy) void actions.startTransfer("move", ids(selectedItems));
           }}
@@ -74,6 +76,7 @@ export function ActionBar() {
           aria-disabled={!canDelete || busy}
           title={deleteTitle}
           data-testid="delete-button"
+          {...destructiveButton}
           onClick={() => {
             if (canDelete && !busy) actions.requestDelete(ids(selectedItems));
           }}
@@ -103,6 +106,7 @@ export function ActionBar() {
             className="btn btn-danger-quiet"
             disabled={busy}
             title={busy ? BUSY_REASON : "Delete every rejected photo shown from the camera"}
+            {...destructiveButton}
             onClick={() => actions.requestDelete(ids(rejected))}
           >
             <Trash2 size={14} aria-hidden />
@@ -116,6 +120,7 @@ export function ActionBar() {
               className="btn btn-primary"
               disabled={busy}
               title={busy ? BUSY_REASON : "Move every picked photo shown to the folder"}
+              {...destructiveButton}
               onClick={() => void actions.startTransfer("move", ids(picked))}
             >
               <FolderInput size={14} aria-hidden />

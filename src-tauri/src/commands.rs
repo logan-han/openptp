@@ -13,15 +13,16 @@ use std::sync::Arc;
 
 use openptp_core::model::{
     CameraDetails, CameraSummary, Catalog, CatalogProgress, CropRequest, CropResult, DeleteOutcome,
-    Diagnostics, ItemMetadata, ReleaseReport, TransferEvent, TransferRequest,
+    Diagnostics, FileFormat, ItemMetadata, ReleaseReport, TransferEvent, TransferRequest,
 };
 use openptp_core::settings::Settings;
 use openptp_core::transfer::EmitFn;
 use openptp_core::{CoreError, ErrorKind};
+use serde::Serialize;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
-use tracing::error;
+use tracing::{error, info};
 
 use crate::panic_guard::catch_panic;
 use crate::state::{self, run_blocking, AppState};
@@ -132,17 +133,42 @@ pub async fn crop_and_save(
     guarded("crop_and_save", state.crop_and_save(request)).await
 }
 
-/// Download the original into the cache (if needed) and open it with the default app
-/// (videos, RAW files). Returns the cached path.
+/// What [`open_original`] did with the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OriginalOpened {
+    /// The original in OpenPTP's cache.
+    pub path: String,
+    /// Shown in Finder or the file manager instead of opened.
+    pub revealed: bool,
+}
+
+/// Download the original into the cache (if needed), then open it with the default app
+/// (videos, RAW files). With `reveal`, or when it isn't a photo, RAW file or video
+/// ([`opens_in_default_app`]), show it in Finder or the file manager instead.
 #[tauri::command]
 pub async fn open_original(
     app: AppHandle,
     state: State<'_, AppState>,
     handle: u32,
-) -> CmdResult<String> {
+    reveal: bool,
+) -> CmdResult<OriginalOpened> {
     guarded("open_original", async {
-        let path = state.original_path(handle).await?;
-        let target = path.to_string_lossy().into_owned();
+        let (file, path) = state.original(handle).await?;
+        let shown = path.to_string_lossy().into_owned();
+        if reveal || !opens_in_default_app(&file.filename, &path) {
+            if !reveal {
+                info!(file = %file.filename, "showing a file that isn't a photo or video instead of opening it");
+            }
+            let target = path.clone();
+            let revealed = run_blocking(move || app.opener().reveal_item_in_dir(&target)).await?;
+            revealed.map_err(|err| reveal_failed(&path, &err))?;
+            return Ok(OriginalOpened {
+                path: shown,
+                revealed: true,
+            });
+        }
+        let target = shown.clone();
         let opened = run_blocking(move || app.opener().open_path(target, None::<&str>)).await?;
         opened.map_err(|err| {
             CoreError::new(
@@ -151,9 +177,30 @@ pub async fn open_original(
             )
             .with_detail(format!("{}: {err}", path.display()))
         })?;
-        Ok(path.to_string_lossy().into_owned())
+        Ok(OriginalOpened {
+            path: shown,
+            revealed: false,
+        })
     })
     .await
+}
+
+/// Whether the default app may open a camera file: a photo, RAW file or video by the extension
+/// of its own name (never the format a PTP code claims), kept by the copy in the cache, whose
+/// extension is what the system goes by. A device names its files, and anything else, such as
+/// a Terminal settings file or a Java archive, could run code when opened.
+fn opens_in_default_app(camera_name: &str, cached: &Path) -> bool {
+    let media = |name: &str| {
+        let format = FileFormat::from_filename(name);
+        format.is_image() || format == FileFormat::Video
+    };
+    let cached_name = cached
+        .file_name()
+        .map(|name| name.to_string_lossy())
+        .unwrap_or_default();
+    media(camera_name)
+        && media(&cached_name)
+        && FileFormat::from_filename(camera_name) == FileFormat::from_filename(&cached_name)
 }
 
 /// Show a local file or folder in Finder / the file manager.
@@ -280,6 +327,53 @@ mod tests {
         let err = existing_path(&missing.to_string_lossy()).unwrap_err();
         assert_eq!(err.kind, ErrorKind::NotFound);
         assert_eq!(err.message, "That file or folder isn't there any more.");
+    }
+
+    #[test]
+    fn only_photos_raw_files_and_videos_open_in_the_default_app() {
+        let cached = |name: &str| PathBuf::from(format!("/cache/media/cam/00010001/{name}"));
+        for (name, copy) in [
+            ("IMG_0001.JPG", "12-345-IMG_0001.JPG.orig.JPG"),
+            ("IMG_0001.DNG", "13-345-IMG_0001.DNG.orig.DNG"),
+            ("DSC00001.ARW", "13-345-DSC00001.ARW.orig.ARW"),
+            ("IMG_0001.HEIC", "13-345-IMG_0001.HEIC.orig.HEIC"),
+            ("MVI_0001.MOV", "14-345-MVI_0001.MOV.orig.MOV"),
+            ("clip.mp4", "15-345-clip.mp4.orig.mp4"),
+        ] {
+            assert!(opens_in_default_app(name, &cached(copy)), "{name}");
+        }
+        for (name, copy) in [
+            // Whatever format the camera's PTP code claims for them.
+            ("notes.terminal", "16-345-notes.terminal.orig.terminal"),
+            ("setup.jar", "17-345-setup.jar.orig.jar"),
+            ("link.fileloc", "18-345-link.fileloc.orig.fileloc"),
+            ("site.webloc", "19-345-site.webloc.orig.webloc"),
+            ("run.command", "20-345-run.command.orig.command"),
+            ("MEMO.WAV", "21-345-MEMO.WAV.orig.WAV"),
+            ("README", "22-345-README.orig"),
+            ("Photo.JPG.app", "23-345-Photo.JPG.app.orig.app"),
+            // The cached copy is what gets opened, so its extension must agree.
+            ("IMG_0001.JPG", "24-345-IMG_0001.JPG.orig"),
+            ("IMG_0001.JPG", "25-345-IMG_0001.JPG.orig.terminal"),
+            ("IMG_0001.JPG", "26-345-IMG_0001.JPG.orig.MOV"),
+        ] {
+            assert!(
+                !opens_in_default_app(name, &cached(copy)),
+                "{name} as {copy}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_open_result_is_camel_case() {
+        let opened = OriginalOpened {
+            path: "/cache/x.MOV".into(),
+            revealed: true,
+        };
+        assert_eq!(
+            serde_json::to_string(&opened).unwrap(),
+            r#"{"path":"/cache/x.MOV","revealed":true}"#
+        );
     }
 
     #[test]

@@ -53,7 +53,7 @@ export const tauriBackend: Backend = {
   cancelTransfer: (jobId) => call("cancel_transfer", { jobId }),
   deleteFiles: (handles) => call("delete_files", { handles }),
   cropAndSave: (request) => call("crop_and_save", { request }),
-  openOriginal: (handle) => call("open_original", { handle }),
+  openOriginal: (handle, reveal) => call("open_original", { handle, reveal }),
   revealPath: (path) => call("reveal_path", { path }),
 
   getSettings: () => call("get_settings"),

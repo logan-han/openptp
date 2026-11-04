@@ -115,6 +115,82 @@ impl Camera for OnUsb {
     }
 }
 
+/// A camera whose listing, once armed, holds the files it has read until the test lets it
+/// answer, as a long PTP walk does: anything deleted meanwhile is still in its answer.
+struct HeldListing {
+    inner: Arc<MockCamera>,
+    armed: AtomicBool,
+    /// Signalled when an armed listing has read the files.
+    listed: tokio::sync::Notify,
+    /// The listing answers once this is signalled.
+    release: tokio::sync::Notify,
+}
+
+impl HeldListing {
+    fn new(inner: Arc<MockCamera>) -> Arc<HeldListing> {
+        Arc::new(HeldListing {
+            inner,
+            armed: AtomicBool::new(false),
+            listed: tokio::sync::Notify::new(),
+            release: tokio::sync::Notify::new(),
+        })
+    }
+}
+
+#[async_trait]
+impl Camera for HeldListing {
+    fn summary(&self) -> CameraSummary {
+        self.inner.summary()
+    }
+
+    fn cache_key(&self) -> String {
+        self.inner.cache_key()
+    }
+
+    async fn details(&self) -> CoreResult<CameraDetails> {
+        self.inner.details().await
+    }
+
+    async fn list_files(
+        &self,
+        storage_id: u32,
+        progress: ProgressFn<'_>,
+    ) -> CoreResult<Vec<CameraFile>> {
+        let files = self.inner.list_files(storage_id, progress).await?;
+        if self.armed.swap(false, Ordering::SeqCst) {
+            self.listed.notify_one();
+            self.release.notified().await;
+        }
+        Ok(files)
+    }
+
+    async fn camera_thumbnail(&self, handle: u32) -> CoreResult<Option<Vec<u8>>> {
+        self.inner.camera_thumbnail(handle).await
+    }
+
+    async fn read_range(&self, handle: u32, offset: u64, len: u32) -> CoreResult<Vec<u8>> {
+        self.inner.read_range(handle, offset, len).await
+    }
+
+    async fn download(
+        &self,
+        handle: u32,
+        size_hint: u64,
+        sink: ChunkSink<'_>,
+        cancel: &CancelToken,
+    ) -> CoreResult<u64> {
+        self.inner.download(handle, size_hint, sink, cancel).await
+    }
+
+    async fn delete(&self, handle: u32) -> CoreResult<()> {
+        self.inner.delete(handle).await
+    }
+
+    async fn close(&self) -> CoreResult<()> {
+        self.inner.close().await
+    }
+}
+
 fn usb_camera(id: &str) -> CameraSummary {
     CameraSummary {
         id: id.to_string(),
@@ -343,6 +419,60 @@ async fn the_catalogue_becomes_the_file_index() {
         .await
         .unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
+}
+
+#[tokio::test]
+async fn files_deleted_while_the_camera_is_read_stay_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let link = CameraLink::new(events);
+    let camera = mock(dir.path());
+    let held = HeldListing::new(camera.clone());
+    let details = connect(&link, held.clone()).await;
+    load_all(&link).await;
+    let two = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0002.JPG");
+    let one = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.JPG");
+
+    // A refresh reads the files, then IMG_0002 is deleted (as delete_files does it) before
+    // the refresh answers.
+    held.armed.store(true, Ordering::SeqCst);
+    let scope = CatalogScope {
+        pair_raw_jpeg: true,
+    };
+    let refresh = link.load_catalog(&[INTERNAL], scope, &|_: CatalogProgress| {});
+    let delete = async {
+        held.listed.notified().await;
+        camera.delete(two).await.unwrap();
+        link.forget_files(details.session, &[two]).await;
+        held.release.notify_one();
+    };
+    let (catalog, ()) = tokio::join!(refresh, delete);
+    let catalog = catalog.unwrap();
+
+    let handles: Vec<u32> = catalog
+        .items
+        .iter()
+        .flat_map(|item| item.files.iter().map(|f| f.handle))
+        .collect();
+    assert!(
+        !handles.contains(&two),
+        "the deleted photo came back: {handles:?}"
+    );
+    assert!(handles.contains(&one));
+    assert_eq!(catalog.file_count, 2);
+    assert_eq!(link.file(two).await.unwrap_err().message, UNKNOWN_FILES);
+    assert_eq!(
+        link.media_target(details.session, two).await.err(),
+        Some(MediaError::UnknownHandle)
+    );
+
+    // Only that refresh: the next one starts from what the camera holds.
+    let next = link
+        .load_catalog(&[INTERNAL], scope, &|_: CatalogProgress| {})
+        .await
+        .unwrap();
+    assert_eq!(next.file_count, 2);
+    assert!(link.file(one).await.is_ok());
 }
 
 #[tokio::test]

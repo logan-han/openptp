@@ -108,6 +108,9 @@ export function memoryStorage(initial: Record<string, string> = {}) {
     setItem: (k: string, v: string) => {
       data.set(k, v);
     },
+    removeItem: (k: string) => {
+      data.delete(k);
+    },
     data,
   };
 }

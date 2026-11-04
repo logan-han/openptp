@@ -408,3 +408,33 @@ async fn demo_camera_end_to_end() {
     assert!(seen.lock().unwrap().is_empty());
     state.shutdown().await;
 }
+
+#[tokio::test]
+async fn a_self_test_only_ever_uses_the_demo_camera() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let state = AppState::new(AppPaths::under(tmp.path()), Settings::default(), events)
+        .unwrap()
+        .only_demo_camera();
+    assert!(
+        state.list_cameras().await.unwrap().is_empty(),
+        "no real camera is listed, whatever is plugged in"
+    );
+    let demo = state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    assert!(demo.summary.is_demo);
+
+    for id in ["usb-14200000", "usb-1", " demo-ish "] {
+        let err = state.connect(id, false).await.unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput, "{id}");
+        assert!(err.message.contains("demo camera"), "{}", err.message);
+    }
+    // Refused before anything was closed: still the same demo connection.
+    let now = state
+        .camera_details()
+        .await
+        .unwrap()
+        .expect("still connected");
+    assert!(now.summary.is_demo);
+    assert_eq!(now.session, demo.session);
+    state.shutdown().await;
+}

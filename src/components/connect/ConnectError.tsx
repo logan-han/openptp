@@ -2,7 +2,7 @@ import { AlertTriangle, Check, Copy, RotateCw, ShieldAlert, Unlock } from "lucid
 import { useState } from "react";
 
 import { copyText } from "../../lib/clipboard";
-import { isLinux, isMac } from "../../lib/platform";
+import { isLinux, isMac, platform as thisPlatform, type Platform } from "../../lib/platform";
 import type { ApiError } from "../../lib/types";
 import { actions, useApp } from "../../store";
 import { TechnicalDetails } from "../common/controls";
@@ -11,12 +11,14 @@ interface Props {
   cameraId: string;
   cameraName: string;
   error: ApiError;
+  /** The system whose advice to give: the one OpenPTP runs on, unless a test picks another. */
+  platform?: Platform;
 }
 
 /** What went wrong connecting, and the one thing to do about it. */
-export function ConnectError({ cameraId, cameraName, error }: Props) {
+export function ConnectError({ cameraId, cameraName, error, platform = thisPlatform }: Props) {
   if (error.kind === "exclusiveAccess") return <ExclusiveAccess cameraId={cameraId} error={error} />;
-  if (error.kind === "permissionDenied") return <PermissionDenied cameraId={cameraId} error={error} />;
+  if (error.kind === "permissionDenied") return <PermissionDenied cameraId={cameraId} error={error} platform={platform} />;
   return (
     <div className="connect-error" role="alert" data-testid="connect-error">
       <div className="connect-error-head">
@@ -81,30 +83,31 @@ function ExclusiveAccess({ cameraId, error }: { cameraId: string; error: ApiErro
   );
 }
 
-function PermissionDenied({ cameraId, error }: { cameraId: string; error: ApiError }) {
+/**
+ * The core explains a permission error in its message. On Linux the detail is exactly the
+ * commands that add a udev rule, ready to paste into a terminal, so it is shown that way; on
+ * other systems the detail is the technical error, which is nothing to run.
+ */
+function PermissionDenied({ cameraId, error, platform }: { cameraId: string; error: ApiError; platform: Platform }) {
   const [copied, setCopied] = useState(false);
-  const detail = error.detail ?? "";
+  const commands = platform === "linux" ? (error.detail?.trim() ?? "") : "";
   return (
     <div className="connect-error" role="alert" data-testid="connect-error-permission">
       <div className="connect-error-head">
         <ShieldAlert size={16} aria-hidden />
-        <h3>{error.message}</h3>
+        <h3>OpenPTP isn't allowed to use the camera</h3>
       </div>
-      <p>
-        {isLinux
-          ? "Linux only lets apps use USB cameras once a udev rule allows it. Run this in a terminal, then unplug the camera and plug it back in:"
-          : "The system refused access to the camera. Run this in a terminal, then unplug the camera and plug it back in:"}
-      </p>
-      {detail ? (
+      <p>{error.message}</p>
+      {commands ? (
         <div className="code-with-copy">
-          <pre className="code-block" data-testid="permission-help">
-            {detail}
+          <pre className="code-block" data-testid="permission-help" aria-label="Commands to run in a terminal">
+            {commands}
           </pre>
           <button
             type="button"
             className="btn btn-ghost copy-btn"
             onClick={() =>
-              void copyText(detail).then((ok) => {
+              void copyText(commands).then((ok) => {
                 setCopied(ok);
                 if (ok) window.setTimeout(() => setCopied(false), 2000);
               })
@@ -114,6 +117,8 @@ function PermissionDenied({ cameraId, error }: { cameraId: string; error: ApiErr
             {copied ? "Copied" : "Copy"}
           </button>
         </div>
+      ) : error.detail?.trim() ? (
+        <TechnicalDetails detail={error.detail} />
       ) : null}
       <div className="connect-error-actions">
         <button type="button" className="btn" onClick={() => void actions.connect(cameraId)}>

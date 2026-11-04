@@ -37,6 +37,11 @@ const THEMES: { value: Theme; label: string }[] = [
   { value: "light", label: "Light" },
 ];
 
+/** Settings::cache_limit_mb is a whole number of MB from 256 (MIN_CACHE_LIMIT_MB in settings.rs). */
+export const MIN_CACHE_LIMIT_MB = 256;
+/** 1 TB: a sane ceiling, and far inside the numbers JSON carries exactly. */
+export const MAX_CACHE_LIMIT_MB = 1_048_576;
+
 function todayKey(): string {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -49,7 +54,9 @@ export function settingsProblems(s: Settings): Partial<Record<keyof Settings, st
   if (!Number.isInteger(s.cropQuality) || s.cropQuality < 1 || s.cropQuality > 100) p.cropQuality = "Use a quality from 1 to 100.";
   if (!s.cropSuffix.trim()) p.cropSuffix = "The suffix can't be empty.";
   else if (/[/\\]/.test(s.cropSuffix)) p.cropSuffix = "The suffix can't contain slashes.";
-  if (!Number.isFinite(s.cacheLimitMb) || s.cacheLimitMb < 256) p.cacheLimitMb = "Keep at least 256 MB.";
+  if (!Number.isFinite(s.cacheLimitMb) || s.cacheLimitMb < MIN_CACHE_LIMIT_MB) p.cacheLimitMb = "Keep at least 256 MB.";
+  else if (!Number.isInteger(s.cacheLimitMb)) p.cacheLimitMb = "Use a whole number of MB.";
+  else if (s.cacheLimitMb > MAX_CACHE_LIMIT_MB) p.cacheLimitMb = "Use at most 1,048,576 MB (1 TB).";
   return p;
 }
 
@@ -141,6 +148,9 @@ export function SettingsDialog() {
     >
       <form
         className="settings-form"
+        // settingsProblems checks every field, so Enter saves any value it accepts (such as a
+        // cache limit that isn't a multiple of the number field's step).
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
           void save();
@@ -288,7 +298,8 @@ export function SettingsDialog() {
                 id={ids.cache}
                 className="field-input settings-number"
                 type="number"
-                min={256}
+                min={MIN_CACHE_LIMIT_MB}
+                max={MAX_CACHE_LIMIT_MB}
                 step={256}
                 value={Number.isFinite(draft.cacheLimitMb) ? draft.cacheLimitMb : ""}
                 onChange={(e) => set("cacheLimitMb", e.target.value === "" ? Number.NaN : Number(e.target.value))}

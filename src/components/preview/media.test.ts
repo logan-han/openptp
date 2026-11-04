@@ -2,21 +2,24 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   cacheBuster,
-  canOpenOriginal,
   checkCropFileName,
   clearPreloaded,
   defaultCropFileName,
+  cropSource,
   cropSourceSize,
   fullResolutionSize,
   isCroppable,
   isPreloaded,
   isPreviewable,
   isRawOnly,
+  originalAction,
   preloadImage,
   previewSrc,
   primaryFile,
   thumbnailSrc,
 } from "./media";
+import { outputSize } from "./cropMath";
+import { INITIAL_CROP_STATE, cropReducer } from "./cropState";
 import {
   SETTINGS,
   makeFile,
@@ -71,15 +74,25 @@ describe("what an item can do", () => {
     const video = makeVideoItem(1);
     expect(isPreviewable(video)).toBe(false);
     expect(isCroppable(video)).toBe(false);
-    expect(canOpenOriginal(video)).toBe(true);
+    expect(originalAction(video)).toBe("open");
   });
 
-  it("opens videos, RAW-only shots and unpreviewable files in the default app", () => {
+  it("opens videos, RAW-only shots and unpreviewable photos in the default app", () => {
     expect(isRawOnly(makeRawOnlyItem(1))).toBe(true);
-    expect(canOpenOriginal(makeRawOnlyItem(1))).toBe(true);
-    expect(canOpenOriginal(makePairItem(1))).toBe(false);
-    expect(canOpenOriginal(makeItem(1))).toBe(false);
-    expect(canOpenOriginal(makeItem(1, { format: "tiff", filename: "IMG_1234.TIF" }))).toBe(true);
+    expect(originalAction(makeRawOnlyItem(1))).toBe("open");
+    expect(originalAction(makePairItem(1))).toBeNull();
+    expect(originalAction(makeItem(1))).toBeNull();
+    expect(originalAction(makeItem(1, { format: "tiff", filename: "IMG_1234.TIF" }))).toBe("open");
+    expect(originalAction(makeItem(1, { format: "raw", filename: "IMG_1234.CR3" }))).toBe("open");
+  });
+
+  it("shows any other file in the file manager, whatever format the camera says it is", () => {
+    // Listed as a video by its PTP format code, but named to open in Terminal.
+    const disguised = makeVideoItem(1, { filename: "NOTES.terminal" });
+    expect(originalAction(disguised)).toBe("reveal");
+    for (const filename of ["setup.jar", "link.fileloc", "site.webloc", "README", "MEMO.WAV", "IMG_1234.JPG.app"]) {
+      expect(originalAction(makeItem(1, { format: "other", filename })), filename).toBe("reveal");
+    }
   });
 });
 
@@ -148,6 +161,41 @@ describe("cropSourceSize", () => {
     const item = makeItem(1);
     expect(cropSourceSize(item, makeMetadata(item, { width: 6192, height: 4128 }), null)).toEqual({ width: 6192, height: 4128 });
     expect(cropSourceSize(item, null, null)).toEqual({ width: 6000, height: 4000 });
+  });
+
+  it("turns a size the backend turned twice back to the preview's shape", () => {
+    // A JPEG whose frame header lies past the head the backend reads: it falls back to EXIF
+    // sizes the camera already wrote upright, then turns them for orientation 6.
+    const item = makeItem(1, { width: 600, height: 400 });
+    const meta = makeMetadata(item, { width: 400, height: 600, orientation: 6 }, { width: 600, height: 400 });
+    const preview = { width: 400, height: 600 };
+    expect(cropSourceSize(item, meta, preview)).toEqual({ width: 400, height: 600 });
+    expect(cropSourceSize(item, meta, preview)).toEqual(fullResolutionSize(item, meta, preview));
+    expect(cropSource(item, meta, preview)).toEqual({ size: { width: 400, height: 600 }, exact: true, approximate: false });
+    // A square crop in that frame comes out square from the 400 x 600 file.
+    const space = cropSourceSize(item, meta, preview)!;
+    const { rect } = cropReducer(INITIAL_CROP_STATE, { type: "preset", id: "1:1", frame: space, nativeFocalMm: 28 });
+    expect(outputSize(rect, space)).toEqual({ width: 400, height: 400 });
+    expect(Math.round(rect.width * 400)).toBe(Math.round(rect.height * 600));
+  });
+
+  it("uses the preview's own size when the backend's describes another picture", () => {
+    // A DNG whose largest tagged preview doesn't decode, so the crop comes from a smaller one.
+    const item = makeRawOnlyItem(1);
+    const meta = makeMetadata(item, { width: 6000, height: 4000 }, { width: 3000, height: 4000 });
+    expect(cropSource(item, meta, { width: 1200, height: 2000 })).toEqual({
+      size: { width: 1200, height: 2000 },
+      exact: false,
+      approximate: true,
+    });
+    // Before the preview loads, the thumbnail only says which way round the picture is.
+    expect(cropSource(item, meta, { width: 192, height: 320 }, null)).toEqual({
+      size: { width: 3000, height: 4000 },
+      exact: true,
+      approximate: false,
+    });
+    // Rounding in a downscaled preview isn't a different picture.
+    expect(cropSource(item, makeMetadata(item, {}, { width: 6000, height: 4000 }), { width: 3200, height: 2133 })?.exact).toBe(true);
   });
 });
 

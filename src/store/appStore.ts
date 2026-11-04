@@ -20,9 +20,10 @@ import { navigate, buildRows } from "./logic/layout";
 import {
   applyMark,
   browserStorage,
+  fileMarkKey,
   forgetMarks,
+  itemMarkKeys,
   loadMarks,
-  markKey,
   markScope,
   pruneMarks,
   saveMarks,
@@ -80,6 +81,15 @@ const EMPTY_CATALOG: CatalogState = {
 const MAX_TOASTS = 3;
 const SPEED_WINDOW_MS = 3000;
 
+/** `camera-disconnected` reason when the camera left the USB bus (`REASON_UNPLUGGED` in Rust). */
+export const REASON_UNPLUGGED = "unplugged";
+
+/** The sentence a `camera-disconnected` reason stands for. Other reasons are sentences already. */
+export function disconnectReason(reason: string | undefined): string | undefined {
+  if (reason === REASON_UNPLUGGED) return "The camera was unplugged.";
+  return reason?.trim() ? reason : undefined;
+}
+
 export interface StoreOptions {
   /** Where marks persist; defaults to localStorage. */
   storage?: KeyValueStorage | null;
@@ -125,6 +135,13 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
   let toastSeq = 0;
   let focusSeq = 0;
   let sizeTimer: ReturnType<typeof setTimeout> | null = null;
+  /** False once the self-test has said it drives the backend itself. */
+  let autoConnect = true;
+  /**
+   * Handles deleted or moved since the latest catalogue load started. The camera may have
+   * listed them before they went, so they are kept out of what that load brings back.
+   */
+  let removedDuringLoad = new Set<number>();
 
   return createStore<AppState>()((set, get) => {
     /** Run a backend call; a disconnected error drops back to the connect screen. */
@@ -179,6 +196,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
      */
     const applyRemoval = (handles: readonly number[]) => {
       if (handles.length === 0) return { removed: [] as PhotoItem[] };
+      for (const handle of handles) removedDuringLoad.add(handle);
       const state = get();
       const result = removeHandles(state.catalog.items, handles);
       if (!result.changed) return { removed: result.removed };
@@ -187,9 +205,12 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       const singleSelection = state.selection.selected.size === 1 && state.selection.focusId !== null && state.selection.selected.has(state.selection.focusId);
       const camera = state.camera;
       let marks = state.marks;
-      if (camera && result.removed.length) {
+      if (camera) {
+        // The marks of the files that went; the files left of a shot keep theirs.
         const scope = markScope(camera.summary);
-        marks = forgetMarks(marks, result.removed.map((i) => markKey(scope, i)));
+        const gone = new Set(handles);
+        const keys = state.catalog.items.flatMap((i) => i.files.filter((f) => gone.has(f.handle)).map((f) => fileMarkKey(scope, f)));
+        marks = forgetMarks(marks, keys);
       }
       set({
         catalog: { ...state.catalog, items: result.items, fileCount: result.items.reduce((n, i) => n + i.files.length, 0) },
@@ -228,7 +249,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
     /** Connect on its own only when there is no choice to make: exactly one camera is plugged in. */
     const maybeAutoConnect = (arrived: readonly string[] | "startup") => {
       const s = get();
-      if (s.camera || s.connectingId || isTransferRunning(s.transfer)) return;
+      if (!autoConnect || s.camera || s.connectingId || isTransferRunning(s.transfer)) return;
       const present = s.cameras.filter((c) => !c.isDemo);
       if (present.length !== 1) return;
       const cam = present[0];
@@ -363,7 +384,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             () => undefined,
           );
         void keep(backend.onCamerasChanged((cameras) => get().actions.camerasChanged(cameras)));
-        void keep(backend.onCameraDisconnected((e) => get().actions.cameraGone(e.reason)));
+        void keep(backend.onCameraDisconnected((e) => get().actions.cameraGone(disconnectReason(e.reason))));
         return () => {
           disposed = true;
           for (const u of unlisteners.splice(0)) u();
@@ -418,6 +439,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         return actions.connect(DEMO_CAMERA_ID, { release: false });
       },
 
+      stopAutoConnect() {
+        autoConnect = false;
+      },
+
       async disconnect() {
         const s = get();
         if (!s.camera) return;
@@ -465,6 +490,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const s = get();
         if (!s.camera) return;
         const token = ++loadToken;
+        const removedHere = new Set<number>();
+        removedDuringLoad = removedHere;
         const session = s.camera.session;
         const hidden = opts.hiddenStorageId;
         set({ catalog: { ...s.catalog, status: "loading", error: null, progress: { scanned: 0, currentFolder: null } } });
@@ -491,11 +518,13 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             hidden === undefined
               ? new Set([...mediaStorageIds(state.camera.storages), ...mediaStorageIds(storages)])
               : new Set([hidden]);
-          const items = mergeStorageItems(state.catalog.items, result.items, covered);
+          // Photos deleted or moved while the camera was being read stay gone.
+          const listed = removeHandles(result.items, removedHere).items;
+          const items = mergeStorageItems(state.catalog.items, listed, covered);
           const camera: CameraDetails = { ...state.camera, storages };
           // Forget marks of files that are no longer on the storages just listed.
           const scope = markScope(camera.summary);
-          const present = new Set(result.items.map((i) => markKey(scope, i)));
+          const present = new Set(listed.flatMap((i) => itemMarkKeys(scope, i)));
           const marks = pruneMarks(state.marks, scope, covered, present);
           let storageScope = state.storageScope;
           if (typeof storageScope === "number" && !storages.some((st) => st.id === storageScope)) {
@@ -648,7 +677,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const state = get();
         if (!state.camera) return;
         const view = selectView(state);
-        const keys = itemIds.map((id) => view.keyById.get(id)).filter((k): k is string => k !== undefined);
+        const keys = itemIds.flatMap((id) => view.keysById.get(id) ?? []);
         const marks = applyMark(state.marks, keys, mark);
         if (marks === state.marks) return;
         set({ marks });

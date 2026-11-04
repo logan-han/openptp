@@ -2,11 +2,11 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { api } from "../../lib/api";
-import type { CropRequest, CropResult } from "../../lib/types";
+import type { CropRequest, CropResult, ItemMetadata } from "../../lib/types";
 import { CropEditor } from "./CropEditor";
 import type { CropEditorProps } from "./CropEditor";
 import { clearMetadataCache } from "./hooks";
-import { SETTINGS, fakeLayout, makeItem, makeMetadata, makePairItem } from "./testFixtures";
+import { SETTINGS, fakeLayout, makeItem, makeMetadata, makePairItem, setNaturalSize } from "./testFixtures";
 
 vi.mock("../../lib/api", async () => {
   const { createApiMock } = await import("./testFixtures");
@@ -174,6 +174,49 @@ describe("CropEditor", () => {
     expect(screen.getByRole("button", { name: "Original" })).toBeTruthy();
   });
 
+  it("asks for the photo's details again once the preview loads, so the focal crops appear", async () => {
+    // A camera without partial reads: the first answer comes while the original downloads.
+    const item = makeItem(1);
+    const fileOnly: ItemMetadata = { file: item.files[0], exif: null, cropSourceWidth: null, cropSourceHeight: null };
+    mockApi.itemMetadata.mockResolvedValueOnce(fileOnly).mockResolvedValue(makeMetadata(item, { focalLength35mm: 28 }));
+    const { container } = renderEditor({ item, initialPreviewSize: null });
+    await waitFor(() => expect(mockApi.itemMetadata).toHaveBeenCalledTimes(1));
+    await act(async () => {});
+    expect(focalButtons()).toEqual([]);
+    const preview = container.querySelector<HTMLImageElement>("img.pv-crop-img:not(.pv-crop-img--thumb)")!;
+    setNaturalSize(preview, 3000, 2000);
+    fireEvent.load(preview);
+    expect(await screen.findByRole("button", { name: "50 mm" })).toBeTruthy();
+    expect(mockApi.itemMetadata).toHaveBeenCalledTimes(2);
+  });
+
+  it("turns a size the backend turned twice to the preview's shape, so 1:1 is square", async () => {
+    // The frame header lay past the head the backend read, so it turned EXIF sizes that the
+    // camera had already written upright.
+    const item = makeItem(1, { width: null, height: null });
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(item, { width: 400, height: 600, orientation: 6 }, { width: 600, height: 400 }));
+    renderEditor({ item, initialPreviewSize: { width: 400, height: 600 } });
+    // Until the backend's size arrives the readout is the preview's, and approximate.
+    const readout = screen.getByRole("region", { name: "Output size" });
+    await waitFor(() => expect(readout.textContent).not.toContain("approximate"));
+    expect(screen.getByText("400 x 600 px")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "1:1" }));
+    expect(screen.getByText("400 x 400 px")).toBeTruthy();
+    await saveWithEnter();
+    const { rect } = lastRequest();
+    expect(Math.round(rect.width * 400)).toBe(Math.round(rect.height * 600));
+  });
+
+  it("reads out an approximate size when the backend's describes another picture", async () => {
+    const pair = makePairItem(1);
+    const dngFirst = { ...pair, primary: 103, files: [pair.files[1], pair.files[0]] };
+    // The largest preview inside the DNG doesn't decode; the one shown, and cropped, is 1200 x 2000.
+    mockApi.itemMetadata.mockResolvedValue(makeMetadata(dngFirst, { width: 6192, height: 4128 }, { width: 3000, height: 4000 }));
+    renderEditor({ item: dngFirst, initialPreviewSize: { width: 1200, height: 2000 } });
+    expect(await screen.findByText("1,200 x 2,000 px")).toBeTruthy();
+    expect(screen.getByRole("region", { name: "Output size" }).textContent).toContain("(approximate)");
+  });
+
   it("swaps a ratio between landscape and portrait", async () => {
     renderEditor();
     const swap = screen.getByRole("button", { name: "Switch to portrait" });
@@ -220,7 +263,12 @@ describe("CropEditor", () => {
     expect(screen.getByRole("note").textContent).toBe(
       "Once the crop is saved, IMG_1234.JPG and IMG_1234.DNG are deleted from the camera. This can't be undone.",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save crop and delete original" }));
+    // Space never presses a button that deletes from the camera.
+    const save = screen.getByRole("button", { name: "Save crop and delete original" });
+    save.focus();
+    expect(fireEvent.keyDown(save, { key: " " })).toBe(false);
+    expect(fireEvent.keyUp(save, { key: " " })).toBe(false);
+    fireEvent.click(save);
     await waitFor(() => expect(mockApi.cropAndSave).toHaveBeenCalled());
     expect(lastRequest().deleteHandles).toEqual([102, 103]);
   });

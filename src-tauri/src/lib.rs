@@ -14,12 +14,13 @@ pub mod state;
 mod system;
 mod throttle;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use openptp_core::camera::discovery;
 use openptp_core::settings::Settings;
-use openptp_core::CoreResult;
+use openptp_core::{CoreError, CoreResult};
 use tauri::{App, AppHandle, Manager, RunEvent, Runtime};
 use tracing::{debug, error, info, warn};
 
@@ -75,6 +76,7 @@ pub fn run() {
 
 fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
     let selftest = app.state::<SelfTestState>();
+    let self_testing = selftest.get().is_some();
     // A self-test never touches the user's settings, cache, demo camera or logs.
     let paths = match selftest.paths() {
         Some(paths) => paths,
@@ -101,11 +103,19 @@ fn setup(app: &mut App) -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     let settings = Settings::load(&paths.settings_file());
-    let state = open_state(paths, settings, events::tauri_sink(app.handle().clone()))?;
+    let mut state = open_state(paths, settings, events::tauri_sink(app.handle().clone()))?;
+    if self_testing {
+        // The self-test only ever works on the demo camera, whatever is plugged in meanwhile.
+        state = state.only_demo_camera();
+    }
     let limit_mb = state.settings().cache_limit_mb;
     tauri::async_runtime::spawn(state::prune_cache(Arc::clone(state.cache()), limit_mb));
     app.manage(state);
-    watch_cameras(app.state::<AppState>().inner());
+    if self_testing {
+        info!("not watching for cameras: the self-test only uses the demo camera");
+    } else {
+        watch_cameras(app.state::<AppState>().inner());
+    }
     Ok(())
 }
 
@@ -130,14 +140,32 @@ fn open_state(paths: AppPaths, settings: Settings, events: EventSink) -> CoreRes
                 detail = ?err.detail,
                 "couldn't use the cache folder; using a temporary one"
             );
-            let fallback = AppPaths {
-                cache_dir: std::env::temp_dir()
-                    .join(format!("openptp-cache-{}", std::process::id())),
-                ..paths
-            };
+            let cache_dir =
+                private_temp_dir("openptp-cache-", &std::env::temp_dir()).map_err(|io| {
+                    CoreError::io(
+                        "Couldn't create a temporary folder for OpenPTP's cache.",
+                        io,
+                    )
+                })?;
+            let fallback = AppPaths { cache_dir, ..paths };
             AppState::new(fallback, settings, events)
         }
     }
+}
+
+/// A new folder below `parent` that only this user can open, named `prefix` and random
+/// characters. It is always created here, never an existing folder (or a link to one) taken
+/// over: in a temporary folder other users share, a folder someone else made first, with a
+/// name they guessed, could feed this app files of their choosing. It stays after the app quits.
+pub(crate) fn private_temp_dir(prefix: &str, parent: &std::path::Path) -> std::io::Result<PathBuf> {
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(prefix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        builder.permissions(std::fs::Permissions::from_mode(0o700));
+    }
+    Ok(builder.tempdir_in(parent)?.keep())
 }
 
 /// On every USB arrival or departure: a fresh camera list for the UI, and the connection

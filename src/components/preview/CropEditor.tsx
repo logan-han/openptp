@@ -43,7 +43,8 @@ import type { AspectPresetId, Handle, Orientation, Rect, RotateDirection, Size }
 import { INITIAL_CROP_STATE, cropReducer, lockedAspect } from "./cropState";
 import { asApiError, focalCropTip, formatDimensions, formatMegapixels, listNames } from "./format";
 import { useDelayedFlag, useElementSize, useFrameCallback, useItemMetadata, useLatest, useStableCallback } from "./hooks";
-import { checkCropFileName, cropSourceSize, defaultCropFileName, primaryFile, previewSrc, thumbnailSrc } from "./media";
+import { destructiveButton } from "../common/destructive";
+import { checkCropFileName, cropSource, defaultCropFileName, primaryFile, previewSrc, thumbnailSrc } from "./media";
 import { IconButton, Spinner, cx, isActivatableTarget, isEditableTarget } from "./ui";
 import "./crop.css";
 
@@ -96,10 +97,10 @@ function splitPath(path: string): { parent: string; name: string } {
 }
 
 export function CropEditor({ item, session, canDelete, settings, initialPreviewSize, onCancel, onSaved }: CropEditorProps) {
-  const metadata = useItemMetadata(session, item.primary, true);
   const [state, dispatch] = useReducer(cropReducer, INITIAL_CROP_STATE);
   const [previewSize, setPreviewSize] = useState<Size | null>(initialPreviewSize ?? null);
   const [previewLoaded, setPreviewLoaded] = useState(false);
+  const metadata = useItemMetadata(session, item.primary, true, previewLoaded);
   const [previewFailed, setPreviewFailed] = useState(false);
   const [thumbSize, setThumbSize] = useState<Size | null>(null);
   /** The handle being dragged, so its cursor stays put while the pointer is captured. */
@@ -129,8 +130,10 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
 
   // Geometry. Aspect locks and the readout work in the pixels the crop is cut from when known.
   const shownSource = previewSize ?? thumbSize;
-  const fullSource = cropSourceSize(item, metadata.data, shownSource);
-  const exactSource = !!(metadata.data?.cropSourceWidth && metadata.data?.cropSourceHeight);
+  const source = cropSource(item, metadata.data, shownSource, previewSize);
+  const fullSource = source?.size ?? null;
+  const exactSource = source?.exact ?? false;
+  const approximate = !source || source.approximate;
   const space = rotatedSize(fullSource ?? shownSource ?? FALLBACK_SOURCE, state.turns);
   const displayFrame = rotatedSize(shownSource ?? fullSource ?? FALLBACK_SOURCE, state.turns);
   const display = fitSize(displayFrame, {
@@ -566,7 +569,7 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
               {ratioText}
               <span aria-hidden="true"> · </span>
               {formatMegapixels(output.width, output.height)}
-              {!fullSource ? <span className="pv-crop-approx"> (approximate)</span> : null}
+              {approximate ? <span className="pv-crop-approx"> (approximate)</span> : null}
             </p>
             {isDng ? (
               <p className="pv-note">
@@ -699,6 +702,7 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
             className={cx("pv-btn", willDelete ? "pv-btn--danger" : "pv-btn--primary")}
             disabled={saving}
             aria-keyshortcuts="Enter"
+            {...(willDelete ? destructiveButton : {})}
           >
             {saving ? <Spinner size={15} /> : null}
             {saving ? "Saving…" : willDelete ? "Save crop and delete original" : "Save crop"}

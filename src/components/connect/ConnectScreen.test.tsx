@@ -68,19 +68,21 @@ describe("ConnectScreen", () => {
     expect(screen.getByRole("checkbox", { name: "Do this automatically" })).toBeTruthy();
   });
 
-  it("shows permission help as a copyable block", () => {
+  it("explains a permission problem with the core's own words", () => {
     appStore.setState({
       cameras: [camera],
       camerasLoaded: true,
       connectError: {
         cameraId: camera.id,
         auto: true,
-        error: { kind: "permissionDenied", message: "OpenPTP doesn't have permission to use the camera.", detail: "sudo udevadm trigger" },
+        error: { kind: "permissionDenied", message: "Your user isn't allowed to access the camera over USB.", detail: null },
       },
     });
     render(<ConnectScreen />);
-    expect(screen.getByTestId("permission-help").textContent).toBe("sudo udevadm trigger");
-    expect(screen.getByRole("button", { name: "Copy" })).toBeTruthy();
+    const panel = screen.getByTestId("connect-error-permission");
+    expect(panel.querySelector("h3")?.textContent).toBe("OpenPTP isn't allowed to use the camera");
+    expect(panel.textContent).toContain("Your user isn't allowed to access the camera over USB.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 
   it("explains other errors with a Retry", () => {

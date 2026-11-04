@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../lib/api";
-import type { ApiError, ItemMetadata } from "../../lib/types";
+import type { ApiError, FileFormat, ItemMetadata } from "../../lib/types";
 import type { Size } from "./cropMath";
 import { asApiError } from "./format";
 
@@ -77,11 +77,29 @@ export function clearMetadataCache(): void {
 /** Wait this long before asking the camera, so items flicked past are never requested. */
 const METADATA_SETTLE_MS = 120;
 
+/** Formats the backend reads EXIF or a picture size from: the head of the file, or the cached original. */
+const READ_FROM_THE_FILE: ReadonlySet<FileFormat> = new Set<FileFormat>(["jpeg", "dng", "raw", "tiff", "png"]);
+
+/**
+ * True for an answer that has neither EXIF nor a crop source size for a format that has them.
+ * That can just mean the backend couldn't read the file yet (a camera without partial reads,
+ * with the original still downloading for the preview), so such an answer isn't kept.
+ */
+export function isPartialMetadata(data: ItemMetadata): boolean {
+  return (
+    READ_FROM_THE_FILE.has(data.file.format) &&
+    data.exif === null &&
+    data.cropSourceWidth === null &&
+    data.cropSourceHeight === null
+  );
+}
+
 /**
  * `api.itemMetadata(handle)`, cached per session and handle. Nothing is fetched while
- * `enabled` is false.
+ * `enabled` is false. A partial answer ({@link isPartialMetadata}) is shown but not cached, and
+ * is asked for again when `previewLoaded` turns true: the backend has the original by then.
  */
-export function useItemMetadata(session: number, handle: number, enabled: boolean): MetadataState {
+export function useItemMetadata(session: number, handle: number, enabled: boolean, previewLoaded = false): MetadataState {
   const key = `${session}:${handle}`;
   const [attempt, setAttempt] = useState(0);
   const [result, setResult] = useState<{ key: string; data: ItemMetadata | null; error: ApiError | null } | null>(null);
@@ -92,9 +110,10 @@ export function useItemMetadata(session: number, handle: number, enabled: boolea
     if (!enabled || metadataCache.has(key)) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      if (metadataCache.has(key)) return;
       api.itemMetadata(handle).then(
         (data) => {
-          rememberMetadata(key, data);
+          if (!isPartialMetadata(data)) rememberMetadata(key, data);
           if (!cancelled) setResult({ key, data, error: null });
         },
         (err: unknown) => {
@@ -108,7 +127,7 @@ export function useItemMetadata(session: number, handle: number, enabled: boolea
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [key, handle, enabled, attempt]);
+  }, [key, handle, enabled, attempt, previewLoaded]);
 
   const retry = useCallback(() => {
     setResult(null);

@@ -13,7 +13,7 @@ import {
   type KindCounts,
   type MarkCounts,
 } from "./logic/items";
-import { markKey, markScope } from "./logic/marks";
+import { itemMarkKeys, markOfKeys, markScope } from "./logic/marks";
 import type { AppState } from "./types";
 
 export interface CatalogView {
@@ -30,8 +30,8 @@ export interface CatalogView {
   markCounts: MarkCounts;
   /** Marks of scoped items, by item id (what PreviewModal and tiles want). Treat as read-only. */
   marksById: Record<string, Mark>;
-  /** Mark keys of loaded items, by item id. */
-  keyById: ReadonlyMap<string, string>;
+  /** Mark keys of the files of loaded items, by item id. */
+  keysById: ReadonlyMap<string, readonly string[]>;
 }
 
 const EMPTY_VIEW: CatalogView = {
@@ -44,7 +44,7 @@ const EMPTY_VIEW: CatalogView = {
   kindCounts: { all: 0, pair: 0, jpeg: 0, raw: 0, video: 0 },
   markCounts: { all: 0, pick: 0, reject: 0, unmarked: 0 },
   marksById: {},
-  keyById: new Map(),
+  keysById: new Map(),
 };
 
 interface Inputs {
@@ -77,6 +77,17 @@ export function mediaStorageIds(storages: readonly StorageSummary[]): Set<number
   return new Set(storages.filter((s) => s.isMedia).map((s) => s.id));
 }
 
+/** Mark keys per item object: items are immutable, so keys are worked out once per camera. */
+const keyCache = new WeakMap<PhotoItem, { scope: string; keys: readonly string[] }>();
+
+function keysOf(scope: string, item: PhotoItem): readonly string[] {
+  const hit = keyCache.get(item);
+  if (hit && hit.scope === scope) return hit.keys;
+  const keys = itemMarkKeys(scope, item);
+  keyCache.set(item, { scope, keys });
+  return keys;
+}
+
 export function computeView(inputs: Inputs): CatalogView {
   const { items, scope, kind, mark, sort, marks, camera } = inputs;
   if (!camera) return EMPTY_VIEW;
@@ -85,12 +96,12 @@ export function computeView(inputs: Inputs): CatalogView {
   const media = mediaStorageIds(storages);
 
   const byId = new Map<string, PhotoItem>();
-  const keyById = new Map<string, string>();
+  const keysById = new Map<string, readonly string[]>();
   for (const item of items) {
     byId.set(item.id, item);
-    keyById.set(item.id, markKey(markScopeKey, item));
+    keysById.set(item.id, keysOf(markScopeKey, item));
   }
-  const markOf = (item: PhotoItem) => marks[keyById.get(item.id)!];
+  const markOf = (item: PhotoItem) => markOfKeys(marks, keysById.get(item.id)!);
 
   const scoped = items.filter((i) => (scope === "all" ? media.has(i.storageId) || media.size === 0 : i.storageId === scope));
   const marksById: Record<string, Mark> = {};
@@ -107,7 +118,7 @@ export function computeView(inputs: Inputs): CatalogView {
     scopedStorages.size > 1 ? (storages.find((s) => s.id === id)?.label ?? `Storage ${id}`) : null;
   const groups = groupItems(visible, sort, labelFor);
   const { kinds, marks: markCounts } = facetCounts(scoped, (i) => marksById[i.id], kind, mark);
-  return { byId, scoped, visible, order, indexById, groups, kindCounts: kinds, markCounts, marksById, keyById };
+  return { byId, scoped, visible, order, indexById, groups, kindCounts: kinds, markCounts, marksById, keysById };
 }
 
 /** Memoised view of the current state (one cache: the app has one store). */

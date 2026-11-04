@@ -318,7 +318,8 @@ export interface CameraDisconnectedEvent {
 }
 
 /**
- * Culling marks. The frontend keeps them in localStorage, keyed by camera serial, storage,
- * folder and base name, so they survive reconnecting and restarting OpenPTP.
+ * Culling marks. The frontend keeps them in localStorage, keyed by each file's camera, storage,
+ * folder, name, capture time and size (src/store/logic/marks.ts), so they survive reconnecting
+ * and restarting OpenPTP but never pass to a new photo that reuses an old name.
  */
 export type Mark = "pick" | "reject";

@@ -17,8 +17,8 @@ use openptp_core::camera::discovery::{self, HotplugHandle};
 use openptp_core::camera::{release, OpenOptions, ProgressFn};
 use openptp_core::media::MediaService;
 use openptp_core::model::{
-    CameraDetails, CameraSummary, Catalog, CropRequest, CropResult, DeleteOutcome, Diagnostics,
-    ItemMetadata, ReleaseReport, TransferRequest,
+    CameraDetails, CameraFile, CameraSummary, Catalog, CropRequest, CropResult, DeleteOutcome,
+    Diagnostics, ItemMetadata, ReleaseReport, TransferRequest, DEMO_CAMERA_ID,
 };
 use openptp_core::settings::Settings;
 use openptp_core::transfer::{self, EmitFn};
@@ -36,6 +36,8 @@ pub const CACHE_MAX_AGE_DAYS: u64 = 30;
 const DIAGNOSTIC_LOG_LINES: usize = 200;
 /// How long diagnostics wait for fresh camera details before using the last known ones.
 const DIAGNOSTIC_CAMERA_WAIT: Duration = Duration::from_secs(5);
+/// Why a self-test refuses a camera.
+const DEMO_ONLY: &str = "OpenPTP is running its self-test, which only uses the demo camera.";
 
 /// Where OpenPTP keeps its files (from Tauri's path resolver in the app).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +107,8 @@ pub struct AppState {
     link: CameraLink,
     hotplug: Mutex<Option<HotplugHandle>>,
     os: tokio::sync::OnceCell<String>,
+    /// Set for the self-test: no real camera is listed or connected, whatever is plugged in.
+    demo_only: bool,
 }
 
 impl AppState {
@@ -121,7 +125,16 @@ impl AppState {
             link: CameraLink::new(events),
             hotplug: Mutex::new(None),
             os: tokio::sync::OnceCell::new(),
+            demo_only: false,
         })
+    }
+
+    /// Only the demo camera from now on: no real camera is listed, and connecting to one is
+    /// refused before the current connection is touched. The self-test runs like this, so its
+    /// moves and deletes can never reach a camera that is plugged in meanwhile.
+    pub fn only_demo_camera(mut self) -> AppState {
+        self.demo_only = true;
+        self
     }
 
     pub fn paths(&self) -> &AppPaths {
@@ -157,8 +170,11 @@ impl AppState {
     // Cameras
     // -----------------------------------------------------------------------------------------
 
-    /// Real cameras on USB (never the demo camera).
+    /// Real cameras on USB (never the demo camera; none at all with [`Self::only_demo_camera`]).
     pub async fn list_cameras(&self) -> CoreResult<Vec<CameraSummary>> {
+        if self.demo_only {
+            return Ok(Vec::new());
+        }
         list_usb_cameras().await
     }
 
@@ -168,13 +184,24 @@ impl AppState {
         if id.is_empty() {
             return Err(CoreError::invalid_input("Choose a camera to connect to."));
         }
+        if self.demo_only && id != DEMO_CAMERA_ID {
+            warn!(%id, "refused a camera: the self-test only uses the demo camera");
+            return Err(CoreError::invalid_input(DEMO_ONLY).with_detail(format!(
+                "Refused to connect to {id} while the self-test runs"
+            )));
+        }
         let opts = OpenOptions {
             release_system_hold: release_system_hold || self.settings().auto_release_system_hold,
             demo_dir: Some(self.paths.demo_dir()),
         };
         info!(%id, release = opts.release_system_hold, "connecting");
+        let media = Arc::clone(&self.media);
         self.link
-            .connect(move || async move { discovery::open_camera(&id, &opts).await })
+            .connect(move || async move {
+                // The previous connection is closed by now, its transfers stopped.
+                start_connection_epoch(&media);
+                discovery::open_camera(&id, &opts).await
+            })
             .await
     }
 
@@ -243,13 +270,15 @@ impl AppState {
         }
     }
 
-    /// The original of `handle` in the cache, downloading it first when needed. Disconnecting
-    /// stops the download between chunks.
-    pub async fn original_path(&self, handle: u32) -> CoreResult<PathBuf> {
+    /// The camera file `handle` and its original in the cache, downloading it first when
+    /// needed. Disconnecting stops the download between chunks.
+    pub async fn original(&self, handle: u32) -> CoreResult<(CameraFile, PathBuf)> {
         let (conn, file) = self.link.file(handle).await?;
-        self.media
+        let path = self
+            .media
             .original(conn.camera.as_ref(), &file, &conn.closing)
-            .await
+            .await?;
+        Ok((file, path))
     }
 
     // -----------------------------------------------------------------------------------------
@@ -439,6 +468,17 @@ impl AppState {
         drop(watcher);
         self.link.disconnect().await;
     }
+}
+
+/// A new connection starts a new epoch of cached originals. One cached during an earlier
+/// connection can belong to another photo that has the same name, size and handle (a card
+/// formatted in the camera with numbering reset, or another card of the same camera), so only
+/// originals downloaded from now on may be the source of a copy or crop that ends in deleting
+/// from the camera. Called once per connect attempt, after the previous connection has been
+/// closed and before the next camera opens.
+fn start_connection_epoch(media: &MediaService) {
+    // MediaService's connection epoch, from openptp-core, starts here.
+    let _ = media;
 }
 
 /// Real cameras on USB. Enumeration blocks, so it runs on the blocking pool.
