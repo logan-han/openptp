@@ -1,10 +1,12 @@
 # OpenPTP architecture
 
-OpenPTP is a desktop app (macOS + Linux) for getting photos off a USB camera, built for the Ricoh GR IV: browse what's on the camera, preview, **move** (copy, verify, delete), delete bad shots in place, and crop before saving. Think OpenMTP, but for PTP cameras.
+OpenPTP is a desktop app (macOS + Linux) for getting photos off any camera that speaks PTP or MTP over USB: browse what's on the camera, preview, **move** (copy, verify, delete), delete bad shots in place, and crop before saving. Think OpenMTP, but for cameras.
+
+It was developed against the Ricoh GR IV, whose USB quirks are collected in [Device notes: Ricoh GR IV](#device-notes-ricoh-gr-iv). The code handles each quirk by what a camera does, not by which model it is, so every camera that behaves the same way gets the same treatment ([Talking to cameras](#talking-to-cameras)).
 
 ## Why this exists
 
-The GR IV has no USB mass-storage mode. It speaks PTP (Picture Transfer Protocol, with MTP extensions in "MTP" mode) over a USB Still Image interface. Windows has a full MTP shell integration; macOS only offers Image Capture/Photos (via `ptpcamerad`), and Linux relies on gvfs/KIO, which are flaky with this camera (libmtp issue #392: DNG transfers fail in MTP mode).
+Many cameras have no USB mass-storage mode. They speak PTP (Picture Transfer Protocol), often with MTP extensions, over a USB Still Image interface, or MTP over a vendor-specific one. Windows has a full MTP shell integration; macOS only offers Image Capture/Photos (via `ptpcamerad`), and Linux relies on gvfs/KIO, which can be slow and flaky (libmtp issue #392, for example: DNG transfers from the GR IV fail in MTP mode).
 
 ## Stack
 
@@ -71,25 +73,39 @@ e2e/                  Playwright tests against the mock backend
 - **Commands**: `src-tauri/src/commands.rs`. Tauri maps snake_case args to camelCase in JS. Errors reject with `ApiError` (`{kind, message, detail}`).
 - **Events**: `cameras-changed` (payload `CameraSummary[]`), `camera-disconnected` (`{id, reason}`).
 - **Streaming**: `load_catalog` and `start_transfer` take a Tauri `Channel` for progress.
-- **Catalogue**: `load_catalog([])` lists every media storage; the UI asks for a hidden storage (the GR's licence store) by id when it is opened. `Catalog.storages` always lists every storage with fresh free space. The app keeps the files of the latest listing of each storage, so commands and media URLs work for every tile the UI shows.
+- **Catalogue**: `load_catalog([])` lists every media storage; the UI asks for a hidden storage (one that holds no photos, such as the read-only licence store on some GR cameras) by id when it is opened. `Catalog.storages` always lists every storage with fresh free space. The app keeps the files of the latest listing of each storage, so commands and media URLs work for every tile the UI shows.
 - **Failures**: `FileFailure` carries `kind`, `message` and `detail` like `CoreError`. `TransferOutcome.failures` explains every `failed` and every `copiedNotDeleted` file.
 - **Media URLs**: `openptp://localhost/<session>/thumb/<handle>?v=<cache buster>` and `.../preview/...` (`http://openptp.localhost/...` on webviews that need it). Session numbers start from the Unix time in milliseconds and go up on every connect, so URLs never repeat across connects or launches and the webview never shows a stale image. `v` (the UI uses `<size>-<filename>`) is opaque: it is never parsed or validated, and the viewer appends `~retryN` to force a fresh request.
   - 200 `image/jpeg` with `Cache-Control: max-age=31536000, immutable`.
   - 404 when there is no picture (the UI shows a placeholder), 409 for an old session, 503 when disconnected, 400 for a path that isn't a media URL, 405 for a method other than GET or HEAD, 500 otherwise.
   - Failures carry a short plain-text body and `Cache-Control: no-store`, so the webview asks again next time. Every response has `Access-Control-Allow-Origin: *`.
 
-## Ricoh GR IV facts (from libgphoto2 PRs #1305/#1306 and libmtp #392)
+## Talking to cameras
+
+What every camera gets, whatever its make. The [device notes](#device-notes-ricoh-gr-iv) record where these rules came from.
+
+- **Finding cameras**: `mtp-rs` lists USB devices with a Still Image interface (class 06/01/01) or an MTP one: vendor class 0xFF with subclass 01 and protocol 01, an interface named "MTP", or a vendor-specific interface with the MTP endpoint layout (bulk in, bulk out, interrupt in).
+- **Capabilities** come from DeviceInfo.OperationsSupported on every connect, never from the model. **Always gate delete/move on DeleteObject (0x100B)** and explain when the camera can't delete over USB. Downloads use GetPartialObject (0x101B) or GetPartialObject64 (0x95C1) when the camera has one, and thumbnails can fall back to GetThumb (0x100A).
+- **GetObjectHandles parent argument**: by the PTP spec `0x00000000` means "all objects in the store, ignoring hierarchy" and `0xFFFFFFFF` means "root only". Android (MTP) treats `0` as root. `mtp-rs`'s `get_object_handles(storage, None, None)` sends `0` and documents it Android-style ("root only"), while `Some(ObjectHandle::ALL)` sends `0xFFFFFFFF` ("recursive" in its docs, root on a PTP camera). The catalogue walk must not depend on either reading: list with `0`, read every ObjectInfo, rebuild the tree from ParentObject, and recurse into every association it hasn't expanded, de-duplicating handles and guarding against cycles.
+- **Root objects**: cameras give the ParentObject of a root object as `0`, `0xFFFFFFFF`, the storage id or the object's own handle. The walk normalises all of them to `0`.
+- **Storages**: storage ids with an empty low half (an empty card slot) are skipped. Stores are labelled "SD card" or "Internal memory" when the camera's description allows. A store that holds no photos (a read-only licence store, say) has `is_media: false` and stays hidden unless `Settings::show_hidden_storages`.
+- **Thumbnails**: read the head of the file first (128 KiB of a JPEG, 256 KiB of a DNG or other TIFF-based RAW file) for EXIF and an embedded thumbnail, and only then ask the camera for GetThumb.
+- **Stuck sessions**: if a host process died mid data phase, the camera can keep pushing the rest, and every reply is one transaction late. `mtp-rs` drains leftover data on OpenSession (#43). If a session still won't open, OpenPTP sends the Still Image class Device Reset request (0x66), resets the USB port and tries once more.
+
+## Device notes: Ricoh GR IV
+
+The camera OpenPTP was developed against, from libgphoto2 PRs #1305/#1306 and libmtp #392, with two notes on the GR III. The rules in [Talking to cameras](#talking-to-cameras) cover each quirk.
 
 - USB `25fb:2123`, one interface, class 06/01/01 (Still Image), bulk OUT 0x01, bulk IN 0x81, interrupt IN 0x82, 512-byte packets (USB 2.0 High Speed). Firmware 1.11 seen in the field.
 - Has a USB connection setting (MTP or PTP); both present the same Still Image interface.
 - Storages: internal memory (53 GB, e.g. `0x00080001`), SD card (`0x00010001`), and on the GR III a read-only "Software License" store (generic hierarchical) that is not media.
 - Files live in `DCIM/1xxRICOH/` (e.g. `R0001234.JPG`, `R0001234.DNG`, `.MOV`). One user had 1,910 files in internal memory.
-- **Root objects report ParentObject = 0xFFFFFFFF** (the "ask for root" sentinel) instead of 0. Normalise to 0.
-- **Refuses the class Device Reset request (0x66)** with a pipe error. If a host process died mid data phase, the camera keeps pushing the rest, and every reply is one transaction late. `mtp-rs` drains leftover data on OpenSession (#43). A USB port reset is the last resort.
-- **macOS `ptpcamerad`** claims the interface at plug-in and starts cataloguing. SIP prevents unloading it; `killall -9 ptpcamerad` works without root, and launchd relaunches it about 1 s later. Killing it mid-catalogue is exactly what strands a data phase.
-- **GetObjectHandles parent argument**: by the PTP spec `0x00000000` means "all objects in the store, ignoring hierarchy" and `0xFFFFFFFF` means "root only". Android (MTP) treats `0` as root. `mtp-rs`'s `get_object_handles(storage, None, None)` sends `0` and documents it Android-style ("root only"), while `Some(ObjectHandle::ALL)` sends `0xFFFFFFFF` ("recursive" in its docs, root on a PTP camera). On the GR IV, `ptpcamerad`'s listing returned 1,912 handles for 1,910 files + `DCIM` + `102RICOH`, so a flat listing works. The catalogue walk must not depend on either reading: list, read every ObjectInfo, rebuild the tree from ParentObject, and recurse into every association it hasn't expanded, de-duplicating handles and guarding against cycles.
-- A GR DNG keeps a 256x171 RGB thumbnail in IFD0 (about 131 KB), so the thumbnail pipeline reads the first 256 KiB of RAW files (128 KiB of JPEGs) before asking the camera for GetThumb.
-- The GR III (MTP mode) did *not* list DeleteObject (0x100B) or SendObject. **Always gate delete/move on DeviceInfo.OperationsSupported** and explain when the camera can't delete over USB. GetPartialObject (0x101B) and GetThumb (0x100A) were supported.
+- **Root objects report ParentObject = 0xFFFFFFFF** (the "ask for root" sentinel) instead of 0.
+- **Refuses the class Device Reset request (0x66)** with a pipe error. If a host process died mid data phase, the camera keeps pushing the rest, and every reply is one transaction late, so only draining or a USB port reset clears it.
+- **Killing `ptpcamerad` mid-catalogue** (see [Platform notes](#platform-notes)) is exactly what strands a data phase on this camera.
+- **GetObjectHandles follows the PTP spec**: `ptpcamerad`'s listing returned 1,912 handles for 1,910 files + `DCIM` + `102RICOH`, so a flat listing with parent `0` works.
+- A GR DNG keeps a 256x171 RGB thumbnail in IFD0 (about 131 KB), which is why the thumbnail pipeline reads the first 256 KiB of RAW files.
+- The GR III (MTP mode) did *not* list DeleteObject (0x100B) or SendObject, so it can't delete over USB. GetPartialObject (0x101B) and GetThumb (0x100A) were supported.
 
 ## Data safety rules
 
@@ -106,13 +122,13 @@ PTP is one transaction at a time. `mtp-rs` sessions serialise operations interna
 
 ## Platform notes
 
-- **macOS**: exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera and connect" (stops `ptpcamerad` and retries the open in a tight loop), or does it every time with the auto-release setting. `UsbExclusiveOwner` in the IORegistry names the holder.
-- **Linux**: permission errors need a udev rule (`packaging/linux/60-openptp-camera.rules`, installed by the .deb/.rpm). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let OpenPTP stop `gvfsd-gphoto2`/`gvfsd-mtp`. Tauri names Linux packages after the product name in kebab case ("OpenPTP" would be `open-ptp`), so `src-tauri/tauri.linux.conf.json` sets it to `openptp` for Linux and `packaging/linux/openptp.desktop` keeps the menu entry named OpenPTP.
+- **macOS**: `ptpcamerad` claims a camera's Still Image interface at plug-in and starts cataloguing. SIP prevents unloading it; `killall -9 ptpcamerad` works without root, and launchd relaunches it about 1 s later. Exclusive-access errors (`mtp_rs` `is_exclusive_access()`) mean `ptpcamerad` holds the camera. The UI explains this and offers "Release camera and connect" (stops `ptpcamerad` and retries the open in a tight loop), or does it every time with the auto-release setting. `UsbExclusiveOwner` in the IORegistry names the holder.
+- **Linux**: permission errors need a udev rule (`packaging/linux/60-openptp-camera.rules`, installed by the .deb/.rpm). For a camera that rule doesn't match, the error's detail carries a one-line rule for the camera's USB vendor id (`release::linux_permission_help`). Busy errors usually mean gvfs/KIO mounted the camera: unmount it in the file manager, or let OpenPTP stop `gvfsd-gphoto2`/`gvfsd-mtp`. Tauri names Linux packages after the product name in kebab case ("OpenPTP" would be `open-ptp`), so `src-tauri/tauri.linux.conf.json` sets it to `openptp` for Linux and `packaging/linux/openptp.desktop` keeps the menu entry named OpenPTP.
 - **Logs** go to Tauri's app log folder for `life.han.openptp` (`~/Library/Logs/life.han.openptp/` on macOS, `~/.local/share/life.han.openptp/logs/` on Linux): `openptp.log.YYYY-MM-DD`, one per UTC day, 14 kept.
 
 ## Testing without a camera
 
-- `MockCamera` + `demo.rs` give a realistic fake GR IV for Rust tests and the in-app demo camera.
+- `MockCamera` + `demo.rs` give a realistic fake camera for Rust tests and the in-app demo camera, "OpenPTP Demo Camera", with neutral sample photos.
 - `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives.
 - `OPENPTP_SELFTEST=<report.json>` runs the real app (backend, webview, IPC, `openptp://`, CSP) through the demo camera in temporary folders and quits with the result; `scripts/linux-selftest.sh` does it on Linux in Docker. See "Self-test" in `docs/DEVELOPMENT.md`.
 - `cargo run -p openptp-core --example probe` is the first thing to run against real hardware.

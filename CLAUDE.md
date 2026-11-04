@@ -1,6 +1,6 @@
 # OpenPTP
 
-Tauri 2 app (Rust + React/TS) to move, cull and crop photos on PTP/MTP cameras (Ricoh GR IV first) on macOS and Linux. Read `docs/ARCHITECTURE.md` before changing anything.
+Tauri 2 app (Rust + React/TS) to move, cull and crop photos on any PTP/MTP camera on macOS and Linux. Read `docs/ARCHITECTURE.md` before changing anything.
 
 ## Commands
 
@@ -14,6 +14,7 @@ Tauri 2 app (Rust + React/TS) to move, cull and crop photos on PTP/MTP cameras (
 ## Conventions
 
 - Australian English in UI text, docs and comments. No em-dashes.
+- Camera-neutral: UI copy, docs, demo content and behaviour never single out one brand. Device-specific facts go in the device notes in `docs/ARCHITECTURE.md`; handle a quirk by what the camera does, not by its model.
 - `crates/openptp-core/src/model.rs` + `settings.rs` are the source of truth for types; keep `src/lib/types.ts` in sync.
 - UI colours, spacing and type come from `src/styles/tokens.css` variables only.
 - User-facing errors: plain sentences in `CoreError.message`, technical detail in `CoreError.detail`.
