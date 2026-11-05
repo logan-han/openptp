@@ -510,8 +510,10 @@ impl Transport for FakeTransport {
         let code = word(6);
         let tx_id = u32::from_le_bytes([data[8], data[9], data[10], data[11]]);
         let params: Vec<u32> = data[12..]
-            .chunks_exact(4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|b| u32::from_le_bytes(*b))
             .collect();
         state.log.push(code);
         let (payload, response, response_params) = state.answer(code, &params);

@@ -598,8 +598,8 @@ fn pattern(width: u32, height: u32, seed: u32) -> Vec<u8> {
     let column_t: Vec<usize> = (0..w).map(|x| x * 255 / (w - 1).max(1)).collect();
     for (y, row) in px.chunks_exact_mut(w * 3).enumerate() {
         let row_t = y * 255 / (h - 1).max(1);
-        for (p, ct) in row.chunks_exact_mut(3).zip(&column_t) {
-            p.copy_from_slice(&lut[(ct + row_t) / 2]);
+        for (p, ct) in row.as_chunks_mut::<3>().0.iter_mut().zip(&column_t) {
+            *p = lut[(ct + row_t) / 2];
         }
     }
 
@@ -626,7 +626,7 @@ fn pattern(width: u32, height: u32, seed: u32) -> Vec<u8> {
     let tile: Vec<i16> = (0..64 * 64).map(|_| (rng.next() % 17) as i16 - 8).collect();
     for (y, row) in px.chunks_exact_mut(w * 3).enumerate() {
         let tile_row = &tile[(y % 64) * 64..(y % 64) * 64 + 64];
-        for (x, p) in row.chunks_exact_mut(3).enumerate() {
+        for (x, p) in row.as_chunks_mut::<3>().0.iter_mut().enumerate() {
             let n = tile_row[x % 64];
             for v in p {
                 *v = (i16::from(*v) + n).clamp(0, 255) as u8;
@@ -652,9 +652,8 @@ fn fill_block(
     colour: [u8; 3],
 ) {
     for y in y0..y0 + bh {
-        for p in px[(y * w + x0) * 3..(y * w + x0 + bw) * 3].chunks_exact_mut(3) {
-            p.copy_from_slice(&colour);
-        }
+        let row = &mut px[(y * w + x0) * 3..(y * w + x0 + bw) * 3];
+        row.as_chunks_mut::<3>().0.fill(colour);
     }
 }
 
