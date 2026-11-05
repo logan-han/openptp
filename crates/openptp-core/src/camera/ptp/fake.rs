@@ -2,7 +2,8 @@
 //! end: real PTP containers go through `mtp-rs`'s session and this answers them the way a
 //! camera does. It has the quirks from the device notes in `ptp.rs`: one flat listing for
 //! parent 0, ParentObject 0xFFFFFFFF for objects in the root (both as on the Ricoh GR IV) and
-//! a read-only licence store that holds no photos.
+//! a read-only licence store that holds no photos. GetObjectPropList (MTP) answers one
+//! property at a time when the scripted operations list it (`State::with_operation(0x9805)`).
 //!
 //! By default each read hands over whole containers. With `State::usb_packet` set it behaves
 //! like a USB bulk endpoint instead: containers go out in packets of that size, one that fills
@@ -38,6 +39,7 @@ const OBJECT_WRITE_PROTECTED: u16 = 0x200D;
 const NO_THUMBNAIL_PRESENT: u16 = 0x2010;
 const TRANSACTION_CANCELLED: u16 = 0x201F;
 const DEVICE_PROP_NOT_SUPPORTED: u16 = 0x200A;
+const INVALID_OBJECT_PROP_CODE: u16 = 0xA801;
 
 #[derive(Debug, Clone)]
 pub(crate) struct FakeObject {
@@ -93,6 +95,12 @@ pub(crate) struct State {
     pub unplugged: bool,
     /// Operation codes received, in order.
     pub log: Vec<u16>,
+    /// Handles GetObjectInfo was asked about, in order.
+    pub info_reads: Vec<u32>,
+    /// Object properties GetObjectPropList refuses (InvalidObjectPropCode).
+    pub prop_list_refused: Vec<u16>,
+    /// (handle, property) values GetObjectPropList leaves out of its answers.
+    pub prop_list_left_out: Vec<(u32, u16)>,
     /// Transfers cancelled with the Still Image class request.
     pub cancels: u32,
     /// Behave like a USB bulk endpoint with this packet size (see the module docs).
@@ -181,6 +189,9 @@ impl State {
             cancelled_by_camera: Vec::new(),
             unplugged: false,
             log: Vec::new(),
+            info_reads: Vec::new(),
+            prop_list_refused: Vec::new(),
+            prop_list_left_out: Vec::new(),
             cancels: 0,
             usb_packet: None,
             split_header: false,
@@ -192,6 +203,13 @@ impl State {
 
     pub fn without_operation(mut self, code: u16) -> State {
         self.operations.retain(|op| *op != code);
+        self
+    }
+
+    pub fn with_operation(mut self, code: u16) -> State {
+        if !self.operations.contains(&code) {
+            self.operations.push(code);
+        }
         self
     }
 
@@ -300,6 +318,7 @@ impl State {
             }
             // GetObjectInfo
             0x1008 => {
+                self.info_reads.push(param(0));
                 if self.undescribable.contains(&param(0)) {
                     return (None, GENERAL_ERROR, Vec::new());
                 }
@@ -343,6 +362,31 @@ impl State {
                 u64::from(param(1)) | u64::from(param(2)) << 32,
                 param(3),
             ),
+            // GetObjectPropList(handle, format, property, group, depth): one property of one
+            // object, or of every object for handle 0xFFFFFFFF.
+            0x9805 => {
+                let (handle, property) = (param(0), param(2) as u16);
+                if self.prop_list_refused.contains(&property) {
+                    return (None, INVALID_OBJECT_PROP_CODE, Vec::new());
+                }
+                let handles: Vec<u32> = if handle == ROOT_SENTINEL {
+                    self.objects.keys().copied().collect()
+                } else if self.objects.contains_key(&handle) {
+                    vec![handle]
+                } else {
+                    return (None, INVALID_OBJECT_HANDLE, Vec::new());
+                };
+                let elements: Vec<Vec<u8>> = handles
+                    .into_iter()
+                    .filter(|h| !self.prop_list_left_out.contains(&(*h, property)))
+                    .map(|h| prop_element(h, &self.objects[&h], property))
+                    .collect();
+                let mut buf = (elements.len() as u32).to_le_bytes().to_vec();
+                for element in elements {
+                    buf.extend(element);
+                }
+                (Some(buf), OK, Vec::new())
+            }
             _ => (None, OPERATION_NOT_SUPPORTED, Vec::new()),
         }
     }
@@ -428,14 +472,44 @@ fn storage_info(storage: &FakeStorage) -> Vec<u8> {
     buf
 }
 
-fn object_info(object: &FakeObject) -> Vec<u8> {
-    let format: u16 = if object.folder {
+/// The object's format code: an association, EXIF/JPEG, or undefined.
+fn format_code(object: &FakeObject) -> u16 {
+    if object.folder {
         0x3001
     } else if object.name.ends_with(".JPG") {
         0x3801
     } else {
         0x3000
+    }
+}
+
+/// One GetObjectPropList element: `property` of the object `handle`, typed as MTP says. A
+/// property the camera doesn't know is data type Undefined with no value.
+fn prop_element(handle: u32, object: &FakeObject, property: u16) -> Vec<u8> {
+    const UINT16: u16 = 0x0004;
+    const UINT32: u16 = 0x0006;
+    const UINT64: u16 = 0x0008;
+    const STRING: u16 = 0xFFFF;
+    let (data_type, value) = match property {
+        0xDC01 => (UINT32, object.storage.to_le_bytes().to_vec()),
+        0xDC02 => (UINT16, format_code(object).to_le_bytes().to_vec()),
+        0xDC03 => (UINT16, u16::from(object.protected).to_le_bytes().to_vec()),
+        0xDC04 => (UINT64, (object.data.len() as u64).to_le_bytes().to_vec()),
+        0xDC07 => (STRING, ptp_string(&object.name)),
+        0xDC08 => (STRING, ptp_string("20261104T101530")),
+        0xDC09 => (STRING, ptp_string("20261104T101531")),
+        0xDC0B => (UINT32, object.parent.to_le_bytes().to_vec()),
+        _ => (0x0000, Vec::new()),
     };
+    let mut buf = handle.to_le_bytes().to_vec();
+    buf.extend(property.to_le_bytes());
+    buf.extend(data_type.to_le_bytes());
+    buf.extend(value);
+    buf
+}
+
+fn object_info(object: &FakeObject) -> Vec<u8> {
+    let format = format_code(object);
     let thumb_len = object.thumb.as_ref().map_or(0, |t| t.len() as u32);
     let size = object
         .reported_size

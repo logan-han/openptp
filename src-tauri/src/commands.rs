@@ -67,7 +67,9 @@ pub async fn camera_details(state: State<'_, AppState>) -> CmdResult<Option<Came
 
 /// Enumerate `storage_ids` (all media storages when empty), build items with the current
 /// pairing setting, remember the files for media URLs, and stream progress (at most ten
-/// updates a second). `Catalog::storages` lists every storage on the camera.
+/// updates a second) with the items read so far (`CatalogProgress::new_items`, every one
+/// delivered). `Catalog::storages` lists every storage on the camera; the returned `Catalog`
+/// replaces the streamed items.
 #[tauri::command]
 pub async fn load_catalog(
     state: State<'_, AppState>,

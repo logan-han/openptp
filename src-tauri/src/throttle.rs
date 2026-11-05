@@ -2,17 +2,20 @@
 //!
 //! Every message on a Tauri channel is a script evaluation in the webview, and the camera
 //! layer reports progress for every folder (the mock camera even more often), so a camera with
-//! thousands of files would flood the UI with updates nobody can read.
+//! thousands of files would flood the UI with updates nobody can read. Messages that carry
+//! items are another matter: the UI needs every one of them, and the catalogue already sends
+//! them in batches.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use openptp_core::model::CatalogProgress;
 
-/// At most this many catalogue progress messages per second reach the UI.
+/// At most this many progress-only messages per second reach the UI.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Lets through the first update of each storage, then at most one per interval.
+/// Lets through the first update of each storage and every update with items, and otherwise
+/// at most one per interval.
 #[derive(Debug)]
 pub struct ProgressThrottle {
     interval: Duration,
@@ -34,12 +37,14 @@ impl ProgressThrottle {
 
     fn admit_at(&self, progress: &CatalogProgress, now: Instant) -> bool {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
-        let send = match *last {
-            None => true,
-            Some((storage_id, sent_at)) => {
-                storage_id != progress.storage_id || now.duration_since(sent_at) >= self.interval
-            }
-        };
+        let send = !progress.new_items.is_empty()
+            || match *last {
+                None => true,
+                Some((storage_id, sent_at)) => {
+                    storage_id != progress.storage_id
+                        || now.duration_since(sent_at) >= self.interval
+                }
+            };
         if send {
             *last = Some((progress.storage_id, now));
         }
@@ -49,14 +54,43 @@ impl ProgressThrottle {
 
 #[cfg(test)]
 mod tests {
+    use openptp_core::model::{CameraFile, FileFormat, PhotoItem};
+
     use super::*;
 
     fn progress(storage_id: u32, scanned: u32) -> CatalogProgress {
-        CatalogProgress {
+        CatalogProgress::scanning(
             storage_id,
             scanned,
-            folders_scanned: 1,
-            current_folder: Some("DCIM/100MEDIA".into()),
+            1,
+            Some("DCIM/100MEDIA".into()),
+            Some(100),
+        )
+    }
+
+    fn with_item(storage_id: u32, scanned: u32) -> CatalogProgress {
+        let file = CameraFile {
+            handle: scanned,
+            storage_id,
+            parent: 0,
+            folder: "DCIM/100MEDIA".into(),
+            filename: format!("IMG_{scanned:04}.JPG"),
+            format: FileFormat::Jpeg,
+            size: 1,
+            captured_at: None,
+            modified_at: None,
+            width: None,
+            height: None,
+            protected: false,
+            has_thumbnail: true,
+        };
+        let item = openptp_core::catalog::build_items(&[file], Default::default())
+            .pop()
+            .unwrap();
+        let items: Vec<PhotoItem> = vec![item];
+        CatalogProgress {
+            new_items: items,
+            ..progress(storage_id, scanned)
         }
     }
 
@@ -80,6 +114,18 @@ mod tests {
         assert!(throttle.admit_at(&progress(0x0001_0001, 10), start));
         assert!(throttle.admit_at(&progress(0x0008_0001, 1), start + Duration::from_millis(1)));
         assert!(!throttle.admit_at(&progress(0x0008_0001, 2), start + Duration::from_millis(2)));
+    }
+
+    #[test]
+    fn items_always_get_through() {
+        let throttle = ProgressThrottle::new(Duration::from_secs(10));
+        let start = Instant::now();
+        assert!(throttle.admit_at(&progress(1, 1), start));
+        for n in 2..10 {
+            assert!(throttle.admit_at(&with_item(1, n), start + Duration::from_millis(n.into())));
+        }
+        // Progress alone waits for the interval again, counted from the last message sent.
+        assert!(!throttle.admit_at(&progress(1, 11), start + Duration::from_millis(20)));
     }
 
     #[test]

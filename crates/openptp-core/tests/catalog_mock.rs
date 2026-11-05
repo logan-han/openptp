@@ -139,7 +139,7 @@ async fn deleting_a_file_splits_its_pair() {
     let jpeg = cam
         .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.JPG")
         .unwrap();
-    cam.delete(jpeg).await.unwrap();
+    cam.delete(&cam.file(jpeg).unwrap()).await.unwrap();
 
     let items = build_items(
         &all_files(&cam).await,

@@ -4,18 +4,31 @@
 //! By the PTP spec a parent of 0 lists every object in the store and 0xFFFFFFFF lists the root
 //! only, while Android reads 0 as the root. Cameras that follow the spec answer with one flat
 //! listing of all their objects, and some report 0xFFFFFFFF as the ParentObject of root
-//! objects (the Ricoh GR IV does both). So the walk lists with 0, reads every ObjectInfo once,
-//! then lists each folder it hasn't expanded yet. Handles it has already read are skipped, so
-//! on a flat-listing camera each folder costs one GetObjectHandles and no extra ObjectInfo
-//! reads, and on Android the same loop does the recursion.
+//! objects (the Ricoh GR IV does both). So the walk starts from one listing with 0
+//! ([`list_root`], taken first so the reconnect cache can fingerprint it) and reads the
+//! ObjectInfo of everything it lists newest first: in descending handle order, since cameras
+//! hand out handles as files are written (on the Ricoh GR IV a handle carries the file
+//! number). Each file goes to the sink as soon as it is read, with its folder path: a parent
+//! folder that hasn't been read yet is read right then.
+//!
+//! Then it lists each folder that no listed object names as its parent, and reads what that
+//! listing adds, until there is none left. On a flat-listing camera every folder with
+//! something in it is named by a listed object, so the first listing is the only one (an
+//! empty folder costs one GetObjectHandles more); on a camera that lists the root only, the
+//! same loop recurses one level at a time. Handles already read are never read again, and a
+//! folder is listed at most once.
+//!
+//! With GetObjectPropList (MTP) the camera can describe every object in a few transactions
+//! (`ObjectSource::bulk`, see `prop_list`); an object that answer leaves out is read with
+//! GetObjectInfo as usual.
 
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
 use mtp_rs::ptp::{DateTime, ObjectInfo, ProtectionStatus};
 use tracing::{debug, warn};
 
-use crate::camera::ProgressFn;
+use crate::camera::ListSink;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::{CameraFile, CatalogProgress, FileFormat};
 
@@ -30,15 +43,26 @@ const ROOT: u32 = 0;
 pub(crate) const MAX_DEPTH: u32 = 32;
 /// Report progress at least this often while reading ObjectInfos.
 const PROGRESS_EVERY: u32 = 50;
+/// Files described without a transaction in between (a bulk answer) reach the sink in groups
+/// of at most this many.
+const SINK_BATCH: usize = 50;
 
-/// The two PTP operations the walk needs. Implemented over a live session, and by fakes in tests.
+/// The PTP operations the walk needs. Implemented over a live session, and by fakes in tests.
 #[async_trait]
 pub(crate) trait ObjectSource: Send + Sync {
     /// GetObjectHandles(storage, any format, parent), with `parent` sent exactly as given.
     async fn handles(&self, storage_id: u32, parent: u32) -> CoreResult<Vec<u32>>;
+
     /// GetObjectInfo for one object, with the real size of objects over 4 GiB when the camera
     /// can report it.
     async fn info(&self, handle: u32) -> CoreResult<ObjectInfo>;
+
+    /// Every object's description on `storage_id`, by handle, in a few transactions when the
+    /// camera can give them that way. `Ok(None)` when it can't or the answer isn't usable;
+    /// only errors that end the walk ([`is_fatal`]) are errors.
+    async fn bulk(&self, _storage_id: u32) -> CoreResult<Option<HashMap<u32, ObjectInfo>>> {
+        Ok(None)
+    }
 }
 
 /// Counters for the debug log and tests.
@@ -46,14 +70,19 @@ pub(crate) trait ObjectSource: Send + Sync {
 pub(crate) struct WalkStats {
     /// GetObjectHandles calls that succeeded.
     pub listings: u32,
-    /// Handles returned by all listings, duplicates included.
+    /// Handles returned by all listings, repeats included.
     pub handles_listed: u32,
-    /// Handles seen again after their ObjectInfo was already read (or tried).
+    /// Handles a listing returned that an earlier one (or the same one) had already returned.
     pub duplicates: u32,
-    /// Objects whose ObjectInfo was read.
+    /// Objects whose description was read.
     pub objects: u32,
     pub folders: u32,
     pub files: u32,
+    /// Objects described by the bulk answer instead of their own GetObjectInfo.
+    pub bulk: u32,
+    /// Objects read that the first listing didn't return: listed in a folder, or read as a
+    /// parent no listing named.
+    pub outside_root: u32,
     /// Objects skipped because the camera couldn't describe them.
     pub skipped: u32,
     /// Objects the camera listed that belong to another storage.
@@ -65,10 +94,31 @@ pub(crate) struct WalkStats {
 }
 
 pub(crate) struct Walked {
+    /// In the order they were read.
     pub files: Vec<CameraFile>,
     /// Handles of the folders (associations) found, so a delete can refuse them.
     pub folders: Vec<u32>,
     pub stats: WalkStats,
+}
+
+impl Walked {
+    /// Whether the first listing returned everything the walk found and every object was
+    /// described: a fingerprint of that listing then covers the whole storage, so the result
+    /// may be saved for the next connection.
+    pub fn complete(&self) -> bool {
+        self.stats.outside_root == 0 && self.stats.skipped == 0 && self.stats.depth_limited == 0
+    }
+}
+
+/// The first listing of a storage.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RootListing {
+    /// As the camera returned them.
+    pub handles: Vec<u32>,
+    /// The parent argument that gave them.
+    pub parent: u32,
+    /// GetObjectHandles calls it took.
+    pub listings: u32,
 }
 
 /// Errors that end the walk instead of skipping one object: the camera is gone, wedged or
@@ -86,26 +136,83 @@ pub(crate) fn is_fatal(err: &CoreError) -> bool {
     )
 }
 
-/// Every file (not folder) on `storage_id`. See the module docs for the algorithm.
+/// List the storage with parent 0. An empty answer may be a camera that only understands
+/// 0xFFFFFFFF, and so may a refusal: either way the root sentinel is tried next.
+pub(crate) async fn list_root(source: &dyn ObjectSource, storage: u32) -> CoreResult<RootListing> {
+    match source.handles(storage, PARENT_ANY).await {
+        Ok(handles) if !handles.is_empty() => Ok(RootListing {
+            handles,
+            parent: PARENT_ANY,
+            listings: 1,
+        }),
+        Ok(_) => match source.handles(storage, PARENT_ROOT).await {
+            Ok(handles) => Ok(RootListing {
+                parent: if handles.is_empty() {
+                    PARENT_ANY
+                } else {
+                    PARENT_ROOT
+                },
+                handles,
+                listings: 2,
+            }),
+            Err(err) if is_fatal(&err) => Err(err),
+            Err(err) => {
+                debug!(
+                    error = %err,
+                    detail = ?err.detail,
+                    "root listing with 0xFFFFFFFF failed; the storage is empty"
+                );
+                Ok(RootListing {
+                    handles: Vec::new(),
+                    parent: PARENT_ANY,
+                    listings: 1,
+                })
+            }
+        },
+        Err(err) if is_fatal(&err) => Err(err),
+        Err(err) => {
+            debug!(
+                error = %err,
+                detail = ?err.detail,
+                "the camera refused parent 0; listing the root with 0xFFFFFFFF"
+            );
+            let handles = source.handles(storage, PARENT_ROOT).await?;
+            Ok(RootListing {
+                handles,
+                parent: PARENT_ROOT,
+                listings: 1,
+            })
+        }
+    }
+}
+
+/// Every file (not folder) on `storage_id`, starting from `root` ([`list_root`]), reported
+/// to `sink` as it is read. See the module docs for the algorithm.
 pub(crate) async fn walk_storage(
     source: &dyn ObjectSource,
     storage_id: u32,
-    progress: ProgressFn<'_>,
+    root: RootListing,
+    sink: &dyn ListSink,
 ) -> CoreResult<Walked> {
     Walker {
         source,
         storage_id,
-        progress,
+        sink,
         nodes: HashMap::new(),
         order: Vec::new(),
         attempted: HashSet::new(),
+        listed: HashSet::new(),
+        in_root: HashSet::new(),
+        covered: HashSet::new(),
         expanded: HashSet::new(),
-        queue: VecDeque::new(),
+        unlisted_reads: 0,
+        bulk: None,
+        pending: Vec::new(),
         first_failure: None,
         listing_folder: None,
         stats: WalkStats::default(),
     }
-    .run()
+    .run(root)
     .await
 }
 
@@ -129,16 +236,26 @@ struct Node {
 struct Walker<'a> {
     source: &'a dyn ObjectSource,
     storage_id: u32,
-    progress: ProgressFn<'a>,
+    sink: &'a dyn ListSink,
     nodes: HashMap<u32, Node>,
     /// Handles in the order their ObjectInfo was read, so output order is stable.
     order: Vec<u32>,
-    /// Handles whose ObjectInfo was requested, successfully or not.
+    /// Handles whose description was asked for, successfully or not.
     attempted: HashSet<u32>,
-    /// Folders whose children have been listed.
+    /// Handles any listing returned.
+    listed: HashSet<u32>,
+    /// Handles the first listing returned.
+    in_root: HashSet<u32>,
+    /// Folders a listed object names as its parent: a listing has reached inside them.
+    covered: HashSet<u32>,
+    /// Folders whose listing was decided on (listed, or too deep to list).
     expanded: HashSet<u32>,
-    /// Folders to list, with the depth their children will have.
-    queue: VecDeque<(u32, u32)>,
+    /// Objects read that no listing returned (parents), for the total.
+    unlisted_reads: u32,
+    /// What the bulk answer described and the walk hasn't used yet.
+    bulk: Option<HashMap<u32, ObjectInfo>>,
+    /// Files read and not yet passed to the sink.
+    pending: Vec<CameraFile>,
     first_failure: Option<CoreError>,
     /// Path of the folder being listed, for progress (None for the root listing).
     listing_folder: Option<String>,
@@ -146,27 +263,28 @@ struct Walker<'a> {
 }
 
 impl Walker<'_> {
-    async fn run(mut self) -> CoreResult<Walked> {
-        let root = self.list_root().await?;
-        self.stats.handles_listed += root.len() as u32;
-        self.emit(None);
-        self.ingest(root, 1).await?;
+    async fn run(mut self, root: RootListing) -> CoreResult<Walked> {
+        self.stats.listings = root.listings;
+        self.stats.root_parent = root.parent;
+        self.stats.handles_listed = u32::try_from(root.handles.len()).unwrap_or(u32::MAX);
+        let handles = self.note_listed(&root.handles);
+        self.in_root = handles.iter().copied().collect();
+        self.emit(None).await;
+        if !handles.is_empty() {
+            self.bulk = self.source.bulk(self.storage_id).await?;
+        }
+        self.ingest(handles).await?;
 
         loop {
-            while let Some((folder, depth)) = self.queue.pop_front() {
-                self.expand(folder, depth).await?;
-            }
-            // Folders some objects name as their parent but no listing returned.
-            let missing = self.missing_parents();
-            if missing.is_empty() {
+            let folders = self.folders_to_list();
+            if folders.is_empty() {
                 break;
             }
-            debug!(
-                count = missing.len(),
-                "reading parent folders the listings left out"
-            );
-            self.ingest(missing, 1).await?;
+            for folder in folders {
+                self.expand(folder).await?;
+            }
         }
+        self.flush().await;
 
         if self.nodes.is_empty() {
             if let Some(err) = self.first_failure.take() {
@@ -182,138 +300,211 @@ impl Walker<'_> {
             );
         }
         self.listing_folder = None;
-        self.emit(None);
+        self.emit(None).await;
         Ok(self.finish())
     }
 
-    async fn list_root(&mut self) -> CoreResult<Vec<u32>> {
-        let storage = self.storage_id;
-        match self.source.handles(storage, PARENT_ANY).await {
-            Ok(handles) if !handles.is_empty() => {
-                self.stats.listings += 1;
-                self.stats.root_parent = PARENT_ANY;
-                Ok(handles)
-            }
-            Ok(_) => {
-                self.stats.listings += 1;
-                self.stats.root_parent = PARENT_ANY;
-                // An empty answer may be a camera that only understands 0xFFFFFFFF.
-                match self.source.handles(storage, PARENT_ROOT).await {
-                    Ok(handles) => {
-                        self.stats.listings += 1;
-                        if !handles.is_empty() {
-                            self.stats.root_parent = PARENT_ROOT;
-                        }
-                        Ok(handles)
-                    }
-                    Err(err) if is_fatal(&err) => Err(err),
-                    Err(err) => {
-                        debug!(
-                            error = %err,
-                            detail = ?err.detail,
-                            "root listing with 0xFFFFFFFF failed; the storage is empty"
-                        );
-                        Ok(Vec::new())
-                    }
-                }
-            }
-            Err(err) if is_fatal(&err) => Err(err),
-            Err(err) => {
-                debug!(
-                    error = %err,
-                    detail = ?err.detail,
-                    "the camera refused parent 0; listing the root with 0xFFFFFFFF"
-                );
-                let handles = self.source.handles(storage, PARENT_ROOT).await?;
-                self.stats.listings += 1;
-                self.stats.root_parent = PARENT_ROOT;
-                Ok(handles)
-            }
-        }
-    }
-
-    /// Read the ObjectInfo of every handle not seen before. Children found at `depth`.
-    async fn ingest(&mut self, handles: Vec<u32>, depth: u32) -> CoreResult<()> {
-        for handle in handles {
-            // Neither sentinel is a real object handle.
+    /// Note what a listing returned: the handles not listed before, newest (highest) first.
+    /// Repeats count as duplicates; the two sentinels are never object handles.
+    fn note_listed(&mut self, handles: &[u32]) -> Vec<u32> {
+        let mut fresh = Vec::with_capacity(handles.len());
+        for &handle in handles {
             if handle == PARENT_ANY || handle == PARENT_ROOT {
                 continue;
             }
-            if !self.attempted.insert(handle) {
-                self.stats.duplicates += 1;
-                continue;
-            }
-            let info = match self.source.info(handle).await {
-                Ok(info) => info,
-                Err(err) if is_fatal(&err) => return Err(err),
-                Err(err) => {
-                    self.stats.skipped += 1;
-                    warn!(
-                        handle = format_args!("{handle:#010x}"),
-                        error = %err,
-                        detail = ?err.detail,
-                        "skipping an object the camera couldn't describe"
-                    );
-                    self.first_failure.get_or_insert(err);
-                    continue;
-                }
-            };
-            let owner = info.storage_id.0;
-            if owner != 0 && owner != self.storage_id {
-                self.stats.other_storage += 1;
-                debug!(
-                    handle = format_args!("{handle:#010x}"),
-                    storage = format_args!("{owner:#010x}"),
-                    "skipping an object from another storage"
-                );
-                continue;
-            }
-
-            let parent = normalise_parent(info.parent.0, handle, self.storage_id);
-            let folder = info.is_folder();
-            self.stats.objects += 1;
-            if folder {
-                self.stats.folders += 1;
-                if depth < MAX_DEPTH {
-                    self.queue.push_back((handle, depth + 1));
-                } else {
-                    self.stats.depth_limited += 1;
-                    warn!(
-                        handle = format_args!("{handle:#010x}"),
-                        "not expanding a folder nested {depth} levels deep"
-                    );
-                }
+            if self.listed.insert(handle) {
+                fresh.push(handle);
             } else {
-                self.stats.files += 1;
+                self.stats.duplicates += 1;
             }
-            self.nodes.insert(
-                handle,
-                Node {
-                    info,
-                    parent,
-                    folder,
-                },
-            );
-            self.order.push(handle);
+        }
+        fresh.sort_unstable_by(|a, b| b.cmp(a));
+        fresh
+    }
 
-            if folder || self.stats.objects.is_multiple_of(PROGRESS_EVERY) {
-                let path = folder_path(&self.nodes, parent, &mut HashMap::new());
-                let current = if path.is_empty() {
-                    self.listing_folder.clone()
-                } else {
-                    Some(path)
-                };
-                self.emit(current);
+    /// Read and record every handle not read before, in the order given.
+    async fn ingest(&mut self, handles: Vec<u32>) -> CoreResult<()> {
+        for handle in handles {
+            // Read already as the parent of an object before it.
+            if !self.attempted.insert(handle) {
+                continue;
+            }
+            if let Some(info) = self.read(handle).await? {
+                self.add(handle, info).await?;
             }
         }
         Ok(())
     }
 
-    /// List the children of `folder` (once) and read the new ones.
-    async fn expand(&mut self, folder: u32, depth: u32) -> CoreResult<()> {
-        if !self.expanded.insert(folder) {
-            return Ok(());
+    /// The description of one object: from the bulk answer, else GetObjectInfo. `None` when the
+    /// camera couldn't describe it or it belongs to another storage.
+    async fn read(&mut self, handle: u32) -> CoreResult<Option<ObjectInfo>> {
+        if !self.listed.contains(&handle) {
+            self.unlisted_reads += 1;
         }
+        let described = self.bulk.as_mut().and_then(|bulk| bulk.remove(&handle));
+        let info = match described {
+            Some(info) => {
+                self.stats.bulk += 1;
+                info
+            }
+            None => {
+                // The sink hears about every file read before the next transaction.
+                self.flush().await;
+                match self.source.info(handle).await {
+                    Ok(info) => info,
+                    Err(err) if is_fatal(&err) => return Err(err),
+                    Err(err) => {
+                        self.stats.skipped += 1;
+                        warn!(
+                            handle = format_args!("{handle:#010x}"),
+                            error = %err,
+                            detail = ?err.detail,
+                            "skipping an object the camera couldn't describe"
+                        );
+                        self.first_failure.get_or_insert(err);
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+        let owner = info.storage_id.0;
+        if owner != 0 && owner != self.storage_id {
+            self.stats.other_storage += 1;
+            debug!(
+                handle = format_args!("{handle:#010x}"),
+                storage = format_args!("{owner:#010x}"),
+                "skipping an object from another storage"
+            );
+            return Ok(None);
+        }
+        Ok(Some(info))
+    }
+
+    /// Record an object, read the folders above it that haven't been read (nearest first), so
+    /// its path is complete, and pass the files among them to the sink.
+    async fn add(&mut self, handle: u32, info: ObjectInfo) -> CoreResult<()> {
+        let mut parent = self.record(handle, info);
+        let mut chain = vec![handle];
+        let mut steps = 0;
+        while parent != ROOT && steps < MAX_DEPTH && self.attempted.insert(parent) {
+            steps += 1;
+            let Some(info) = self.read(parent).await? else {
+                break;
+            };
+            chain.push(parent);
+            parent = self.record(parent, info);
+        }
+        for handle in chain {
+            self.publish(handle).await;
+        }
+        Ok(())
+    }
+
+    /// Remember one object; returns its normalised parent.
+    fn record(&mut self, handle: u32, info: ObjectInfo) -> u32 {
+        let parent = normalise_parent(info.parent.0, handle, self.storage_id);
+        let folder = info.is_folder();
+        self.stats.objects += 1;
+        if folder {
+            self.stats.folders += 1;
+        } else {
+            self.stats.files += 1;
+        }
+        if !self.in_root.contains(&handle) {
+            self.stats.outside_root += 1;
+        }
+        if parent != ROOT && self.listed.contains(&handle) {
+            self.covered.insert(parent);
+        }
+        self.nodes.insert(
+            handle,
+            Node {
+                info,
+                parent,
+                folder,
+            },
+        );
+        self.order.push(handle);
+        parent
+    }
+
+    /// Pass a file to the sink (soon), and report progress per folder and every few objects.
+    async fn publish(&mut self, handle: u32) {
+        let Some(node) = self.nodes.get(&handle) else {
+            return;
+        };
+        let path = folder_path(&self.nodes, node.parent, &mut HashMap::new());
+        let folder = node.folder;
+        if !folder {
+            self.pending.push(camera_file(
+                handle,
+                self.storage_id,
+                node.parent,
+                path.clone(),
+                &node.info,
+            ));
+            if self.pending.len() >= SINK_BATCH {
+                self.flush().await;
+            }
+        }
+        if folder || self.stats.objects.is_multiple_of(PROGRESS_EVERY) {
+            let current = if path.is_empty() {
+                self.listing_folder.clone()
+            } else {
+                Some(path)
+            };
+            self.emit(current).await;
+        }
+    }
+
+    /// Folders to list next: those read but neither listed nor covered by a listing, newest
+    /// first. Each is decided on once; one nested too deep is never listed.
+    fn folders_to_list(&mut self) -> Vec<u32> {
+        let mut folders: Vec<u32> = self
+            .nodes
+            .iter()
+            .filter(|(handle, node)| {
+                node.folder && !self.expanded.contains(handle) && !self.covered.contains(handle)
+            })
+            .map(|(handle, _)| *handle)
+            .collect();
+        folders.sort_unstable_by(|a, b| b.cmp(a));
+        let mut list = Vec::with_capacity(folders.len());
+        for folder in folders {
+            self.expanded.insert(folder);
+            let depth = self.depth(folder);
+            if depth < MAX_DEPTH {
+                list.push(folder);
+            } else {
+                self.stats.depth_limited += 1;
+                warn!(
+                    handle = format_args!("{folder:#010x}"),
+                    "not expanding a folder nested {depth} levels deep"
+                );
+            }
+        }
+        list
+    }
+
+    /// How deep a folder is: 1 for one in the root. Stops at an unknown parent or a cycle.
+    fn depth(&self, folder: u32) -> u32 {
+        let mut depth = 0;
+        let mut seen = HashSet::new();
+        let mut current = folder;
+        while current != ROOT && depth <= MAX_DEPTH && seen.insert(current) {
+            depth += 1;
+            match self.nodes.get(&current) {
+                Some(node) => current = node.parent,
+                None => break,
+            }
+        }
+        depth
+    }
+
+    /// List the children of `folder` and read the new ones.
+    async fn expand(&mut self, folder: u32) -> CoreResult<()> {
+        self.flush().await;
         let children = match self.source.handles(self.storage_id, folder).await {
             Ok(children) => children,
             Err(err) if is_fatal(&err) => return Err(err),
@@ -328,30 +519,43 @@ impl Walker<'_> {
             }
         };
         self.stats.listings += 1;
-        self.stats.handles_listed += children.len() as u32;
+        self.stats.handles_listed += u32::try_from(children.len()).unwrap_or(u32::MAX);
+        let fresh = self.note_listed(&children);
+        // Objects read before a listing returned them (as parents) cover their folders now.
+        for child in &children {
+            if let Some(node) = self.nodes.get(child) {
+                if node.parent != ROOT {
+                    self.covered.insert(node.parent);
+                }
+            }
+        }
         let path = folder_path(&self.nodes, folder, &mut HashMap::new());
         self.listing_folder = (!path.is_empty()).then_some(path);
-        self.emit(self.listing_folder.clone());
-        self.ingest(children, depth).await
+        self.emit(self.listing_folder.clone()).await;
+        self.ingest(fresh).await
     }
 
-    fn missing_parents(&self) -> Vec<u32> {
-        self.nodes
-            .values()
-            .map(|node| node.parent)
-            .filter(|parent| *parent != ROOT && !self.attempted.contains(parent))
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect()
+    /// Pass the files read so far to the sink.
+    async fn flush(&mut self) {
+        if !self.pending.is_empty() {
+            let files = std::mem::take(&mut self.pending);
+            self.sink.files(files, false).await;
+        }
     }
 
-    fn emit(&self, current_folder: Option<String>) {
-        (self.progress)(CatalogProgress {
-            storage_id: self.storage_id,
-            scanned: self.stats.objects + self.stats.skipped + self.stats.other_storage,
-            folders_scanned: self.stats.folders,
-            current_folder,
-        });
+    async fn emit(&self, current_folder: Option<String>) {
+        let scanned = self.stats.objects + self.stats.skipped + self.stats.other_storage;
+        let listed = u32::try_from(self.listed.len()).unwrap_or(u32::MAX);
+        let total = listed.saturating_add(self.unlisted_reads).max(scanned);
+        self.sink
+            .progress(CatalogProgress::scanning(
+                self.storage_id,
+                scanned,
+                self.stats.folders,
+                current_folder,
+                Some(total),
+            ))
+            .await;
     }
 
     fn finish(self) -> Walked {
@@ -547,7 +751,10 @@ mod tests {
         refused_parents: HashSet<u32>,
         unreadable: HashSet<u32>,
         unplug_at: Option<u32>,
-        info_calls: Mutex<HashMap<u32, u32>>,
+        /// What a bulk read answers.
+        bulk: Option<HashMap<u32, ObjectInfo>>,
+        bulk_fails: bool,
+        info_calls: Mutex<Vec<u32>>,
         list_calls: Mutex<Vec<u32>>,
     }
 
@@ -564,13 +771,17 @@ mod tests {
             self.info_calls
                 .lock()
                 .unwrap()
-                .get(&handle)
-                .copied()
-                .unwrap_or(0)
+                .iter()
+                .filter(|h| **h == handle)
+                .count() as u32
         }
 
         fn total_info_reads(&self) -> u32 {
-            self.info_calls.lock().unwrap().values().sum()
+            self.info_calls.lock().unwrap().len() as u32
+        }
+
+        fn info_order(&self) -> Vec<u32> {
+            self.info_calls.lock().unwrap().clone()
         }
 
         fn list_calls(&self) -> Vec<u32> {
@@ -594,7 +805,7 @@ mod tests {
         }
 
         async fn info(&self, handle: u32) -> CoreResult<ObjectInfo> {
-            *self.info_calls.lock().unwrap().entry(handle).or_default() += 1;
+            self.info_calls.lock().unwrap().push(handle);
             if self.unplug_at == Some(handle) {
                 return Err(CoreError::new(
                     ErrorKind::Disconnected,
@@ -611,22 +822,66 @@ mod tests {
                 CoreError::new(ErrorKind::NotFound, "The file is no longer on the camera.")
             })
         }
-    }
 
-    #[derive(Default)]
-    struct Recorder(Mutex<Vec<CatalogProgress>>);
-
-    impl Recorder {
-        fn events(&self) -> Vec<CatalogProgress> {
-            self.0.lock().unwrap().clone()
+        async fn bulk(&self, _storage_id: u32) -> CoreResult<Option<HashMap<u32, ObjectInfo>>> {
+            if self.bulk_fails {
+                return Err(CoreError::new(
+                    ErrorKind::Disconnected,
+                    "The camera was disconnected.",
+                ));
+            }
+            Ok(self.bulk.clone())
         }
     }
 
-    async fn walk(camera: &FakeCamera, storage: u32) -> (CoreResult<Walked>, Vec<CatalogProgress>) {
+    /// What the walk told the sink.
+    #[derive(Default)]
+    struct Recorder {
+        progress: Mutex<Vec<CatalogProgress>>,
+        /// Each call's files.
+        files: Mutex<Vec<Vec<CameraFile>>>,
+    }
+
+    impl Recorder {
+        fn progress(&self) -> Vec<CatalogProgress> {
+            self.progress.lock().unwrap().clone()
+        }
+
+        fn files(&self) -> Vec<CameraFile> {
+            self.files
+                .lock()
+                .unwrap()
+                .iter()
+                .flatten()
+                .cloned()
+                .collect()
+        }
+    }
+
+    #[async_trait]
+    impl ListSink for Recorder {
+        async fn progress(&self, progress: CatalogProgress) {
+            self.progress.lock().unwrap().push(progress);
+        }
+
+        async fn files(&self, files: Vec<CameraFile>, from_cache: bool) {
+            assert!(!from_cache, "the walk reads the camera");
+            self.files.lock().unwrap().push(files);
+        }
+    }
+
+    async fn walk_with(camera: &FakeCamera, storage: u32) -> (CoreResult<Walked>, Recorder) {
         let recorder = Recorder::default();
-        let progress = |p: CatalogProgress| recorder.0.lock().unwrap().push(p);
-        let result = walk_storage(camera, storage, &progress).await;
-        (result, recorder.events())
+        let result = match list_root(camera, storage).await {
+            Ok(root) => walk_storage(camera, storage, root, &recorder).await,
+            Err(err) => Err(err),
+        };
+        (result, recorder)
+    }
+
+    async fn walk(camera: &FakeCamera, storage: u32) -> (CoreResult<Walked>, Vec<CatalogProgress>) {
+        let (result, recorder) = walk_with(camera, storage).await;
+        (result, recorder.progress())
     }
 
     const DCIM: u32 = 0x0000_0001;
@@ -673,23 +928,30 @@ mod tests {
             .files
             .iter()
             .any(|f| f.handle == DCIM || f.handle == MEDIA_100));
+        assert_eq!(walked.folders.len(), 2);
 
-        // Every ObjectInfo read exactly once, despite each file showing up in two listings.
+        // Every ObjectInfo read exactly once, and the one listing was all: both folders have
+        // listed objects in them.
         assert_eq!(cam.total_info_reads(), FLAT_FILES + 2);
         assert_eq!(cam.info_reads(FIRST_FILE), 1);
-        // Root listing, then one listing per folder.
-        assert_eq!(cam.list_calls(), vec![PARENT_ANY, DCIM, MEDIA_100]);
-        assert_eq!(walked.stats.duplicates, FLAT_FILES + 1);
+        assert_eq!(cam.list_calls(), vec![PARENT_ANY]);
+        assert_eq!(walked.stats.listings, 1);
+        assert_eq!(walked.stats.duplicates, 0);
         assert_eq!(walked.stats.folders, 2);
         assert_eq!(walked.stats.root_parent, PARENT_ANY);
+        assert!(walked.complete());
 
+        // Newest (highest handle) first.
         let first = &walked.files[0];
-        assert_eq!(first.filename, "IMG_1000.JPG");
-        assert_eq!(first.format, FileFormat::Jpeg);
-        assert_eq!(walked.files[1].format, FileFormat::Dng);
+        assert_eq!(first.handle, FIRST_FILE + FLAT_FILES - 1);
+        assert_eq!(first.filename, "IMG_1954.DNG");
+        assert_eq!(first.format, FileFormat::Dng);
+        assert_eq!(walked.files[1].format, FileFormat::Jpeg);
 
-        // Progress: per folder and every 50 objects, ending with the full count.
+        // Progress: per folder and every 50 objects, ending with the full count, and the total
+        // known from the start.
         assert!(progress.len() as u32 >= (FLAT_FILES + 2) / PROGRESS_EVERY);
+        assert!(progress.iter().all(|p| p.total == Some(FLAT_FILES + 2)));
         let last = progress.last().unwrap();
         assert_eq!(last.scanned, FLAT_FILES + 2);
         assert_eq!(last.folders_scanned, 2);
@@ -698,6 +960,32 @@ mod tests {
             .iter()
             .any(|p| p.current_folder.as_deref() == Some("DCIM/100MEDIA")));
         assert!(progress.windows(2).all(|w| w[0].scanned <= w[1].scanned));
+    }
+
+    #[tokio::test]
+    async fn files_reach_the_sink_newest_first_with_their_folders() {
+        let cam = flat_listing_camera();
+        let (result, recorder) = walk_with(&cam, INTERNAL).await;
+        let walked = result.unwrap();
+        let streamed = recorder.files();
+        assert_eq!(streamed, walked.files, "every file, once, as read");
+        // The folders are read right after the first file, out of handle order, so that file
+        // already has its path.
+        let order = cam.info_order();
+        assert_eq!(
+            order[..4],
+            [
+                FIRST_FILE + FLAT_FILES - 1,
+                MEDIA_100,
+                DCIM,
+                FIRST_FILE + FLAT_FILES - 2
+            ]
+        );
+        assert_eq!(streamed[0].folder, "DCIM/100MEDIA");
+        // One file per call: each goes out before the next ObjectInfo is asked for.
+        let calls = recorder.files.lock().unwrap();
+        assert!(calls.iter().all(|batch| batch.len() == 1));
+        assert!(order.windows(2).skip(3).all(|w| w[0] > w[1]));
     }
 
     /// Android style: parent 0 lists only the root, so the walk has to recurse.
@@ -718,7 +1006,7 @@ mod tests {
         cam.list(12, vec![13, 14]);
         cam.list(15, vec![16]);
 
-        let (result, _) = walk(&cam, SD_CARD).await;
+        let (result, progress) = walk(&cam, SD_CARD).await;
         let walked = result.unwrap();
         let mut found: Vec<(String, String)> = walked
             .files
@@ -744,6 +1032,11 @@ mod tests {
         assert_eq!(notes.format, FileFormat::Other);
         assert_eq!(walked.stats.duplicates, 0);
         assert_eq!(cam.total_info_reads(), 8);
+        assert_eq!(cam.list_calls(), vec![PARENT_ANY, 11, 10, 15, 12]);
+        // The total grows as folders are listed; a listing that recursed isn't saved.
+        assert_eq!(progress.first().unwrap().total, Some(3));
+        assert_eq!(progress.last().unwrap().total, Some(8));
+        assert!(!walked.complete());
     }
 
     #[tokio::test]
@@ -776,8 +1069,8 @@ mod tests {
             .unwrap();
         // A folder that is its own parent sits in the root.
         assert_eq!(in_c.folder, "C");
-        // Each folder listed once, each object read once.
-        assert_eq!(cam.list_calls(), vec![PARENT_ANY, 1, 3, 2]);
+        // Each folder listed at most once (B is named by the listed A), each object read once.
+        assert_eq!(cam.list_calls(), vec![PARENT_ANY, 3, 1]);
         assert_eq!(cam.total_info_reads(), 5);
     }
 
@@ -808,9 +1101,12 @@ mod tests {
         assert_eq!(walked.files.len(), FLAT_FILES as usize - 2);
         assert_eq!(walked.stats.skipped, 2);
         assert!(!walked.files.iter().any(|f| f.handle == FIRST_FILE + 7));
-        // Failed objects aren't retried when later listings name them again.
         assert_eq!(cam.info_reads(FIRST_FILE + 7), 1);
         assert_eq!(progress.last().unwrap().scanned, FLAT_FILES + 2);
+        assert!(
+            !walked.complete(),
+            "not saved, so the next connection tries again"
+        );
     }
 
     #[tokio::test]
@@ -828,10 +1124,12 @@ mod tests {
     async fn disconnect_mid_walk_stops_it() {
         let mut cam = flat_listing_camera();
         cam.unplug_at = Some(FIRST_FILE + 100);
-        let (result, _) = walk(&cam, INTERNAL).await;
+        let (result, recorder) = walk_with(&cam, INTERNAL).await;
         assert!(result.err().unwrap().is_disconnect());
-        // Nothing after the failure was asked for.
-        assert_eq!(cam.info_reads(FIRST_FILE + 101), 0);
+        // Nothing after the failure was asked for (the walk goes down from the newest).
+        assert_eq!(cam.info_reads(FIRST_FILE + 99), 0);
+        // What was read before reached the sink.
+        assert_eq!(recorder.files().len(), FLAT_FILES as usize - 101);
     }
 
     #[tokio::test]
@@ -858,11 +1156,13 @@ mod tests {
         let walked = result.unwrap();
         assert_eq!(walked.files.len(), 1);
         assert_eq!(cam.list_calls(), vec![PARENT_ANY, PARENT_ROOT]);
+        assert_eq!(walked.stats.listings, 2);
 
         let empty = FakeCamera::default();
         let (result, progress) = walk(&empty, SD_CARD).await;
         assert!(result.unwrap().files.is_empty());
-        assert_eq!(progress.last().unwrap().scanned, 0);
+        let last = progress.last().unwrap();
+        assert_eq!((last.scanned, last.total), (0, Some(0)));
     }
 
     #[tokio::test]
@@ -873,11 +1173,15 @@ mod tests {
         cam.add(2, folder(SD_CARD, 1, "100MEDIA"));
         cam.add(3, file(SD_CARD, 2, "IMG_0001.JPG", 5));
         cam.list(PARENT_ANY, vec![3]);
-        let (result, _) = walk(&cam, SD_CARD).await;
+        let (result, progress) = walk(&cam, SD_CARD).await;
         let walked = result.unwrap();
         assert_eq!(walked.files.len(), 1);
         assert_eq!(walked.files[0].folder, "DCIM/100MEDIA");
         assert_eq!(walked.files[0].parent, 2);
+        assert_eq!(walked.stats.outside_root, 2);
+        assert!(!walked.complete(), "the listing didn't cover everything");
+        let last = progress.last().unwrap();
+        assert!(last.total >= Some(last.scanned), "{last:?}");
     }
 
     #[tokio::test]
@@ -897,10 +1201,50 @@ mod tests {
 
     #[tokio::test]
     async fn folder_listing_failures_are_not_fatal() {
+        let mut cam = FakeCamera::default();
+        cam.add(10, folder(SD_CARD, 0, "DCIM"));
+        cam.add(11, folder(SD_CARD, 0, "MISC"));
+        cam.add(12, file(SD_CARD, 10, "IMG_0001.JPG", 5));
+        cam.list(PARENT_ANY, vec![10, 11]);
+        cam.list(10, vec![12]);
+        cam.refused_parents.insert(11);
+        let (result, _) = walk(&cam, SD_CARD).await;
+        let walked = result.unwrap();
+        assert_eq!(walked.files.len(), 1);
+        assert_eq!(cam.list_calls(), vec![PARENT_ANY, 11, 10]);
+    }
+
+    #[tokio::test]
+    async fn a_bulk_answer_stands_in_for_object_reads() {
         let mut cam = flat_listing_camera();
-        cam.refused_parents.insert(DCIM);
+        // The answer describes everything but two files, which are read one by one.
+        let mut bulk = cam.objects.clone();
+        bulk.remove(&(FIRST_FILE + 5));
+        bulk.remove(&MEDIA_100);
+        cam.bulk = Some(bulk);
+        let (result, recorder) = walk_with(&cam, INTERNAL).await;
+        let walked = result.unwrap();
+        assert_eq!(walked.files.len(), FLAT_FILES as usize);
+        assert_eq!(cam.info_order(), [MEDIA_100, FIRST_FILE + 5]);
+        assert_eq!(walked.stats.bulk, FLAT_FILES);
+        assert!(walked.files.iter().all(|f| f.folder == "DCIM/100MEDIA"));
+        // Without transactions in between, files reach the sink in groups.
+        let sizes: Vec<usize> = recorder
+            .files
+            .lock()
+            .unwrap()
+            .iter()
+            .map(Vec::len)
+            .collect();
+        assert!(sizes.len() < 60, "{} calls", sizes.len());
+        assert!(sizes.iter().all(|size| *size <= SINK_BATCH));
+
+        // A bulk read that fails fatally ends the walk.
+        let mut cam = flat_listing_camera();
+        cam.bulk_fails = true;
         let (result, _) = walk(&cam, INTERNAL).await;
-        assert_eq!(result.unwrap().files.len(), FLAT_FILES as usize);
+        assert!(result.err().unwrap().is_disconnect());
+        assert_eq!(cam.total_info_reads(), 0);
     }
 
     #[test]

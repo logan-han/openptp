@@ -18,6 +18,7 @@ pub(crate) const OP_GET_DEVICE_PROP_VALUE: u16 = 0x1015;
 pub(crate) const OP_GET_PARTIAL_OBJECT: u16 = 0x101B;
 pub(crate) const OP_GET_PARTIAL_OBJECT_64: u16 = 0x95C1;
 pub(crate) const OP_GET_OBJECT_PROP_VALUE: u16 = 0x9803;
+pub(crate) const OP_GET_OBJECT_PROP_LIST: u16 = 0x9805;
 pub(crate) const PROP_BATTERY_LEVEL: u16 = 0x5001;
 
 /// The operations OpenPTP branches on, read once from DeviceInfo.
@@ -29,6 +30,8 @@ pub(crate) struct OpSupport {
     pub delete: bool,
     /// GetObjectPropValue, used to learn the real size of objects over 4 GiB.
     pub object_prop_value: bool,
+    /// GetObjectPropList, used to describe every object in a few transactions.
+    pub object_prop_list: bool,
     pub prop_desc: bool,
     pub prop_value: bool,
     /// The camera lists BatteryLevel among its device properties.
@@ -51,6 +54,7 @@ pub(crate) fn op_support(info: &DeviceInfo) -> OpSupport {
         thumbnails: has(OP_GET_THUMB),
         delete: has(OP_DELETE_OBJECT),
         object_prop_value: has(OP_GET_OBJECT_PROP_VALUE),
+        object_prop_list: has(OP_GET_OBJECT_PROP_LIST),
         prop_desc: has(OP_GET_DEVICE_PROP_DESC),
         prop_value: has(OP_GET_DEVICE_PROP_VALUE),
         battery: info
@@ -362,6 +366,8 @@ mod tests {
         let ops = op_support(&info);
         assert!(ops.partial32 && !ops.partial64 && ops.object_prop_value && ops.battery);
         assert!(ops.prop_desc && !ops.prop_value);
+        assert!(!ops.object_prop_list);
+        assert!(op_support(&device_info(&[0x9805])).object_prop_list);
     }
 
     /// Like the Ricoh GR III in MTP mode, which lists neither DeleteObject nor SendObject.

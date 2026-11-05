@@ -229,7 +229,7 @@ async fn demo_camera_from_discovery_to_crop() {
 
     // The protected shot can't be deleted, and nothing works after closing.
     let protected = file_of(item(&items, "IMG_0009"), FileFormat::Jpeg);
-    let err = camera.delete(protected.handle).await.unwrap_err();
+    let err = camera.delete(protected).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::WriteProtected);
     camera.close().await.unwrap();
     let err = camera.details().await.unwrap_err();

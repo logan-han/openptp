@@ -20,6 +20,12 @@
 //! - A data phase that is an exact multiple of 64 KiB ends with a zero-length packet that
 //!   `mtp-rs`'s buffered receive doesn't expect (see `receive`), so partial reads, thumbnails
 //!   and listings use its streaming receive.
+//! - GetObjectInfo is slow next to everything else: about 13 ms an object on a Ricoh GR IV
+//!   (firmware 1.20), 18 s for 1,354 files on internal memory. So the catalogue walk streams
+//!   files newest first as it reads them (see `walk`), a camera with GetObjectPropList
+//!   describes them in a few transactions instead (`prop_list`), and a reconnect reuses the
+//!   listing saved last time when the camera lists exactly the same objects with the same free
+//!   space.
 //!
 //! Turns: every transaction waits for its turn on a FIFO lock (`PtpCamera::transact`), so a
 //! long download, one GetPartialObject window at a time, lets the thumbnails, previews and
@@ -31,24 +37,29 @@ mod errors;
 #[cfg(test)]
 mod fake;
 mod info;
+mod prop_list;
 mod receive;
 mod usb_reset;
 mod walk;
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use mtp_rs::ptp::{
-    DeviceInfo, DevicePropertyCode, ObjectHandle, ObjectInfo, OperationCode, PropertyDataType,
-    PtpDevice, PtpError, PtpSession, ReceiveStream, ResponseCode,
+    DeviceInfo, DevicePropertyCode, ObjectHandle, ObjectInfo, ObjectPropListElement, OperationCode,
+    PropertyDataType, PtpDevice, PtpError, PtpSession, ReceiveStream, ResponseCode,
 };
 use tracing::{debug, info, warn};
 
+use crate::cache::{Fingerprint, SavedListing};
 use crate::camera::discovery::{self, run_blocking};
-use crate::camera::{release, Camera, ChunkSink, OpenOptions, ProgressFn};
+use crate::camera::{
+    changed_on_camera, changed_since_listed, release, Camera, ChunkSink, ListRequest, OpenOptions,
+};
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::{CameraDetails, CameraFile, CameraSummary, Capabilities};
@@ -89,6 +100,9 @@ pub struct PtpCamera {
     /// Whose turn it is to talk to the camera; tokio's mutex hands it over in the order
     /// callers asked (see the module docs).
     turn: tokio::sync::Mutex<()>,
+    /// Set once GetObjectPropList failed or gave an answer the walk can't use: later walks of
+    /// this session read each object instead of asking again.
+    prop_list_off: AtomicBool,
 }
 
 /// One object seen by a catalogue walk.
@@ -161,6 +175,7 @@ impl PtpCamera {
             link: Mutex::new(Link::Open(Arc::new(session))),
             known: Mutex::new(HashMap::new()),
             turn: tokio::sync::Mutex::new(()),
+            prop_list_off: AtomicBool::new(false),
         }
     }
 
@@ -284,43 +299,100 @@ impl PtpCamera {
         Ok(data)
     }
 
-    /// Remember the files and folders a walk of `storage_id` found, replacing what an earlier
-    /// walk of that storage found.
-    fn remember_walk(&self, storage_id: u32, walked: &walk::Walked) {
+    /// Remember the files and folders a listing of `storage_id` found, replacing what an
+    /// earlier listing of that storage found.
+    fn remember(&self, storage_id: u32, files: &[CameraFile], folders: &[u32]) {
         let mut known = self.lock_known();
         known.retain(|_, object| object.storage_id != storage_id);
-        let objects = walked
-            .files
+        let objects = files
             .iter()
             .map(|file| (file.handle, false))
-            .chain(walked.folders.iter().map(|handle| (*handle, true)));
+            .chain(folders.iter().map(|handle| (*handle, true)));
         for (handle, folder) in objects {
             known.insert(handle, Known { storage_id, folder });
         }
     }
 
-    /// Make sure `handle` is a file before DeleteObject: on a folder it can remove everything
-    /// inside, and 0xFFFFFFFF asks to delete every object on the camera. Uses what the
-    /// catalogue walks found, and asks the camera (GetObjectInfo) about any other handle.
-    async fn confirm_file(&self, session: &PtpSession, handle: u32) -> CoreResult<()> {
+    /// GetObjectInfo, with the real size of an object over 4 GiB when the camera can say
+    /// (ObjectInfo's 32-bit size saturates there).
+    async fn object_info(&self, session: &PtpSession, handle: u32) -> CoreResult<ObjectInfo> {
+        let object = ObjectHandle(handle);
+        let info = self
+            .transact(|| session.get_object_info(object))
+            .await
+            .map_err(|err| self.fail(err))?;
+        if info.size != u64::from(u32::MAX) || !self.ops.object_prop_value {
+            return Ok(info);
+        }
+        match self.transact(|| session.get_object_info_full(object)).await {
+            Ok(full) => Ok(full),
+            Err(err) => {
+                let err = self.fail(err);
+                if walk::is_fatal(&err) {
+                    return Err(err);
+                }
+                debug!(
+                    handle = format_args!("{handle:#010x}"),
+                    error = %err,
+                    "couldn't read the 64-bit size"
+                );
+                Ok(info)
+            }
+        }
+    }
+
+    /// Check, right before DeleteObject, that `file`'s handle still names that file. Never a
+    /// folder: DeleteObject on one can remove everything inside, and 0xFFFFFFFF asks to delete
+    /// every object on the camera. A folder a listing found is refused without asking; for
+    /// anything else the camera is asked again (GetObjectInfo), and the delete is refused when
+    /// the object is a folder, is protected now, or no longer has the name, size and capture
+    /// time the catalogue lists (it may be another file under a reused handle).
+    async fn confirm_unchanged(&self, session: &PtpSession, file: &CameraFile) -> CoreResult<()> {
+        let handle = file.handle;
         if handle == walk::PARENT_ANY || handle == walk::PARENT_ROOT {
             return Err(not_a_file(handle, "is not an object handle"));
         }
-        let known = self.lock_known().get(&handle).copied();
-        let folder = match known {
-            Some(object) => object.folder,
-            None => self
-                .transact(|| session.get_object_info(ObjectHandle(handle)))
-                .await
-                .map_err(|err| self.fail(err))?
-                .is_folder(),
+        let known_folder = self
+            .lock_known()
+            .get(&handle)
+            .is_some_and(|object| object.folder);
+        let info = if known_folder {
+            None
+        } else {
+            Some(self.object_info(session, handle).await?)
         };
-        if folder {
+        let Some(info) = info.filter(|info| !info.is_folder()) else {
             warn!(
                 handle = format_args!("{handle:#010x}"),
                 "refusing to delete a folder"
             );
             return Err(not_a_file(handle, "is a folder (association)"));
+        };
+        let now = walk::camera_file(
+            handle,
+            file.storage_id,
+            file.parent,
+            file.folder.clone(),
+            &info,
+        );
+        if let Some(changes) = changed_since_listed(file, &now) {
+            warn!(
+                handle = format_args!("{handle:#010x}"),
+                file = %file.filename,
+                %changes,
+                "the camera's file no longer matches the catalogue; not deleting it"
+            );
+            return Err(changed_on_camera(file, &changes));
+        }
+        if now.protected {
+            return Err(
+                CoreError::new(ErrorKind::WriteProtected, errors::WRITE_PROTECTED).with_detail(
+                    format!(
+                        "{} is protected on the camera now (ProtectionStatus), so OpenPTP didn't ask the camera to delete it",
+                        file.filename
+                    ),
+                ),
+            );
         }
         Ok(())
     }
@@ -384,10 +456,10 @@ impl Camera for PtpCamera {
         })
     }
 
-    async fn list_files(
+    async fn list_storage(
         &self,
         storage_id: u32,
-        progress: ProgressFn<'_>,
+        request: &ListRequest<'_>,
     ) -> CoreResult<Vec<CameraFile>> {
         let session = self.session()?;
         let started = Instant::now();
@@ -395,8 +467,25 @@ impl Camera for PtpCamera {
             camera: self,
             session: &session,
         };
-        let walked = walk::walk_storage(&source, storage_id, progress).await?;
-        self.remember_walk(storage_id, &walked);
+        let root = walk::list_root(&source, storage_id).await?;
+        let fingerprint = Fingerprint::new(&root.handles, request.free_bytes);
+        if let Some(saved) = request
+            .reuse(&self.cache_key, storage_id, &fingerprint)
+            .await
+        {
+            self.remember(storage_id, &saved.files, &saved.folders);
+            debug!(
+                storage = format_args!("{storage_id:#010x}"),
+                files = saved.files.len(),
+                objects = fingerprint.objects(),
+                listings = root.listings,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "the camera lists what it did last time; using the saved listing"
+            );
+            return Ok(saved.files);
+        }
+        let walked = walk::walk_storage(&source, storage_id, root, request.sink).await?;
+        self.remember(storage_id, &walked.files, &walked.folders);
         let stats = &walked.stats;
         debug!(
             storage = format_args!("{storage_id:#010x}"),
@@ -405,6 +494,8 @@ impl Camera for PtpCamera {
             listings = stats.listings,
             handles_listed = stats.handles_listed,
             duplicates = stats.duplicates,
+            bulk = stats.bulk,
+            outside_root = stats.outside_root,
             skipped = stats.skipped,
             other_storage = stats.other_storage,
             depth_limited = stats.depth_limited,
@@ -412,6 +503,14 @@ impl Camera for PtpCamera {
             elapsed_ms = started.elapsed().as_millis() as u64,
             "catalogue walk finished"
         );
+        if walked.complete() {
+            let listing = SavedListing {
+                fingerprint,
+                files: walked.files.clone(),
+                folders: walked.folders.clone(),
+            };
+            request.save(&self.cache_key, storage_id, listing).await;
+        }
         Ok(walked.files)
     }
 
@@ -499,12 +598,13 @@ impl Camera for PtpCamera {
         }
     }
 
-    async fn delete(&self, handle: u32) -> CoreResult<()> {
+    async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
         let session = self.session()?;
         if !self.capabilities.can_delete {
             return Err(errors::cant_delete());
         }
-        self.confirm_file(&session, handle).await?;
+        let handle = file.handle;
+        self.confirm_unchanged(&session, file).await?;
         match self
             .transact(|| session.delete_object(ObjectHandle(handle)))
             .await
@@ -598,33 +698,71 @@ impl walk::ObjectSource for SessionObjects<'_> {
     }
 
     async fn info(&self, handle: u32) -> CoreResult<ObjectInfo> {
-        let object = ObjectHandle(handle);
-        let info = self
-            .camera
-            .transact(|| self.session.get_object_info(object))
-            .await
-            .map_err(|err| self.camera.fail(err))?;
-        // A 32-bit ObjectInfo saturates at 4 GiB; the ObjectSize property has the real size.
-        if info.size != u64::from(u32::MAX) || !self.camera.ops.object_prop_value {
-            return Ok(info);
+        self.camera.object_info(self.session, handle).await
+    }
+
+    /// GetObjectPropList for every object, one property at a time (see `prop_list`). Any
+    /// failure but a lost camera, or an answer that can't be used, turns the bulk path off for
+    /// the session, and the walk reads each object instead.
+    async fn bulk(&self, storage_id: u32) -> CoreResult<Option<HashMap<u32, ObjectInfo>>> {
+        let camera = self.camera;
+        if !camera.ops.object_prop_list || camera.prop_list_off.load(Ordering::SeqCst) {
+            return Ok(None);
         }
-        let full = self
-            .camera
-            .transact(|| self.session.get_object_info_full(object))
-            .await;
-        match full {
-            Ok(full) => Ok(full),
-            Err(err) => {
-                let err = self.camera.fail(err);
-                if walk::is_fatal(&err) {
-                    return Err(err);
+        let started = Instant::now();
+        let give_up = |why: &str| {
+            camera.prop_list_off.store(true, Ordering::SeqCst);
+            warn!(
+                why,
+                elapsed_ms = started.elapsed().as_millis() as u64,
+                "GetObjectPropList didn't work; reading each object instead"
+            );
+        };
+        let mut elements = Vec::new();
+        for property in prop_list::PROPERTIES {
+            let params = prop_list::params(property);
+            let answer = camera
+                .transact(|| {
+                    receive::receive(self.session, OperationCode::GetObjectPropList, &params)
+                })
+                .await;
+            let data = match answer {
+                Ok(data) => data,
+                Err(err) => {
+                    let err = camera.fail(err);
+                    // Only a lost camera ends the walk: one too slow or too busy to describe
+                    // everything at once may still describe each object in time.
+                    if matches!(err.kind, ErrorKind::Disconnected | ErrorKind::NotConnected) {
+                        return Err(err);
+                    }
+                    let detail = err.detail.as_deref().unwrap_or(&err.message);
+                    give_up(&format!("{property:?}: {detail}"));
+                    return Ok(None);
                 }
+            };
+            match ObjectPropListElement::list_from_bytes(&data) {
+                Ok(answer) => {
+                    elements.extend(answer.into_iter().filter(|e| e.property == property));
+                }
+                Err(err) => {
+                    give_up(&format!("{property:?}: {err}"));
+                    return Ok(None);
+                }
+            }
+        }
+        match prop_list::objects(elements, storage_id) {
+            Ok(objects) => {
                 debug!(
-                    handle = format_args!("{handle:#010x}"),
-                    error = %err,
-                    "couldn't read the 64-bit size"
+                    storage = format_args!("{storage_id:#010x}"),
+                    objects = objects.len(),
+                    elapsed_ms = started.elapsed().as_millis() as u64,
+                    "described the storage's objects with GetObjectPropList"
                 );
-                Ok(info)
+                Ok(Some(objects))
+            }
+            Err(why) => {
+                give_up(&why);
+                Ok(None)
             }
         }
     }
@@ -1347,16 +1485,24 @@ mod tests {
 
         use super::super::fake::{self, FakeTransport, State};
         use super::*;
+        use crate::camera::ListSink;
         use crate::model::{CatalogProgress, FileFormat, StorageKind};
 
-        const GET_OBJECT: u16 = 0x1009;
         const GET_OBJECT_HANDLES: u16 = 0x1007;
+        const GET_OBJECT_INFO: u16 = 0x1008;
+        const GET_OBJECT: u16 = 0x1009;
         const DELETE_OBJECT: u16 = 0x100B;
         const GET_PARTIAL_OBJECT: u16 = 0x101B;
+        const GET_OBJECT_PROP_LIST: u16 = 0x9805;
 
         async fn connect(state: State) -> (PtpCamera, Arc<Mutex<State>>) {
             let shared = Arc::new(Mutex::new(state));
-            let transport: Arc<dyn Transport> = Arc::new(FakeTransport(Arc::clone(&shared)));
+            (reconnect(&shared).await, shared)
+        }
+
+        /// A new session with the scripted camera, as after unplugging it and plugging it in.
+        async fn reconnect(shared: &Arc<Mutex<State>>) -> PtpCamera {
+            let transport: Arc<dyn Transport> = Arc::new(FakeTransport(Arc::clone(shared)));
             let session = PtpSession::open(transport, 1).await.unwrap();
             let device_info = session.get_device_info().await.unwrap();
             let summary = CameraSummary {
@@ -1370,11 +1516,95 @@ mod tests {
                 slow_link: false,
                 is_demo: false,
             };
-            (PtpCamera::assemble(summary, session, device_info), shared)
+            PtpCamera::assemble(summary, session, device_info)
         }
 
         fn log(state: &Arc<Mutex<State>>) -> Vec<u16> {
             state.lock().unwrap().log.clone()
+        }
+
+        fn sent(state: &Arc<Mutex<State>>, operation: u16) -> usize {
+            log(state).iter().filter(|op| **op == operation).count()
+        }
+
+        /// A catalogue entry for an object in DCIM/100MEDIA, as a walk of the scripted camera
+        /// makes it.
+        fn entry(handle: u32, name: &str, size: u64) -> CameraFile {
+            CameraFile {
+                handle,
+                storage_id: fake::INTERNAL,
+                parent: fake::MEDIA_100,
+                folder: "DCIM/100MEDIA".into(),
+                filename: name.into(),
+                format: FileFormat::from_filename(name),
+                size,
+                captured_at: Some("2026-11-04T10:15:30".into()),
+                modified_at: Some("2026-11-04T10:15:31".into()),
+                width: Some(7_008),
+                height: Some(4_672),
+                protected: false,
+                has_thumbnail: false,
+            }
+        }
+
+        /// The catalogue entry of `handle` on internal memory, from a walk.
+        async fn listed(camera: &PtpCamera, handle: u32) -> CameraFile {
+            camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|f| f.handle == handle)
+                .unwrap()
+        }
+
+        /// What a listing told its sink.
+        #[derive(Default)]
+        struct Heard {
+            progress: Mutex<Vec<CatalogProgress>>,
+            files: Mutex<Vec<(Vec<CameraFile>, bool)>>,
+        }
+
+        impl Heard {
+            fn files(&self) -> Vec<CameraFile> {
+                self.files
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .flat_map(|(files, _)| files.clone())
+                    .collect()
+            }
+
+            fn cached(&self) -> Vec<bool> {
+                self.files.lock().unwrap().iter().map(|(_, c)| *c).collect()
+            }
+        }
+
+        #[async_trait]
+        impl ListSink for Heard {
+            async fn progress(&self, progress: CatalogProgress) {
+                self.progress.lock().unwrap().push(progress);
+            }
+
+            async fn files(&self, files: Vec<CameraFile>, from_cache: bool) {
+                self.files.lock().unwrap().push((files, from_cache));
+            }
+        }
+
+        /// List internal memory with the listings saved in `cache`.
+        async fn list_saving(
+            camera: &PtpCamera,
+            cache: &crate::cache::Cache,
+            free_bytes: u64,
+        ) -> (Vec<CameraFile>, Heard) {
+            let heard = Heard::default();
+            let request = ListRequest {
+                sink: &heard,
+                saved: Some(cache),
+                free_bytes,
+            };
+            let files = camera.list_storage(fake::INTERNAL, &request).await.unwrap();
+            (files, heard)
         }
 
         fn data(state: &Arc<Mutex<State>>, handle: u32) -> Vec<u8> {
@@ -1461,6 +1691,7 @@ mod tests {
                 .list_files(fake::INTERNAL, &no_progress)
                 .await
                 .unwrap();
+            // Newest (highest handle) first.
             let names: Vec<(&str, &str)> = files
                 .iter()
                 .map(|f| (f.folder.as_str(), f.filename.as_str()))
@@ -1468,12 +1699,12 @@ mod tests {
             assert_eq!(
                 names,
                 vec![
-                    ("DCIM/100MEDIA", "IMG_0001.JPG"),
-                    ("DCIM/100MEDIA", "IMG_0001.DNG"),
                     ("DCIM/100MEDIA", "IMG_0002.JPG"),
+                    ("DCIM/100MEDIA", "IMG_0001.DNG"),
+                    ("DCIM/100MEDIA", "IMG_0001.JPG"),
                 ]
             );
-            let jpg = &files[0];
+            let jpg = &files[2];
             assert_eq!(
                 (jpg.handle, jpg.parent, jpg.storage_id),
                 (fake::JPG, fake::MEDIA_100, fake::INTERNAL)
@@ -1486,13 +1717,25 @@ mod tests {
             assert!(jpg.has_thumbnail && !jpg.protected);
             assert_eq!(files[1].format, FileFormat::Dng);
             assert!(!files[1].has_thumbnail);
-            assert!(files[2].protected);
+            assert!(files[0].protected);
 
+            // One listing covers everything; each object is read once, the folders as soon
+            // as the first file needs its path.
             let listings = log(&state)
                 .iter()
                 .filter(|op| **op == GET_OBJECT_HANDLES)
                 .count();
-            assert_eq!(listings, 3, "root listing plus one per folder");
+            assert_eq!(listings, 1, "the flat listing only");
+            assert_eq!(
+                state.lock().unwrap().info_reads,
+                [
+                    fake::PROTECTED,
+                    fake::MEDIA_100,
+                    fake::DCIM,
+                    fake::DNG,
+                    fake::JPG
+                ]
+            );
 
             assert!(camera
                 .list_files(fake::SD_CARD, &no_progress)
@@ -1505,6 +1748,175 @@ mod tests {
                 .unwrap();
             assert_eq!(licence.len(), 1);
             assert_eq!(licence[0].folder, "");
+        }
+
+        #[tokio::test]
+        async fn files_stream_to_the_sink_as_they_are_read() {
+            let (camera, _) = connect(State::camera()).await;
+            let heard = Heard::default();
+            let files = camera
+                .list_storage(fake::INTERNAL, &ListRequest::new(&heard))
+                .await
+                .unwrap();
+            assert_eq!(heard.files(), files);
+            assert!(heard.cached().iter().all(|cached| !cached));
+            let progress = heard.progress.lock().unwrap();
+            assert_eq!(progress.first().unwrap().total, Some(5), "known up front");
+            let last = progress.last().unwrap();
+            assert_eq!((last.scanned, last.total), (5, Some(5)));
+        }
+
+        /// The listing of each storage is saved, and a reconnect that finds the camera listing
+        /// exactly the same objects with the same free space uses it instead of reading every
+        /// ObjectInfo again. Anything else reads the camera afresh.
+        #[tokio::test]
+        async fn a_reconnect_reuses_the_saved_listing_while_nothing_changed() {
+            const FREE: u64 = 48_000_000_000;
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = crate::cache::Cache::new(tmp.path().join("cache")).unwrap();
+            let (camera, state) = connect(State::camera()).await;
+            let (walked, _) = list_saving(&camera, &cache, FREE).await;
+            assert_eq!(walked.len(), 3);
+            assert_eq!(state.lock().unwrap().info_reads.len(), 5);
+
+            // Plugged in again: one listing, no ObjectInfo, every file at once.
+            let camera = reconnect(&state).await;
+            state.lock().unwrap().log.clear();
+            state.lock().unwrap().info_reads.clear();
+            let (files, heard) = list_saving(&camera, &cache, FREE).await;
+            assert_eq!(files, walked);
+            assert_eq!(heard.files(), walked);
+            assert_eq!(heard.cached(), [true]);
+            assert!(state.lock().unwrap().info_reads.is_empty());
+            assert_eq!(sent(&state, GET_OBJECT_HANDLES), 1);
+            let last = heard.progress.lock().unwrap().last().cloned().unwrap();
+            assert_eq!((last.scanned, last.total), (5, Some(5)));
+            // The saved folders are known: refusing one costs no USB traffic.
+            let asked = log(&state).len();
+            let err = camera
+                .delete(&entry(fake::MEDIA_100, "100MEDIA", 0))
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput);
+            assert_eq!(log(&state).len(), asked);
+
+            // Other free space: read afresh.
+            let camera = reconnect(&state).await;
+            state.lock().unwrap().info_reads.clear();
+            let (files, heard) = list_saving(&camera, &cache, FREE - 4_096).await;
+            assert_eq!(files, walked);
+            assert!(!heard.cached().contains(&true));
+            assert_eq!(state.lock().unwrap().info_reads.len(), 5);
+
+            // A new photo with the space the last listing saw: read afresh, and saved.
+            state.lock().unwrap().objects.insert(
+                0x0200_0004,
+                fake::FakeObject::file("IMG_0003.JPG", fake::pattern(2_000, 4)),
+            );
+            let camera = reconnect(&state).await;
+            let (files, heard) = list_saving(&camera, &cache, FREE - 4_096).await;
+            assert_eq!(files.len(), 4);
+            assert_eq!(files[0].filename, "IMG_0003.JPG", "newest first");
+            assert!(heard.cached().iter().all(|cached| !cached));
+            let camera = reconnect(&state).await;
+            state.lock().unwrap().info_reads.clear();
+            let (again, heard) = list_saving(&camera, &cache, FREE - 4_096).await;
+            assert_eq!(again, files);
+            assert_eq!(heard.cached(), [true]);
+            assert!(state.lock().unwrap().info_reads.is_empty());
+
+            // A deleted photo changes the handles.
+            state.lock().unwrap().objects.remove(&fake::DNG);
+            let camera = reconnect(&state).await;
+            let (files, heard) = list_saving(&camera, &cache, FREE - 4_096).await;
+            assert_eq!(files.len(), 3);
+            assert!(!heard.cached().contains(&true));
+        }
+
+        #[tokio::test]
+        async fn listings_with_holes_are_not_saved() {
+            const FREE: u64 = 48_000_000_000;
+            let tmp = tempfile::tempdir().unwrap();
+            let cache = crate::cache::Cache::new(tmp.path().join("cache")).unwrap();
+            let mut scripted = State::camera();
+            scripted.undescribable.push(fake::DNG);
+            let (camera, state) = connect(scripted).await;
+            assert_eq!(list_saving(&camera, &cache, FREE).await.0.len(), 2);
+            // The next connection tries the object it couldn't read again.
+            state.lock().unwrap().undescribable.clear();
+            let camera = reconnect(&state).await;
+            let (files, heard) = list_saving(&camera, &cache, FREE).await;
+            assert_eq!(files.len(), 3);
+            assert!(!heard.cached().contains(&true));
+        }
+
+        /// A camera with GetObjectPropList describes every object in one request per property.
+        #[tokio::test]
+        async fn getobjectproplist_describes_every_object_at_once() {
+            let (camera, state) =
+                connect(State::camera().with_operation(GET_OBJECT_PROP_LIST)).await;
+            let files = camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            assert!(
+                state.lock().unwrap().info_reads.is_empty(),
+                "no GetObjectInfo at all"
+            );
+            assert_eq!(sent(&state, GET_OBJECT_PROP_LIST), 8);
+            assert_eq!(sent(&state, GET_OBJECT_HANDLES), 1);
+
+            // The same files as one GetObjectInfo each gives, but for what a property list
+            // doesn't carry.
+            let (plain, _) = connect(State::camera()).await;
+            let expected: Vec<CameraFile> = plain
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|f| CameraFile {
+                    width: None,
+                    height: None,
+                    has_thumbnail: false,
+                    ..f
+                })
+                .collect();
+            assert_eq!(files, expected);
+            assert!(files.iter().any(|f| f.protected));
+        }
+
+        #[tokio::test]
+        async fn without_a_usable_property_list_each_object_is_read() {
+            // The camera won't give protection status: every object is read on its own, and
+            // the property list isn't asked for again this session.
+            let mut scripted = State::camera().with_operation(GET_OBJECT_PROP_LIST);
+            scripted.prop_list_refused.push(0xDC03);
+            let (camera, state) = connect(scripted).await;
+            let files = camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            assert_eq!(files.len(), 3);
+            assert!(files.iter().any(|f| f.protected));
+            assert_eq!(state.lock().unwrap().info_reads.len(), 5);
+            let asked = sent(&state, GET_OBJECT_PROP_LIST);
+            assert_eq!(asked, 6, "it stopped at the refused property");
+            camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            assert_eq!(sent(&state, GET_OBJECT_PROP_LIST), asked);
+
+            // An object the answers leave a property out for is read on its own.
+            let mut scripted = State::camera().with_operation(GET_OBJECT_PROP_LIST);
+            scripted.prop_list_left_out.push((fake::JPG, 0xDC07));
+            let (camera, state) = connect(scripted).await;
+            let files = camera
+                .list_files(fake::INTERNAL, &no_progress)
+                .await
+                .unwrap();
+            assert_eq!(files.len(), 3);
+            assert_eq!(state.lock().unwrap().info_reads, [fake::JPG]);
         }
 
         #[tokio::test]
@@ -1620,25 +2032,26 @@ mod tests {
         #[tokio::test]
         async fn deletes() {
             let (camera, _) = connect(State::camera()).await;
-            camera.delete(fake::JPG).await.unwrap();
+            let jpg = listed(&camera, fake::JPG).await;
+            let protected = listed(&camera, fake::PROTECTED).await;
+            camera.delete(&jpg).await.unwrap();
             let files = camera
                 .list_files(fake::INTERNAL, &no_progress)
                 .await
                 .unwrap();
             assert!(files.iter().all(|f| f.handle != fake::JPG));
 
-            let again = camera.delete(fake::JPG).await.unwrap_err();
+            let again = camera.delete(&jpg).await.unwrap_err();
             assert_eq!(again.kind, ErrorKind::NotFound);
             assert_eq!(again.message, "The file is no longer on the camera.");
 
-            let protected = camera.delete(fake::PROTECTED).await.unwrap_err();
+            let protected = camera.delete(&protected).await.unwrap_err();
             assert_eq!(protected.kind, ErrorKind::WriteProtected);
             assert_eq!(protected.message, "This file is protected on the camera.");
         }
 
         #[tokio::test]
         async fn folders_are_never_deleted() {
-            const GET_OBJECT_INFO: u16 = 0x1008;
             let deletes = |state: &Arc<Mutex<State>>| {
                 log(state).iter().filter(|op| **op == DELETE_OBJECT).count()
             };
@@ -1650,46 +2063,118 @@ mod tests {
 
             // Without a catalogue walk, the camera is asked what the handle is.
             let (camera, state) = connect(State::camera()).await;
-            let detail = refused(camera.delete(fake::MEDIA_100).await.unwrap_err());
+            let detail = refused(
+                camera
+                    .delete(&entry(fake::MEDIA_100, "100MEDIA", 0))
+                    .await
+                    .unwrap_err(),
+            );
             assert!(detail.contains("0x01000002"), "{detail}");
             assert_eq!(log(&state).last(), Some(&GET_OBJECT_INFO));
             assert_eq!(deletes(&state), 0);
             assert!(state.lock().unwrap().objects.contains_key(&fake::MEDIA_100));
             // A file it hasn't walked is checked the same way, then deleted.
-            camera.delete(fake::DNG).await.unwrap();
+            camera
+                .delete(&entry(fake::DNG, "IMG_0001.DNG", 90_000))
+                .await
+                .unwrap();
             assert_eq!(deletes(&state), 1);
             // The "every object" and "root" sentinels never reach the camera.
             for sentinel in [0, 0xFFFF_FFFF] {
-                refused(camera.delete(sentinel).await.unwrap_err());
+                refused(
+                    camera
+                        .delete(&entry(sentinel, "IMG_0001.JPG", 1))
+                        .await
+                        .unwrap_err(),
+                );
             }
             assert_eq!(deletes(&state), 1);
 
             // After a walk, the folders it found are refused without asking again.
             let (camera, state) = connect(State::camera()).await;
-            camera
-                .list_files(fake::INTERNAL, &no_progress)
-                .await
-                .unwrap();
+            let jpg = listed(&camera, fake::JPG).await;
             let asked = log(&state).len();
-            for folder in [fake::DCIM, fake::MEDIA_100] {
-                refused(camera.delete(folder).await.unwrap_err());
+            for (folder, name) in [(fake::DCIM, "DCIM"), (fake::MEDIA_100, "100MEDIA")] {
+                refused(camera.delete(&entry(folder, name, 0)).await.unwrap_err());
             }
             assert_eq!(log(&state).len(), asked, "no USB traffic for known folders");
-            camera.delete(fake::JPG).await.unwrap();
+            camera.delete(&jpg).await.unwrap();
             assert_eq!(
                 log(&state)[asked..],
-                [DELETE_OBJECT],
-                "a walked file goes straight to DeleteObject"
+                [GET_OBJECT_INFO, DELETE_OBJECT],
+                "a walked file is asked about once more, then deleted"
             );
             let state = state.lock().unwrap();
             assert!(state.objects.contains_key(&fake::DCIM));
             assert!(state.objects.contains_key(&fake::MEDIA_100));
         }
 
+        /// Right before DeleteObject the camera is asked about the file again, and a file that
+        /// isn't the one the catalogue lists any more stays where it is.
+        #[tokio::test]
+        async fn a_file_that_changed_since_it_was_listed_is_not_deleted() {
+            let deletes = |state: &Arc<Mutex<State>>| {
+                log(state).iter().filter(|op| **op == DELETE_OBJECT).count()
+            };
+            let (camera, state) = connect(State::camera()).await;
+            let jpg = listed(&camera, fake::JPG).await;
+            let dng = listed(&camera, fake::DNG).await;
+
+            // Another size under the same handle.
+            state
+                .lock()
+                .unwrap()
+                .objects
+                .get_mut(&fake::JPG)
+                .unwrap()
+                .data = fake::pattern(150_001, 1);
+            let err = camera.delete(&jpg).await.unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput);
+            assert_eq!(err.message, crate::camera::CHANGED_ON_CAMERA);
+            let detail = err.detail.unwrap();
+            assert!(
+                detail.contains("size 150000 listed, 150001 now"),
+                "{detail}"
+            );
+
+            // Another name.
+            state
+                .lock()
+                .unwrap()
+                .objects
+                .get_mut(&fake::DNG)
+                .unwrap()
+                .name = "IMG_0009.DNG".into();
+            let err = camera.delete(&dng).await.unwrap_err();
+            assert_eq!(err.message, crate::camera::CHANGED_ON_CAMERA);
+            assert!(err.detail.unwrap().contains("name"));
+
+            // Protected on the camera since it was listed.
+            let (camera, state) = connect(State::camera()).await;
+            let jpg = listed(&camera, fake::JPG).await;
+            assert!(!jpg.protected);
+            state
+                .lock()
+                .unwrap()
+                .objects
+                .get_mut(&fake::JPG)
+                .unwrap()
+                .protected = true;
+            let err = camera.delete(&jpg).await.unwrap_err();
+            assert_eq!(err.kind, ErrorKind::WriteProtected);
+            assert_eq!(err.message, "This file is protected on the camera.");
+
+            assert_eq!(deletes(&state), 0, "DeleteObject was never sent");
+            assert!(state.lock().unwrap().objects.contains_key(&fake::JPG));
+        }
+
         #[tokio::test]
         async fn cameras_without_delete_are_never_asked_to() {
             let (camera, state) = connect(State::camera().without_operation(DELETE_OBJECT)).await;
-            let err = camera.delete(fake::JPG).await.unwrap_err();
+            let err = camera
+                .delete(&entry(fake::JPG, "IMG_0001.JPG", 150_000))
+                .await
+                .unwrap_err();
             assert_eq!(err.kind, ErrorKind::Unsupported);
             assert_eq!(
                 err.message,
