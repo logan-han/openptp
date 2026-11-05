@@ -51,11 +51,6 @@ export interface CatalogState {
   fileCount: number;
   /** Live reading progress; null when not loading. */
   progress: LoadProgress | null;
-  /**
-   * Shots shown from the reconnect cache that the camera hasn't confirmed yet. They can be
-   * looked at and selected, but not copied, moved, deleted or cropped until it has.
-   */
-  unconfirmed: ReadonlySet<string>;
   error: ApiError | null;
   /** Non-media storages loaded on request (shown only with showHiddenStorages). */
   loadedHidden: number[];

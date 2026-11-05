@@ -38,28 +38,28 @@ test("photos can be looked at, selected and deleted while the camera is still be
   await expect(page.getByTestId("tile").first()).toHaveAttribute("data-name", "IMG_0219");
 });
 
-test("photos remembered from before show at once, view-only until the camera has been checked", async ({ page }, testInfo) => {
+test("a camera that hasn't changed since last time shows everything at once, ready to work on", async ({ page }, testInfo) => {
   test.slow();
-  // OpenPTP has seen this camera before: three photos were taken since, and one was deleted.
+  // OpenPTP saved this camera's listings on an earlier connection, and nothing has changed since.
+  // Read shot by shot, it would take about ten seconds.
   await open(page, "cached,slow");
   await waitForTiles(page);
-  const line = page.getByTestId("catalog-progress-text");
-  await expect(line).toHaveText("Checking for changes…");
-  await expect(page.getByTestId("tile").first()).toHaveAttribute("data-name", "IMG_0217");
-
-  // Selecting works; acting on a photo waits until the camera has confirmed it.
-  await tile(page, "IMG_0217").click();
-  await expect(page.getByTestId("selection-summary")).toContainText("1 photo selected");
-  await expect(page.getByTestId("delete-button")).toHaveAttribute("aria-disabled", "true");
-  await expect(page.getByTestId("delete-button")).toHaveAttribute("title", /still checking the camera for changes/);
-  await snap(page, testInfo, "catalogue-checking");
-
-  // The camera's answer has the last word: the new photos come, the deleted one goes.
-  await waitForGrid(page);
-  await expect(page.getByTestId("tile").first()).toHaveAttribute("data-name", "IMG_0220");
+  await expect(page.getByTestId("catalog-progress-line")).toHaveCount(0, { timeout: 5_000 });
   await expect(page.getByTestId("item-count")).toHaveText("150 items");
+  await expect(page.getByTestId("tile").first()).toHaveAttribute("data-name", "IMG_0220");
+  await snap(page, testInfo, "catalogue-from-saved-listing");
+
+  // The photos can be worked on straight away.
+  await tile(page, "IMG_0220").click();
   await expect(page.getByTestId("delete-button")).toHaveAttribute("aria-disabled", "false");
-  await page.getByRole("combobox", { name: "Sort order" }).selectOption("name");
-  await expect(page.getByTestId("tile").first()).toHaveAttribute("data-name", "IMG_0101");
-  await expect(tile(page, "IMG_0050")).toHaveCount(0);
+  await page.getByTestId("delete-button").click();
+  await page.getByTestId("confirm-delete").getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByTestId("toast").filter({ hasText: "Deleted 1 photo from the camera" })).toBeVisible({ timeout: 10_000 });
+
+  // A refresh reads the camera again, shot by shot.
+  await page.getByRole("button", { name: "Refresh" }).click();
+  await expect(page.getByTestId("catalog-progress-text")).toHaveText(/^Reading camera… [\d,]+ of [\d,]+$/);
+  await waitForGrid(page);
+  await expect(page.getByTestId("item-count")).toHaveText("149 items");
+  await expect(tile(page, "IMG_0220")).toHaveCount(0);
 });

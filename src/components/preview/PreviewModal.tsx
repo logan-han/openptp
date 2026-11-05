@@ -60,8 +60,6 @@ const NOTICE_MS = { info: 4000, error: 8000 } as const;
 
 const CROP_FORMATS_REASON = "Crop works with JPEG, DNG and PNG photos";
 const PROTECTED_REASON = "This photo is protected on the camera. Turn off protection on the camera to delete it.";
-/** A photo from what OpenPTP remembered of the camera waits for the camera to confirm it. */
-const CHECKING_REASON = "OpenPTP is still checking the camera for changes";
 const FILE_MANAGER = isMac ? "Finder" : "the file manager";
 const REVEAL_REASON = `OpenPTP only opens photos and videos in other apps, as other files from a camera could hold a program. Show this one in ${FILE_MANAGER} and open it from there if you trust it.`;
 
@@ -93,7 +91,6 @@ function Viewer({
   session,
   canDelete,
   selected,
-  unconfirmed,
   settings,
   onNavigate,
   onClose,
@@ -129,9 +126,8 @@ function Viewer({
 
   const total = items.length;
   const isSelected = selected.has(item.id);
-  const checking = unconfirmed?.has(item.id) ?? false;
   const previewable = isPreviewable(item);
-  const croppable = isCroppable(item) && previewStatus !== "error" && !checking;
+  const croppable = isCroppable(item) && previewStatus !== "error";
   const original = originalAction(item);
   const isOpening = opening === item.id;
   const metadata = useItemMetadata(session, item.primary, infoOpen && !cropping, previewStatus === "loaded");
@@ -252,15 +248,7 @@ function Viewer({
     setAnnouncement(`${item.baseName} ${isSelected ? "deselected" : "selected"}`);
   };
 
-  /** The photo can't be acted on until the camera has confirmed it: say so instead. */
-  const waitForCheck = () => {
-    if (!checking) return false;
-    setNotice({ itemId: item.id, tone: "info", text: `${CHECKING_REASON}. Try again in a moment.` });
-    return true;
-  };
-
   const startCrop = () => {
-    if (waitForCheck()) return;
     if (!croppable) {
       setNotice({
         itemId: item.id,
@@ -274,7 +262,6 @@ function Viewer({
   };
 
   const requestDelete = () => {
-    if (waitForCheck()) return;
     if (item.protected) {
       setNotice({ itemId: item.id, tone: "error", text: PROTECTED_REASON });
       return;
@@ -507,9 +494,7 @@ function Viewer({
               label="Crop"
               shortcut="C"
               disabled={!croppable}
-              disabledReason={
-                checking ? CHECKING_REASON : previewStatus === "error" && isCroppable(item) ? "The preview needs to load first" : CROP_FORMATS_REASON
-              }
+              disabledReason={previewStatus === "error" && isCroppable(item) ? "The preview needs to load first" : CROP_FORMATS_REASON}
               onClick={fromToolbar(startCrop)}
             >
               <Crop size={16} />
@@ -530,22 +515,11 @@ function Viewer({
               Select
             </button>
             <span className="pv-toolbar-sep" aria-hidden="true" />
-            <IconButton
-              label="Copy to computer"
-              disabled={checking}
-              disabledReason={CHECKING_REASON}
-              onClick={fromToolbar(() => onCopy([item.id]))}
-            >
+            <IconButton label="Copy to computer" onClick={fromToolbar(() => onCopy([item.id]))}>
               <Copy size={16} />
             </IconButton>
             {canDelete ? (
-              <IconButton
-                label="Move to computer"
-                disabled={checking}
-                disabledReason={CHECKING_REASON}
-                data-destructive=""
-                onClick={fromToolbar(() => onMove([item.id]))}
-              >
+              <IconButton label="Move to computer" data-destructive="" onClick={fromToolbar(() => onMove([item.id]))}>
                 <FolderInput size={16} />
               </IconButton>
             ) : null}
@@ -555,8 +529,8 @@ function Viewer({
                 shortcut="Delete"
                 keyShortcuts="Delete Backspace"
                 tone="danger"
-                disabled={item.protected || checking}
-                disabledReason={checking ? CHECKING_REASON : "Protected on the camera"}
+                disabled={item.protected}
+                disabledReason="Protected on the camera"
                 data-destructive=""
                 onClick={fromToolbar(requestDelete)}
               >

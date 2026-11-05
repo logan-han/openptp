@@ -63,6 +63,10 @@ struct Connection {
     /// Handles deleted or moved since the latest catalogue load started. The camera may have
     /// listed them before they went, so that load leaves them out of the index and catalogue.
     forgotten: HashSet<u32>,
+    /// Storages listed on this connection. A saved listing only stands in for a storage's
+    /// first listing: a refresh reads the camera, which may have changed a file in a way the
+    /// handles and free space don't show (its protection, say).
+    listed: HashSet<u32>,
     closing: CancelToken,
 }
 
@@ -209,6 +213,7 @@ impl CameraLink {
             session,
             files: HashMap::new(),
             forgotten: HashSet::new(),
+            listed: HashSet::new(),
             closing: CancelToken::new(),
         };
         *self.inner.connection.write().await = Some(connection);
@@ -382,6 +387,7 @@ impl CameraLink {
     ) -> CoreResult<Catalog> {
         let _catalogue = self.inner.catalogue.lock().await;
         let conn = self.current().await?;
+        let mut listed_before = HashSet::new();
         if let Some(current) = self
             .inner
             .connection
@@ -392,6 +398,7 @@ impl CameraLink {
         {
             // Whatever was forgotten until now left the camera before this listing reads it.
             current.forgotten.clear();
+            listed_before.clone_from(&current.listed);
         }
         let started = Instant::now();
         let mut details = conn.camera.details().await?;
@@ -411,7 +418,10 @@ impl CameraLink {
         let mut files = Vec::new();
         for storage in &storages {
             let saved = self.inner.listings.as_deref();
-            let listed = streamer.list(conn.camera.as_ref(), storage, saved).await?;
+            let reuse = !listed_before.contains(&storage.id);
+            let listed = streamer
+                .list(conn.camera.as_ref(), storage, saved, reuse)
+                .await?;
             debug!(
                 storage = format_args!("{:#010x}", storage.id),
                 files = listed.len(),
@@ -437,6 +447,7 @@ impl CameraLink {
             current
                 .files
                 .extend(files.iter().map(|f| (f.handle, f.clone())));
+            current.listed.extend(&listed);
             current.details = details.clone();
         }
         let items = catalog::build_items(&files, opts);
@@ -899,10 +910,12 @@ impl Streamer<'_> {
         camera: &dyn Camera,
         storage: &StorageSummary,
         saved: Option<&Cache>,
+        reuse: bool,
     ) -> CoreResult<Vec<CameraFile>> {
         let request = ListRequest {
             sink: self,
             saved,
+            reuse,
             free_bytes: storage.free_bytes,
         };
         let listed = tokio::sync::Notify::new();

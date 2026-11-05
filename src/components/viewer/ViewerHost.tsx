@@ -16,7 +16,6 @@ export function ViewerHost() {
   const camera = useApp((s) => s.camera);
   const settings = useApp((s) => s.settings);
   const selected = useApp((s) => s.selection.selected);
-  const unconfirmed = useApp((s) => s.catalog.unconfirmed);
   const view = useView();
 
   const index = resolveViewerIndex(viewer, view.order, view.indexById);
@@ -45,7 +44,6 @@ export function ViewerHost() {
       session={camera.session}
       canDelete={camera.capabilities.canDelete}
       selected={selected}
-      unconfirmed={unconfirmed}
       settings={settings}
       onNavigate={actions.setViewerIndex}
       onClose={actions.closeViewer}

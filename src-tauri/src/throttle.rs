@@ -14,8 +14,9 @@ use openptp_core::model::CatalogProgress;
 /// At most this many progress-only messages per second reach the UI.
 pub const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-/// Lets through the first update of each storage and every update with items, and otherwise
-/// at most one per interval.
+/// Lets through the first update of each storage, every update with items and the one that
+/// has read everything the storage listed (so the UI's count reaches the total), and
+/// otherwise at most one per interval.
 #[derive(Debug)]
 pub struct ProgressThrottle {
     interval: Duration,
@@ -37,7 +38,11 @@ impl ProgressThrottle {
 
     fn admit_at(&self, progress: &CatalogProgress, now: Instant) -> bool {
         let mut last = self.last.lock().unwrap_or_else(PoisonError::into_inner);
+        let read_all = progress
+            .total
+            .is_some_and(|total| progress.scanned >= total);
         let send = !progress.new_items.is_empty()
+            || read_all
             || match *last {
                 None => true,
                 Some((storage_id, sent_at)) => {
@@ -126,6 +131,22 @@ mod tests {
         }
         // Progress alone waits for the interval again, counted from the last message sent.
         assert!(!throttle.admit_at(&progress(1, 11), start + Duration::from_millis(20)));
+    }
+
+    #[test]
+    fn the_end_of_a_storage_gets_through() {
+        let throttle = ProgressThrottle::new(Duration::from_secs(10));
+        let start = Instant::now();
+        assert!(throttle.admit_at(&progress(1, 1), start));
+        assert!(!throttle.admit_at(&progress(1, 99), start + Duration::from_millis(1)));
+        // Everything the storage listed has been read (`progress` lists 100 objects).
+        assert!(throttle.admit_at(&progress(1, 100), start + Duration::from_millis(2)));
+        // Unknown totals never count as the end.
+        let unknown = CatalogProgress {
+            total: None,
+            ..progress(1, 200)
+        };
+        assert!(!throttle.admit_at(&unknown, start + Duration::from_millis(3)));
     }
 
     #[test]

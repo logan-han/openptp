@@ -17,11 +17,6 @@ export interface PreviewModalProps {
   canDelete: boolean;
   /** Ids of the selected photos: the grid's selection, which the viewer adds to and takes from. */
   selected: ReadonlySet<string>;
-  /**
-   * Photos shown from what OpenPTP remembered of the camera, which the camera hasn't confirmed
-   * yet: they can be looked at and selected, but not copied, moved, deleted or cropped.
-   */
-  unconfirmed?: ReadonlySet<string>;
   settings: Settings;
   onNavigate(index: number): void;
   onClose(): void;

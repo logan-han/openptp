@@ -9,15 +9,12 @@ import { destructiveButton } from "../common/destructive";
 
 export const NO_DELETE_REASON = "This camera can't delete files over USB, so photos can only be copied.";
 const BUSY_REASON = "Wait for the current transfer or delete to finish.";
-/** Shots from the reconnect cache wait for the camera to confirm them (see CHECKING_MESSAGE in the store). */
-export const CHECKING_REASON = "OpenPTP is still checking the camera for changes. Try again in a moment.";
 
 /** Bottom bar: what's selected, where it goes, and what to do with it. */
 export function ActionBar() {
   const view = useView();
-  const { selected, unconfirmed, canDelete, busy, destinationDir, layout } = useAppShallow((s) => ({
+  const { selected, canDelete, busy, destinationDir, layout } = useAppShallow((s) => ({
     selected: s.selection.selected,
-    unconfirmed: s.catalog.unconfirmed,
     canDelete: s.camera?.capabilities.canDelete ?? false,
     busy: isTransferRunning(s.transfer) || s.deleting,
     destinationDir: s.settings.destinationDir,
@@ -28,10 +25,9 @@ export function ActionBar() {
     () => (selected.size ? view.visible.filter((i) => selected.has(i.id)) : []),
     [selected, view.visible],
   );
-  const checking = unconfirmed.size > 0 && selectedItems.some((i) => unconfirmed.has(i.id));
 
   const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
-  const blocked = busy ? BUSY_REASON : checking ? CHECKING_REASON : null;
+  const blocked = busy ? BUSY_REASON : null;
   const copyTitle = blocked ?? "Copy to the folder and keep them on the camera";
   const moveTitle = !canDelete ? NO_DELETE_REASON : (blocked ?? "Copy to the folder, check each file, then delete it from the camera");
   const deleteTitle = !canDelete ? NO_DELETE_REASON : (blocked ?? "Delete from the camera");

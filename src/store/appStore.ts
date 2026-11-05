@@ -69,7 +69,6 @@ const EMPTY_CATALOG: CatalogState = {
   items: [],
   fileCount: 0,
   progress: null,
-  unconfirmed: new Set(),
   error: null,
   loadedHidden: [],
   loadedOnce: false,
@@ -93,11 +92,6 @@ const SPEED_WINDOW_MS = 3000;
 const UPDATE_CHECK_DELAY_MS = 2000;
 /** Why a transfer or a delete can't start while an update installs. */
 export const UPDATING_MESSAGE = "OpenPTP is installing an update and restarts in a moment. Try again after that.";
-/**
- * Why shots shown from the reconnect cache can't be copied, moved, deleted or cropped yet: a
- * file handle only holds within one connection, so the camera has to confirm them first.
- */
-export const CHECKING_MESSAGE = "OpenPTP is still checking the camera for changes. Try again in a moment.";
 
 /**
  * A camera that goes away this soon after connecting is waited for rather than reported:
@@ -135,25 +129,17 @@ function isAwaited(camera: CameraSummary, waiting: WaitingFor): boolean {
   return camera.id === waiting.cameraId || (waiting.serial !== null && camera.serial === waiting.serial);
 }
 
-/** `ids` with the ids of `items` added (`add`) or taken out; the same set when nothing changes. */
-function withIds(ids: ReadonlySet<string>, items: readonly PhotoItem[], add: boolean): ReadonlySet<string> {
-  let next: Set<string> | null = null;
-  for (const item of items) {
-    if (ids.has(item.id) === add) continue;
-    next ??= new Set(ids);
-    if (add) next.add(item.id);
-    else next.delete(item.id);
-  }
-  return next ?? ids;
-}
-
 function countFiles(items: readonly PhotoItem[]): number {
   return items.reduce((n, i) => n + i.files.length, 0);
 }
 
-/** A newer CatalogProgress field the backend might not send yet. */
-function streamed(p: CatalogProgress): { total: number | null; newItems: PhotoItem[]; fromCache: boolean } {
-  return { total: p.total ?? null, newItems: p.newItems ?? [], fromCache: p.fromCache === true };
+/**
+ * The streaming fields of a progress message, which an older backend doesn't send. Items from
+ * a saved listing (`fromCache`) are as good as items just read: the backend only uses one the
+ * camera still matches exactly.
+ */
+function streamed(p: CatalogProgress): { total: number | null; newItems: PhotoItem[] } {
+  return { total: p.total ?? null, newItems: p.newItems ?? [] };
 }
 
 export function isTransferRunning(t: TransferState | null): boolean {
@@ -277,12 +263,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       if (selected.length > 0) return selected.map((i) => i.id);
       const focus = state.selection.focusId;
       return focus && view.indexById.has(focus) ? [focus] : [];
-    };
-
-    /** Shots among `items` that the camera hasn't confirmed since they came from the reconnect cache. */
-    const unconfirmedIn = (items: readonly PhotoItem[]): boolean => {
-      const unconfirmed = get().catalog.unconfirmed;
-      return unconfirmed.size > 0 && items.some((i) => unconfirmed.has(i.id));
     };
 
     /**
@@ -689,7 +669,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
 
         // Shots stream in faster than the grid needs to redraw: gather them and show them at
         // most every STREAM_FLUSH_MS, the first ones straight away.
-        const batches: { items: PhotoItem[]; fromCache: boolean }[] = [];
+        const batches: PhotoItem[][] = [];
         let flushTimer: ReturnType<typeof setTimeout> | null = null;
         let lastFlush = Number.NEGATIVE_INFINITY;
         const flush = () => {
@@ -702,13 +682,11 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             return;
           }
           let items = state.catalog.items;
-          let unconfirmed = state.catalog.unconfirmed;
           for (const batch of batches.splice(0)) {
             // Photos deleted or moved since the camera listed them stay gone.
-            const incoming = removeHandles(batch.items, removedHere).items;
+            const incoming = removeHandles(batch, removedHere).items;
             if (incoming.length === 0) continue;
             items = mergeStreamedItems(items, incoming);
-            unconfirmed = withIds(unconfirmed, incoming, batch.fromCache);
           }
           const changed = items !== state.catalog.items;
           set({
@@ -716,7 +694,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
               ...state.catalog,
               items,
               fileCount: changed ? countFiles(items) : state.catalog.fileCount,
-              unconfirmed,
               progress: summariseProgress(storageProgress.values()),
             },
           });
@@ -725,9 +702,9 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
 
         const onProgress = (p: CatalogProgress) => {
           if (!loads.has(token) || !owns(p.storageId)) return;
-          const { total, newItems, fromCache } = streamed(p);
+          const { total, newItems } = streamed(p);
           storageProgress.set(p.storageId, { scanned: p.scanned, total, currentFolder: p.currentFolder });
-          if (newItems.length > 0) batches.push({ items: newItems, fromCache });
+          if (newItems.length > 0) batches.push(newItems);
           const wait = STREAM_FLUSH_MS - (now() - lastFlush);
           if (wait <= 0) flush();
           else flushTimer ??= setTimeout(flush, wait);
@@ -765,8 +742,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             removedHere,
           ).items;
           const items = mergeStorageItems(state.catalog.items, listed, covered);
-          const kept = new Set(items.filter((i) => !covered.has(i.storageId)).map((i) => i.id));
-          const unconfirmed = new Set([...state.catalog.unconfirmed].filter((id) => kept.has(id)));
           const camera: CameraDetails = { ...state.camera, storages };
           let storageScope = state.storageScope;
           if (typeof storageScope === "number" && !storages.some((st) => st.id === storageScope)) {
@@ -781,7 +756,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
               items,
               fileCount: countFiles(items),
               progress: stillLoading ? summariseProgress(storageProgress.values()) : null,
-              unconfirmed,
               error: null,
               loadedHidden:
                 hidden === undefined
@@ -940,10 +914,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const items = resolveItems(itemIds);
         const handles = expandHandles(items);
         if (handles.length === 0) return;
-        if (unconfirmedIn(items)) {
-          actions.toast({ message: CHECKING_MESSAGE });
-          return;
-        }
         const token = ++transferToken;
         const transfer: TransferState = {
           token,
@@ -1023,10 +993,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         }
         const items = resolveItems(itemIds);
         if (items.length === 0) return;
-        if (unconfirmedIn(items)) {
-          actions.toast({ message: CHECKING_MESSAGE });
-          return;
-        }
         if (s.settings.confirmDelete) {
           set({ pendingDelete: { itemIds: items.map((i) => i.id) } });
           return;
@@ -1257,10 +1223,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       const items = resolveItems(itemIds);
       const handles = expandHandles(items);
       if (handles.length === 0) return;
-      if (unconfirmedIn(items)) {
-        actions.toast({ message: CHECKING_MESSAGE });
-        return;
-      }
       set({ deleting: true });
       try {
         const outcome = await guarded(() => backend.deleteFiles(handles));

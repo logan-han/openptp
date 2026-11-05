@@ -1601,6 +1601,7 @@ mod tests {
             let request = ListRequest {
                 sink: &heard,
                 saved: Some(cache),
+                reuse: true,
                 free_bytes,
             };
             let files = camera.list_storage(fake::INTERNAL, &request).await.unwrap();

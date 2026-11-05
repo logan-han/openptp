@@ -6,7 +6,7 @@ import { revealLabel } from "../lib/platform";
 import { INTERNAL_STORAGE_ID, SD_STORAGE_ID } from "../lib/backend/mockData";
 import { DEMO_CAMERA_ID, type Catalog, type CatalogProgress, type FileFailure } from "../lib/types";
 import { memoryStorage } from "../test/fixtures";
-import { CHECKING_MESSAGE, EARLY_DROP_MS, createAppStore, disconnectReason, failureSummary, type StoreOptions } from "./appStore";
+import { EARLY_DROP_MS, createAppStore, disconnectReason, failureSummary, type StoreOptions } from "./appStore";
 import { summariseTransfer } from "./logic/transfer";
 import type { AppState } from "./types";
 import { selectView } from "./view";
@@ -400,50 +400,45 @@ describe("streaming the catalogue", () => {
     expect(state().catalog.items).toHaveLength(149);
   });
 
-  it("shows what it remembers at once, keeps it view-only until the camera has confirmed it, then takes the listing", async () => {
+  it("shows a camera that hasn't changed since its listings were saved at once, ready to work on", async () => {
     const held = heldBackend(["cached"]);
     held.holdAnswers();
     const { state, a } = withBackend(held.backend);
     a().attachBackendEvents();
     void a().init();
-    // The remembered photos, including one deleted in the camera since.
-    await vi.waitFor(() => expect(state().catalog.unconfirmed.size).toBeGreaterThan(100));
-    const stale = state().catalog.items.find((i) => i.baseName === "IMG_0050")!;
-    expect(stale).toBeDefined();
-    expect(state().catalog.unconfirmed.has(stale.id)).toBe(true);
-    // Not to be acted on yet: its handle may name another file now.
+    // Every photo comes at once from the saved listings, before the answer.
+    await vi.waitFor(() => expect(state().catalog.items).toHaveLength(150));
+    expect(state().catalog.status).toBe("loading");
+    const withItems = held.loads[0].progress.filter((p) => p.newItems.length > 0);
+    expect(withItems.map((p) => p.fromCache)).toEqual([true, true]);
+    // They are as good as photos just read: they can be worked on straight away.
     await a().updateSettings({ confirmDelete: false });
-    a().requestDelete([stale.id]);
-    await a().startTransfer("copy", [stale.id]);
-    expect(state().transfer).toBeNull();
-    expect(state().deleting).toBe(false);
-    expect(state().toasts.at(-1)?.message).toBe(CHECKING_MESSAGE);
-    // The three photos taken since stream in, checked.
-    await vi.waitFor(() => expect(state().catalog.items.some((i) => i.baseName === "IMG_0220")).toBe(true));
-    const newest = state().catalog.items.find((i) => i.baseName === "IMG_0220")!;
-    expect(state().catalog.unconfirmed.has(newest.id)).toBe(false);
+    const target = view(state()).visible.find((i) => !i.protected)!;
+    a().requestDelete([target.id]);
+    await vi.waitFor(() => expect(state().deleting).toBe(false));
+    expect(state().toasts.at(-1)?.message).toMatch(/^Deleted /);
     held.finish();
     await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
-    expect(state().catalog.unconfirmed.size).toBe(0);
-    expect(state().catalog.items).toHaveLength(150);
-    expect(state().catalog.items.some((i) => i.baseName === "IMG_0050")).toBe(false);
+    expect(state().catalog.items).toHaveLength(149);
+    expect(state().catalog.items.some((i) => i.id === target.id)).toBe(false);
   });
 
-  it("starts from the last connection's listing after a reconnect", async () => {
-    const { store, state, backend, later } = await connected();
-    later(EARLY_DROP_MS + 1);
-    backend.controls.unplug();
-    let checking = 0;
-    const unsubscribe = store.subscribe((s) => {
-      checking = Math.max(checking, s.catalog.unconfirmed.size);
-    });
-    backend.controls.plug();
+  it("takes an unchanged camera from its saved listings after a reconnect", async () => {
+    const held = heldBackend();
+    const { state, a, later } = withBackend(held.backend);
+    a().attachBackendEvents();
+    await a().init();
     await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
-    unsubscribe();
-    // Shown before the camera was checked (with no latency the listing can overtake the rest).
-    expect(checking).toBeGreaterThanOrEqual(120);
+    later(EARLY_DROP_MS + 1);
+    held.backend.controls.unplug();
+    held.backend.controls.plug();
+    await vi.waitFor(() => expect(held.loads).toHaveLength(2));
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    const [first, second] = held.loads;
+    expect(first.progress.some((p) => p.fromCache)).toBe(false);
+    expect(second.progress.filter((p) => p.fromCache).flatMap((p) => p.newItems)).toHaveLength(150);
+    expect(second.progress.filter((p) => !p.fromCache).flatMap((p) => p.newItems)).toHaveLength(0);
     expect(state().catalog.items).toHaveLength(150);
-    expect(state().catalog.unconfirmed.size).toBe(0);
   });
 
   it("reads a hidden storage asked for while the camera is still being read, losing neither", async () => {

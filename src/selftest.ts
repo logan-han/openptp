@@ -275,14 +275,18 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     const camera = need(ctx.camera, "connect-demo");
     const progress: CatalogProgress[] = [];
     const catalog = await api.loadCatalog([], (p) => progress.push(p));
+    const streamed = () => new Set(progress.flatMap((p) => (Array.isArray(p.newItems) ? p.newItems.map((i) => i.id) : [])));
     // Channel messages and the command's answer travel separately; give stragglers a moment.
-    await waitFor(() => progress.length > 0, 2000);
+    await waitFor(() => progress.length > 0 && streamed().size >= catalog.items.length, 2000);
     ctx.catalog = catalog;
     d.items = catalog.items.length;
     d.files = catalog.fileCount;
     d.storages = catalog.storages.length;
     d.progressEvents = progress.length;
-    d.lastProgress = progress.at(-1) ?? null;
+    d.streamedItems = streamed().size;
+    d.fromCache = progress.some((p) => p.fromCache);
+    const last = progress.at(-1);
+    d.lastProgress = last ? { ...last, newItems: last.newItems?.length } : null;
     check(catalog.session === camera.session, `the catalogue is for session ${catalog.session}, not ${camera.session}`);
     check(catalog.items.length > 0, "the demo camera's catalogue is empty");
     check(
@@ -290,6 +294,16 @@ export async function runSelftest(destination: string, problems: Problems): Prom
       "fileCount doesn't match the files of the items",
     );
     check(progress.length > 0, "no progress arrived on the channel");
+    const malformed = progress.find(
+      (p) => !(p.total === null || typeof p.total === "number") || !Array.isArray(p.newItems) || typeof p.fromCache !== "boolean",
+    );
+    check(malformed === undefined, `a progress message lacks the streaming fields: ${JSON.stringify(malformed ?? null).slice(0, 200)}`);
+    // Every shot streamed in before the answer, as the answer has it (the demo camera's pairs
+    // are next to each other, so none is sent in halves).
+    const ids = streamed();
+    const missing = catalog.items.filter((i) => !ids.has(i.id)).map((i) => i.baseName);
+    check(missing.length === 0, `shots the progress channel never sent: ${missing.slice(0, 5).join(", ")}`);
+    check(ids.size === catalog.items.length, `the progress channel sent ${ids.size} shots for ${catalog.items.length} in the catalogue`);
   });
 
   await run.step("item-metadata", async (d) => {

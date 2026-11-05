@@ -47,11 +47,14 @@ pub trait ListSink: Send + Sync {
 #[derive(Clone, Copy)]
 pub struct ListRequest<'a> {
     pub sink: &'a dyn ListSink,
-    /// Listings saved on earlier connections (see `Cache::saved_listing`). One is used instead
-    /// of reading the camera when the camera lists exactly the objects it listed then and the
-    /// storage has exactly the same free space, and a fresh listing is saved here. `None`
-    /// reads the camera every time and saves nothing.
+    /// Listings saved on earlier connections (see `Cache::saved_listing`). With `reuse`, one
+    /// is used instead of reading the camera when the camera lists exactly the objects it
+    /// listed then and the storage has exactly the same free space; a fresh listing is saved
+    /// here either way. `None` reads the camera every time and saves nothing.
     pub saved: Option<&'a Cache>,
+    /// Whether a saved listing may stand in for reading the camera. The app allows it for a
+    /// storage's first listing on a connection only, so a refresh always reads the camera.
+    pub reuse: bool,
     /// The storage's free space as just read, part of the saved listing's fingerprint.
     pub free_bytes: u64,
 }
@@ -62,6 +65,7 @@ impl<'a> ListRequest<'a> {
         ListRequest {
             sink,
             saved: None,
+            reuse: false,
             free_bytes: 0,
         }
     }
@@ -75,6 +79,9 @@ impl<'a> ListRequest<'a> {
         storage_id: u32,
         fingerprint: &Fingerprint,
     ) -> Option<SavedListing> {
+        if !self.reuse {
+            return None;
+        }
         let saved = self
             .saved?
             .saved_listing(camera_key, storage_id, fingerprint)
@@ -134,7 +141,8 @@ pub trait Camera: Send + Sync {
     /// `request.sink` as they are read, newest first as far as the camera allows, with
     /// progress at least once per folder; the list returned has them all, in no particular
     /// order. The listing saved on an earlier connection is used instead of reading the
-    /// camera when nothing about the storage changed (see [`ListRequest::saved`]).
+    /// camera when the request allows it and nothing about the storage changed (see
+    /// [`ListRequest::saved`] and [`ListRequest::reuse`]).
     async fn list_storage(
         &self,
         storage_id: u32,

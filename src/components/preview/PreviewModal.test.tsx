@@ -179,23 +179,6 @@ describe("PreviewModal", () => {
     expect(screen.getByTestId("viewer-selected-count").textContent).toBe("2 selected");
   });
 
-  it("holds back a photo the camera hasn't confirmed yet, but lets it be selected", () => {
-    const items = threeItems();
-    const { props } = renderViewer({ items, unconfirmed: new Set([items[1].id]) });
-    for (const name of ["Copy to computer", "Move to computer", "Delete from camera", "Crop"]) {
-      const button = screen.getByRole("button", { name }) as HTMLButtonElement;
-      expect(button.disabled, name).toBe(true);
-      expect(button.getAttribute("data-tip"), name).toBe("OpenPTP is still checking the camera for changes");
-    }
-    press("Delete");
-    press("c");
-    expect(props.onDelete).not.toHaveBeenCalled();
-    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
-    expect(screen.getByRole("status").textContent).toContain("still checking the camera for changes");
-    press("s");
-    expect(props.onToggleSelect).toHaveBeenLastCalledWith(items[1].id);
-  });
-
   it("closes with Escape and the close button", () => {
     const { props } = renderViewer();
     press("Escape");

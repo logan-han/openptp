@@ -3,7 +3,7 @@ import { useMemo, useRef } from "react";
 
 import { plural } from "../../lib/format";
 import { readFraction, readingText } from "../../store/logic/progress";
-import { actions, useAppShallow, useView } from "../../store";
+import { actions, useApp, useAppShallow, useView } from "../../store";
 import { TechnicalDetails } from "../common/controls";
 import { PhotoGrid, spacingFromTokens } from "../grid/PhotoGrid";
 import { gridMetrics } from "../grid/metrics";
@@ -84,18 +84,15 @@ export function CatalogContent() {
   );
 }
 
-/**
- * The slim line over the grid while the camera is read: how far it has got, or, while the
- * photos shown come from what OpenPTP remembered, that it is checking them.
- */
+/** The slim line over the grid while the camera is read: how far it has got. */
 function ProgressLine() {
-  const { progress, checking } = useAppShallow((s) => ({ progress: s.catalog.progress, checking: s.catalog.unconfirmed.size > 0 }));
+  const progress = useApp((s) => s.catalog.progress);
   const fraction = readFraction(progress);
   return (
-    <div className="catalog-progress-line" data-testid="catalog-progress-line" data-checking={checking ? "" : undefined}>
+    <div className="catalog-progress-line" data-testid="catalog-progress-line">
       <Loader2 size={12} className="spinner" aria-hidden />
       <span role="status" data-testid="catalog-progress-text">
-        {checking ? "Checking for changes…" : readingText(progress)}
+        {readingText(progress)}
       </span>
       {fraction !== null ? <span className="catalog-progress-bar" style={{ transform: `scaleX(${fraction})` }} aria-hidden /> : null}
     </div>

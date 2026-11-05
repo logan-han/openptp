@@ -9,7 +9,7 @@ import { FilterBar } from "./FilterBar";
 
 const initial = appStore.getState();
 
-function loading(scanned: number, items: PhotoItem[] = [], total: number | null = null, unconfirmed: string[] = []) {
+function loading(scanned: number, items: PhotoItem[] = [], total: number | null = null) {
   appStore.setState({
     camera: cameraDetails(),
     catalog: {
@@ -17,7 +17,6 @@ function loading(scanned: number, items: PhotoItem[] = [], total: number | null 
       status: "loading",
       items,
       fileCount: items.length,
-      unconfirmed: new Set(unconfirmed),
       progress: { scanned, total, currentFolder: "DCIM/100MEDIA" },
     },
   });
@@ -50,15 +49,6 @@ describe("catalogue progress", () => {
     expect(screen.getByTestId("catalog-progress-text").textContent).toBe("Reading camera… 400 of 1,354");
     const bar = screen.getByTestId("catalog-progress-line").querySelector<HTMLElement>(".catalog-progress-bar");
     expect(bar?.style.transform).toBe(`scaleX(${400 / 1354})`);
-  });
-
-  it("says it is checking for changes while the photos shown come from what OpenPTP remembered", () => {
-    const cached = shot("IMG_0001", "jpeg");
-    loading(0, [cached], null, [cached.id]);
-    render(<CatalogContent />);
-    const line = screen.getByTestId("catalog-progress-line");
-    expect(screen.getByTestId("catalog-progress-text").textContent).toBe("Checking for changes…");
-    expect(line.hasAttribute("data-checking")).toBe(true);
   });
 
   it("keeps the item count out of the filter bar until the camera has been read", () => {

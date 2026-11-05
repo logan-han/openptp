@@ -198,7 +198,8 @@ describe("mock backend", () => {
     expect(progress.every((p) => !p.fromCache)).toBe(true);
     for (const id of [INTERNAL_STORAGE_ID, SD_STORAGE_ID]) {
       const mine = progress.filter((p) => p.storageId === id);
-      expect(mine[0].total).toBeNull();
+      // The object count comes with the first message, once the storage has been listed.
+      expect(mine[0]).toMatchObject({ scanned: 0, total: mine.at(-1)!.total });
       const total = mine.at(-1)!.total!;
       expect(total).toBeGreaterThan(mine.flatMap((p) => p.newItems).length);
       expect(mine.at(-1)!.scanned).toBe(total);
@@ -226,49 +227,60 @@ describe("mock backend", () => {
     expect(streamed).not.toContain(oldest.id);
   });
 
-  it("starts a connection's first look from what the last one listed, then sends what changed", async () => {
+  it("takes a storage that lists exactly what it did last time from the saved listing, and reads the rest afresh", async () => {
     const backend = make();
     const [cam] = await backend.listCameras();
     await backend.connectCamera(cam.id, false);
-    await backend.loadCatalog([], () => undefined);
-    // Unplugged, the card is reused in the camera, then the camera comes back.
+    const first: CatalogProgress[] = [];
+    await backend.loadCatalog([], (p) => first.push(p));
+    expect(first.some((p) => p.fromCache)).toBe(false);
+    // Unplugged, the card is formatted and shot again in the camera, then the camera comes back.
     backend.controls.unplug();
     backend.controls.reuseCard();
     backend.controls.plug();
     await backend.connectCamera(cam.id, false);
     const progress: CatalogProgress[] = [];
     const catalog = await backend.loadCatalog([], (p) => progress.push(p));
-    const cached = progress.filter((p) => p.fromCache);
-    // Every storage's remembered shots come first, before anything is read again.
-    expect(cached.map((p) => p.storageId)).toEqual([INTERNAL_STORAGE_ID, SD_STORAGE_ID]);
-    expect(progress.slice(0, 2)).toEqual(cached);
-    expect(cached.flatMap((p) => p.newItems)).toHaveLength(150);
-    // Only the card changed, so only its shots are read again.
-    const fresh = progress.filter((p) => !p.fromCache).flatMap((p) => p.newItems);
-    expect(fresh).toHaveLength(30);
-    expect(fresh.every((i) => i.storageId === SD_STORAGE_ID)).toBe(true);
+    // Internal memory hasn't changed: everything read, then all of its shots in one message.
+    const internal = progress.filter((p) => p.storageId === INTERNAL_STORAGE_ID);
+    expect(internal).toHaveLength(2);
+    expect(internal[0]).toMatchObject({ scanned: internal[0].total, newItems: [], fromCache: false });
+    expect(internal[1]).toMatchObject({ scanned: internal[0].total, fromCache: true });
+    expect(internal[1].newItems).toHaveLength(catalog.items.filter((i) => i.storageId === INTERNAL_STORAGE_ID).length);
+    // The card's photos changed, so it is read again, shot by shot.
+    const card = progress.filter((p) => p.storageId === SD_STORAGE_ID);
+    expect(card.some((p) => p.fromCache)).toBe(false);
+    expect(card.flatMap((p) => p.newItems)).toHaveLength(30);
     expect(catalog.items).toHaveLength(150);
-    // A refresh on the same connection reads everything again.
+    // A refresh on the same connection reads the camera again, changed or not.
     const again: CatalogProgress[] = [];
     await backend.loadCatalog([], (p) => again.push(p));
     expect(again.some((p) => p.fromCache)).toBe(false);
     expect(again.flatMap((p) => p.newItems)).toHaveLength(150);
+    // A delete changes what the storage lists: the next connection reads it afresh, and takes
+    // the other from its saved listing.
+    const gone = catalog.items.find((i) => i.storageId === SD_STORAGE_ID && !i.protected)!;
+    await backend.deleteFiles(gone.files.map((f) => f.handle));
+    backend.controls.unplug();
+    backend.controls.plug();
+    await backend.connectCamera(cam.id, false);
+    const afterDelete: CatalogProgress[] = [];
+    await backend.loadCatalog([], (p) => afterDelete.push(p));
+    expect(afterDelete.filter((p) => p.fromCache).map((p) => p.storageId)).toEqual([INTERNAL_STORAGE_ID]);
+    expect(afterDelete.filter((p) => p.storageId === SD_STORAGE_ID).flatMap((p) => p.newItems)).toHaveLength(29);
   });
 
-  it("remembers the camera from an earlier run with the cached switch", async () => {
+  it("takes the first look from the listings saved on an earlier run with the cached switch", async () => {
     const backend = make("cached");
     const [cam] = await backend.listCameras();
     await backend.connectCamera(cam.id, false);
     const progress: CatalogProgress[] = [];
     const catalog = await backend.loadCatalog([], (p) => progress.push(p));
-    const remembered = progress.filter((p) => p.fromCache).flatMap((p) => p.newItems);
-    // The three newest shots weren't taken yet, and one since deleted was still there.
-    expect(remembered).toHaveLength(148);
-    expect(remembered.map((i) => i.baseName)).toContain("IMG_0050");
-    const fresh = progress.filter((p) => !p.fromCache).flatMap((p) => p.newItems);
-    expect(fresh.map((i) => i.baseName)).toEqual(["IMG_0220", "IMG_0219", "IMG_0218"]);
+    const saved = progress.filter((p) => p.fromCache);
+    expect(saved.map((p) => p.storageId)).toEqual([INTERNAL_STORAGE_ID, SD_STORAGE_ID]);
+    expect(saved.flatMap((p) => p.newItems.map((i) => i.id)).sort()).toEqual(catalog.items.map((i) => i.id).sort());
+    expect(progress.filter((p) => !p.fromCache).flatMap((p) => p.newItems)).toHaveLength(0);
     expect(catalog.items).toHaveLength(150);
-    expect(catalog.items.map((i) => i.baseName)).not.toContain("IMG_0050");
   });
 
   it("drops off just after its first connect and comes back with the dropoff switch", async () => {

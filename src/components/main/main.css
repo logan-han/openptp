@@ -286,10 +286,6 @@
   white-space: nowrap;
 }
 
-.catalog-progress-line[data-checking] {
-  color: var(--text-faint);
-}
-
 /* How much has been read, along the line's bottom edge. */
 .catalog-progress-bar {
   position: absolute;

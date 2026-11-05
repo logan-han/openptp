@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appStore } from "../../store";
 import { DEFAULT_SETTINGS } from "../../store/appStore";
 import { cameraDetails, shot } from "../../test/fixtures";
-import { ActionBar, CHECKING_REASON, NO_DELETE_REASON } from "./ActionBar";
+import { ActionBar, NO_DELETE_REASON } from "./ActionBar";
 
 const initial = appStore.getState();
 const pair = shot("IMG_0001", "pair", "2026-11-04T10:00:00");
@@ -58,23 +58,14 @@ describe("ActionBar", () => {
     expect(screen.queryByRole("button", { name: /^(Copy|Move|Delete)/ })).toBeNull();
   });
 
-  it("holds back photos the camera hasn't confirmed since they came from what OpenPTP remembered", () => {
+  it("acts on photos while the rest of the camera is still being read", () => {
     setup({
       selection: { selected: new Set([pair.id, jpeg.id]), anchorId: pair.id, focusId: pair.id },
-      catalog: { ...initial.catalog, status: "loading", items: [pair, jpeg], fileCount: 3, unconfirmed: new Set([jpeg.id]) },
+      catalog: { ...initial.catalog, status: "loading", items: [pair, jpeg], fileCount: 3 },
     });
     for (const name of ["Copy", "Move", "Delete"]) {
-      const b = screen.getByRole("button", { name: new RegExp(`^${name}`) });
-      expect(b.getAttribute("aria-disabled"), name).toBe("true");
-      expect(b.getAttribute("title"), name).toBe(CHECKING_REASON);
+      expect(screen.getByRole("button", { name: new RegExp(`^${name}`) }).getAttribute("aria-disabled"), name).toBe("false");
     }
-    cleanup();
-    // Confirmed ones are ready to go while the rest is still checked.
-    setup({
-      selection: { selected: new Set([pair.id]), anchorId: pair.id, focusId: pair.id },
-      catalog: { ...initial.catalog, status: "loading", items: [pair, jpeg], fileCount: 3, unconfirmed: new Set([jpeg.id]) },
-    });
-    expect(screen.getByRole("button", { name: /^Delete/ }).getAttribute("aria-disabled")).toBe("false");
   });
 
   it("drops the hint when there is nothing to select", () => {

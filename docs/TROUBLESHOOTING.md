@@ -99,7 +99,7 @@ Avoid unplugging the cable or switching the camera off while OpenPTP is moving o
 
 ## Camera disconnects straight after connecting
 
-Some cameras drop off USB for a moment just after a computer opens them, then come back on their own, sometimes many seconds later. When a camera goes away within a few seconds of connecting, OpenPTP shows **Waiting for the camera…** instead of an error, and connects again as soon as the camera is back. **Stop waiting** goes back to the connect screen.
+Some cameras drop off USB for a moment just after they are plugged in or a computer opens them, then come back on their own, sometimes many seconds later. So OpenPTP only shows a camera that has just been plugged in once it has stayed on USB for a moment (about 1.5 seconds). When a camera goes away within a few seconds of connecting, OpenPTP shows **Waiting for the camera…** instead of an error, and connects again as soon as the camera is back. **Stop waiting** goes back to the connect screen.
 
 If the camera doesn't come back, unplug it, check the cable and the camera's USB mode, and plug it in again. If it keeps dropping off after it has come back, OpenPTP says the camera was disconnected: see [Camera stuck or not responding](#camera-stuck-or-not-responding).
 
@@ -115,12 +115,13 @@ Deleting can also fail for single photos:
 
 - **Protected photos** (the camera's protect flag, shown as a lock on the tile) are copied but not deleted, and the transfer summary says so. Remove the protection on the camera first.
 - **A locked SD card** (the write-protect switch on the card) can't be changed. Slide the switch to unlock it.
+- **A photo that changed on the camera** since OpenPTP listed it isn't deleted: right before each delete, OpenPTP checks with the camera that the file is still the one it listed. Press Refresh and try again.
 
 ## Reading the camera takes a while
 
 A camera answers one request at a time and describes each file separately, so reading a card with thousands of photos takes a while: about 18 seconds for 1,354 files on one camera. You don't have to wait. Photos show up newest first as they're read, with a line over the grid saying how far OpenPTP has got ("Reading camera… 400 of 1,354"), and you can open, select, copy, move, delete and crop them straight away.
 
-When you connect a camera again, OpenPTP shows the photos it read last time at once and says **Checking for changes…** while it asks the camera what's new. Until then you can look at and select those photos, but not copy, move, delete or crop them: the camera has to confirm first that each one is still the same photo.
+OpenPTP remembers what it read. When you connect a camera again and its internal memory or a card lists exactly the same files and free space as last time, those photos show at once, without being read again. If anything there has changed, such as a photo taken or deleted since, OpenPTP reads it again, newest first. **Refresh** always reads the whole camera again.
 
 ## Slow transfers
 

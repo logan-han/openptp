@@ -50,18 +50,20 @@ import type { Backend, OpenedOriginal, Unlisten } from "./types";
  * scenes.
  *
  * The catalogue streams like the real one: each storage's object count once it is listed, then
- * the shots newest first as they are read (a RAW+JPEG pair once both files are), then the whole
- * listing as the answer. The first look at a camera on each connection starts with what the
- * last connection listed (`fromCache`), checks the camera for changes and reads only those.
+ * the shots newest first as they are read (a RAW+JPEG pair once both files are), in batches of
+ * about 50 files or every 250 ms, then the whole listing as the answer. Each storage's listing
+ * is saved. On a new connection, a storage that lists exactly what it did then (the same
+ * objects and free space) comes from the saved listing, all at once (`fromCache`), without
+ * being read again; a refresh always reads the camera.
  *
  * Behaviour switches via URL query parameters, combinable with commas (`?mock=nodelete,slow`):
  * `exclusive` (the system holds the camera: connecting without releaseSystemHold fails with
  * exclusiveAccess until it has been released once, as with macOS's ptpcamerad),
  * `permission`, `nocamera`, `empty`, `nodelete` (no DeleteObject), `slow` (10x latency),
- * `big` (about 3,000 items), `slowlink` (USB 1.1 link), `cached` (OpenPTP remembers the camera
- * from an earlier connection: its first look starts from that, which lacks the three newest
- * shots and still has one deleted since) and `dropoff` (the camera drops off the bus 150 ms
- * after its first connect and comes back 2 s later). In-app updates
+ * `big` (about 3,000 items), `slowlink` (USB 1.1 link), `cached` (OpenPTP saved the camera's
+ * listings on an earlier connection and nothing has changed since, so the first look comes from
+ * them) and `dropoff` (the camera drops off the bus 150 ms after its first connect and comes
+ * back 2 s later). In-app updates
  * (src/lib/backend/mockUpdater.ts) find nothing newer unless `update` (a newer version),
  * `updateerror` (checking fails), `installerror` (a newer version that fails to install) or
  * `flatpak` (no in-app updates). In dev builds `window.__openptpMock` (see {@link MockControls})
@@ -353,42 +355,27 @@ function objectCount(storage: MockStorage): number {
 }
 
 /**
- * What OpenPTP would remember of a camera from an earlier connection (the `cached` switch): its
- * media storages as they were before the three newest shots in internal memory were taken, with
- * a photo that has been deleted in the camera since.
+ * What shows that a storage hasn't changed since it was listed, as the app's saved listings
+ * keep it: every object the camera lists (its files and their folders) and the free space.
  */
-function earlierLook(ds: MockDataset): Map<number, CameraFile[]> {
-  const look = new Map<number, CameraFile[]>();
-  for (const storage of ds.storages) {
-    if (!storage.summary.isMedia) continue;
-    let files = storage.files.slice();
-    if (storage.summary.kind === "internal") {
-      const newest = new Set(
-        buildItems(files, true)
-          .slice(0, 3)
-          .flatMap((i) => i.files.map((f) => f.handle)),
-      );
-      files = files.filter((f) => !newest.has(f.handle));
-      files.push({
-        handle: 900_001,
-        storageId: storage.summary.id,
-        parent: files[0]?.parent ?? 0,
-        folder: "DCIM/100MEDIA",
-        filename: "IMG_0050.JPG",
-        format: "jpeg",
-        size: 9_870_000,
-        capturedAt: "2026-10-30T12:00:00",
-        modifiedAt: "2026-10-30T12:00:00",
-        width: SENSOR_LONG_SIDE,
-        height: SENSOR_SHORT_SIDE,
-        protected: false,
-        hasThumbnail: true,
-      });
-    }
-    look.set(storage.summary.id, files);
-  }
-  return look;
+function fingerprint(storage: MockStorage): string {
+  const handles = storage.files.map((f) => f.handle).sort((a, b) => a - b);
+  const folders = [...new Set(storage.files.map((f) => f.folder))].sort();
+  return JSON.stringify([handles, folders, storage.summary.freeBytes]);
 }
+
+/** A storage's listing as saved for the next look: what the camera listed then, and its files. */
+interface SavedListing {
+  fingerprint: string;
+  files: CameraFile[];
+}
+
+/** Streamed shots go out in batches of about this many files, as the real catalogue sends them... */
+const STREAM_BATCH_FILES = 50;
+/** ...or at least this often while shots are waiting, in ms. */
+const STREAM_BATCH_MS = 250;
+/** One listing of a storage's objects (GetObjectHandles), in ms. */
+const LISTING_MS = 60;
 
 export function createMockBackend(options: MockOptions): MockBackend {
   const switches = new Set(options.switches);
@@ -433,14 +420,16 @@ export function createMockBackend(options: MockOptions): MockBackend {
     return ds;
   };
 
-  /**
-   * The reconnect cache: what the latest look at each camera's storages listed (by camera id,
-   * then storage id). The first look on each connection starts from it.
-   */
-  const reconnectCache = new Map<string, Map<number, CameraFile[]>>();
-  if (switches.has("cached")) reconnectCache.set(MAIN_ID, earlierLook(datasetFor(MAIN_ID)));
-  /** The session each storage was last listed in, by "<camera id>/<storage id>". */
-  const listedIn = new Map<string, number>();
+  /** Saved listings, by "<camera id>/<storage id>", as the app keeps them in its cache. */
+  const savedListings = new Map<string, SavedListing>();
+  /** The session each storage was last listed on: a saved listing only stands in for the first. */
+  const listedOn = new Map<string, number>();
+  if (switches.has("cached")) {
+    for (const storage of datasetFor(MAIN_ID).storages) {
+      if (!storage.summary.isMedia) continue;
+      savedListings.set(`${MAIN_ID}/${storage.summary.id}`, { fingerprint: fingerprint(storage), files: storage.files.slice() });
+    }
+  }
   let dropOffArmed = switches.has("dropoff");
 
   const disk = new Map<string, number>();
@@ -789,6 +778,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
         modifiedAt: daysLater(f.modifiedAt, 11),
         size: f.size + 4096,
       }));
+      // The bigger photos take that much more room.
+      card.summary = { ...card.summary, freeBytes: card.summary.freeBytes - 4096 * card.files.length };
       thumbCache.clear();
       previewCache.clear();
     },
@@ -893,12 +884,14 @@ export function createMockBackend(options: MockOptions): MockBackend {
       const check = () => {
         if (!stillThere()) throw apiError("disconnected", "The camera was disconnected while OpenPTP was reading it.");
       };
-      const cache = reconnectCache.get(c.id);
-      // About a second for a full read, spread over the objects. The shots go out in messages
-      // about 80 ms apart, as the real backend's throttle sends them.
+      // About a second for a full read, spread over the objects, with the shots in batches of
+      // about 50 files or every 250 ms.
       const totalObjects = Math.max(1, targets.reduce((n, s) => n + objectCount(s), 0));
       const perObjectMs = 1000 / totalObjects;
-      const perMessage = scale > 0 ? Math.max(1, Math.round(80 / (perObjectMs * scale))) : Math.max(1, Math.ceil(totalObjects / 12));
+      const perMessage = Math.min(
+        STREAM_BATCH_FILES,
+        scale > 0 ? Math.max(1, Math.round(STREAM_BATCH_MS / (perObjectMs * scale))) : Math.max(1, Math.ceil(totalObjects / 12)),
+      );
 
       const progress = (storageId: number, p: Partial<CatalogProgress>): CatalogProgress => ({
         storageId,
@@ -911,6 +904,12 @@ export function createMockBackend(options: MockOptions): MockBackend {
         ...p,
       });
 
+      /** Shots whose files are all still there: one deleted or moved meanwhile can't be sent. */
+      const present = (storageId: number, items: readonly PhotoItem[]): PhotoItem[] => {
+        const handles = new Set(c.dataset.storages.find((s) => s.summary.id === storageId)?.files.map((f) => f.handle));
+        return items.filter((i) => i.files.every((f) => handles.has(f.handle)));
+      };
+
       /** Read `items` (newest first), sending each shot once all of its files have been read. */
       const read = async (storageId: number, items: readonly PhotoItem[], scannedBefore: number, total: number, folders: number) => {
         let scanned = scannedBefore;
@@ -920,10 +919,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
           await sleep(objects * perObjectMs);
           check();
           scanned += objects;
-          // A file deleted or moved meanwhile isn't there to be read any more.
-          const present = new Set(c.dataset.storages.find((s) => s.summary.id === storageId)?.files.map((f) => f.handle));
-          const newItems = batch.filter((i) => i.files.every((f) => present.has(f.handle)));
-          onProgress(progress(storageId, { scanned, foldersScanned: folders, total, newItems, currentFolder: batch.at(-1)?.folder ?? null }));
+          onProgress(
+            progress(storageId, { scanned, foldersScanned: folders, total, newItems: present(storageId, batch), currentFolder: batch.at(-1)?.folder ?? null }),
+          );
           batch = [];
           objects = 0;
         };
@@ -935,51 +933,39 @@ export function createMockBackend(options: MockOptions): MockBackend {
         if (batch.length) await send();
       };
 
-      // What the last look listed shows at once, for every storage it covered.
-      const fromCache = new Map<number, PhotoItem[]>();
       for (const storage of targets) {
         const id = storage.summary.id;
-        const remembered = cache?.get(id);
-        if (!remembered || listedIn.get(`${c.id}/${id}`) === sessionAtStart) continue;
-        const cached = buildItems(remembered, pairing);
-        fromCache.set(id, cached);
-        onProgress(progress(id, { newItems: cached, fromCache: true }));
-      }
-      for (const storage of targets) {
-        const id = storage.summary.id;
+        const key = `${c.id}/${id}`;
+        // One listing of the storage's objects first, which shows whether it has changed.
+        await sleep(LISTING_MS);
+        check();
+        const listed = fingerprint(storage);
+        const files = storage.files.slice();
         const total = objectCount(storage);
-        const folders = new Set(storage.files.map((f) => f.folder)).size;
-        const items = buildItems(storage.files, pairing);
-        const cached = fromCache.get(id);
-        if (cached) {
-          // Check the camera: one listing of its handles shows what changed since, and only
-          // that is read again.
-          await sleep(150);
-          check();
-          const before = new Map(cached.map((i) => [i.id, JSON.stringify(i)]));
-          const changed = items.filter((i) => before.get(i.id) !== JSON.stringify(i));
-          const unchanged = total - changed.reduce((n, i) => n + i.files.length, 0);
-          onProgress(progress(id, { scanned: unchanged, foldersScanned: folders, total }));
-          await read(id, changed, unchanged, total, folders);
-        } else {
-          // List the folders first, as the camera walk does, then read every file.
-          onProgress(progress(id, { currentFolder: storage.files[0]?.folder ?? null }));
-          await sleep((folders + 1) * perObjectMs);
-          check();
-          onProgress(progress(id, { scanned: folders + (total ? 1 : 0), foldersScanned: folders, total }));
-          await read(id, items, folders + (total ? 1 : 0), total, folders);
+        const folders = new Set(files.map((f) => f.folder)).size;
+        const saved = listedOn.get(key) === sessionAtStart ? undefined : savedListings.get(key);
+        if (saved?.fingerprint === listed) {
+          // Exactly what it listed last time: the saved files, all at once, nothing read again.
+          const done = progress(id, { scanned: total, foldersScanned: folders, total });
+          onProgress(done);
+          const items = present(id, buildItems(saved.files, pairing));
+          if (items.length > 0) onProgress({ ...done, newItems: items, fromCache: true });
+          continue;
         }
+        onProgress(progress(id, { total }));
+        // The folders, then every file, newest first.
+        const foldersRead = folders + (total ? 1 : 0);
+        await sleep(foldersRead * perObjectMs);
+        check();
+        onProgress(progress(id, { scanned: foldersRead, foldersScanned: folders, total, currentFolder: storage.files[0]?.folder ?? null }));
+        await read(id, buildItems(files, pairing), foldersRead, total, folders);
         onProgress(progress(id, { scanned: total, foldersScanned: folders, total }));
+        savedListings.set(key, { fingerprint: listed, files });
       }
       check();
+      for (const storage of targets) listedOn.set(`${c.id}/${storage.summary.id}`, sessionAtStart);
       // The answer is the listing as it stands now, without what was deleted or moved meanwhile.
       const files = targets.flatMap((s) => s.files);
-      let remembered = reconnectCache.get(c.id);
-      if (!remembered) reconnectCache.set(c.id, (remembered = new Map()));
-      for (const storage of targets) {
-        remembered.set(storage.summary.id, storage.files.slice());
-        listedIn.set(`${c.id}/${storage.summary.id}`, sessionAtStart);
-      }
       return {
         session: sessionAtStart,
         items: buildItems(files, pairing),

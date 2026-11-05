@@ -950,6 +950,48 @@ async fn a_reconnect_streams_the_saved_listing_at_once() {
     assert_eq!(outcome.deleted, [two]);
 }
 
+#[tokio::test]
+async fn a_refresh_reads_the_camera_even_when_a_saved_listing_matches() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let cache = Arc::new(Cache::new(dir.path().join("cache")).unwrap());
+    let link = CameraLink::saving_listings(events, cache);
+    let root = dir.path().join("camera");
+    connect(&link, mock(&root)).await;
+    let scope = CatalogScope {
+        pair_raw_jpeg: true,
+    };
+    let load = |link: CameraLink| async move {
+        let heard = Streamed::default();
+        let record = Arc::clone(&heard);
+        let catalog = link
+            .load_catalog(&[], scope, &move |p: CatalogProgress| {
+                record.lock().unwrap().push(p)
+            })
+            .await
+            .unwrap();
+        let from_cache = heard.lock().unwrap().iter().any(|m| m.from_cache);
+        (catalog, from_cache)
+    };
+    let (first, from_cache) = load(link.clone()).await;
+    assert!(!from_cache);
+    link.disconnect().await;
+
+    let camera = Arc::new(MockCamera::open(&root, MockOptions::default()).unwrap());
+    connect(&link, camera).await;
+    let (again, from_cache) = load(link.clone()).await;
+    assert!(
+        from_cache,
+        "a connection's first look uses the saved listing"
+    );
+    assert_eq!(again.items, first.items);
+    // A refresh on the same connection reads the camera, nothing changed or not: something
+    // the handles and free space don't show (protection, say) may have.
+    let (refreshed, from_cache) = load(link.clone()).await;
+    assert!(!from_cache, "a refresh reads the camera");
+    assert_eq!(refreshed.items, first.items);
+}
+
 /// A lister that answers whatever is on `bus` at the time.
 fn bus_listing(
     bus: &Arc<Mutex<Vec<CameraSummary>>>,

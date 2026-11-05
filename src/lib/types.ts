@@ -137,14 +137,22 @@ export interface CatalogProgress {
   scanned: number;
   foldersScanned: number;
   currentFolder: string | null;
-  /** Objects the camera listed for this storage, once known. */
+  /**
+   * Objects (files and folders) the camera listed for this storage, once known. It can grow
+   * while the storage is read, on a camera that lists one folder at a time.
+   */
   total: number | null;
   /**
    * Shots completed since the previous progress message, newest first; empty when none. A
-   * RAW+JPEG pair comes only once both of its files are known.
+   * RAW+JPEG pair comes only once both of its files are known. Their files are in the app's
+   * index already, so they can be acted on at once.
    */
   newItems: PhotoItem[];
-  /** These shots come from the reconnect cache, before the camera has been checked again. */
+  /**
+   * These shots come from the listing saved on an earlier connection: the camera listed exactly
+   * the same objects with the same free space, so they weren't read again. They are as good as
+   * shots just read.
+   */
   fromCache: boolean;
 }
 
