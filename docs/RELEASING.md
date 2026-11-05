@@ -26,24 +26,11 @@ Keep these names. The Homebrew cask, Gear Lever (`openptp_*_amd64.AppImage`), th
 
 ### The updater key
 
-In-app updates are signed with a minisign key, made once with:
+In-app updates are signed with a minisign key pair.
 
-```sh
-pnpm tauri signer generate -w ~/.tauri/openptp.key
-```
-
-- `~/.tauri/openptp.key` is the private key and `~/.tauri/openptp.key.password` holds its password. They stay on your computer and in the repository secrets below, never in the repository.
-- The public key is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Every copy of OpenPTP carries it and installs only updates signed with the matching private key. That check can't be turned off.
-- **Back up both files**, for example in your password manager. If the key or its password is lost, no copy of OpenPTP already out there can update itself again: people would have to download a new version by hand, and you'd have to sign it with a new key.
-
-Then store them as repository secrets:
-
-```sh
-gh secret set TAURI_SIGNING_PRIVATE_KEY -R logan-han/openptp < ~/.tauri/openptp.key
-gh secret set TAURI_SIGNING_PRIVATE_KEY_PASSWORD -R logan-han/openptp < ~/.tauri/openptp.key.password
-```
-
-The release workflow stops straight away when they're missing, and its last job fails if they don't match the public key in `tauri.conf.json`.
+- The public key is `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`. Every copy of OpenPTP carries it and installs only updates signed with the matching private key. That check can't be turned off, so the private key and its password must never be published or lost: without them, no copy already out there can update itself again.
+- The release workflow reads the private key and its password from the repository secrets `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. It stops straight away when they're missing, and its last job fails if they don't match the public key in `tauri.conf.json`.
+- A fork that publishes its own builds needs its own pair (`pnpm tauri signer generate`), its own public key in `tauri.conf.json` and those two secrets set on its repository.
 
 Only release builds create the signed update files: `src-tauri/tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, and only the release workflow passes it (`--config src-tauri/tauri.updater.conf.json`). Builds without it, such as `pnpm tauri build` and CI, need no key.
 

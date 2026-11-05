@@ -7,8 +7,8 @@
 # needs a "## <version>" section: it starts the release notes and is what the update prompt shows.
 #
 # Repository secrets:
-#   TAURI_SIGNING_PRIVATE_KEY           The updater key (the contents of ~/.tauri/openptp.key)
-#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  Its password (~/.tauri/openptp.key.password)
+#   TAURI_SIGNING_PRIVATE_KEY           The updater's private key (minisign, from tauri signer generate)
+#   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  Its password
 #
 # macOS builds are ad-hoc signed unless the optional Apple secrets below are set:
 #   Signing:       APPLE_CERTIFICATE (base64 .p12, one line), APPLE_CERTIFICATE_PASSWORD,
