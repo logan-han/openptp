@@ -9,12 +9,15 @@ import { destructiveButton } from "../common/destructive";
 
 export const NO_DELETE_REASON = "This camera can't delete files over USB, so photos can only be copied.";
 const BUSY_REASON = "Wait for the current transfer or delete to finish.";
+/** Shots from the reconnect cache wait for the camera to confirm them (see CHECKING_MESSAGE in the store). */
+export const CHECKING_REASON = "OpenPTP is still checking the camera for changes. Try again in a moment.";
 
 /** Bottom bar: what's selected, where it goes, and what to do with it. */
 export function ActionBar() {
   const view = useView();
-  const { selected, canDelete, busy, destinationDir, layout } = useAppShallow((s) => ({
+  const { selected, unconfirmed, canDelete, busy, destinationDir, layout } = useAppShallow((s) => ({
     selected: s.selection.selected,
+    unconfirmed: s.catalog.unconfirmed,
     canDelete: s.camera?.capabilities.canDelete ?? false,
     busy: isTransferRunning(s.transfer) || s.deleting,
     destinationDir: s.settings.destinationDir,
@@ -25,12 +28,13 @@ export function ActionBar() {
     () => (selected.size ? view.visible.filter((i) => selected.has(i.id)) : []),
     [selected, view.visible],
   );
-  const picked = useMemo(() => view.visible.filter((i) => view.marksById[i.id] === "pick"), [view]);
-  const rejected = useMemo(() => view.visible.filter((i) => view.marksById[i.id] === "reject"), [view]);
+  const checking = unconfirmed.size > 0 && selectedItems.some((i) => unconfirmed.has(i.id));
 
   const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
-  const moveTitle = !canDelete ? NO_DELETE_REASON : busy ? BUSY_REASON : "Copy to the folder, check each file, then delete it from the camera";
-  const deleteTitle = !canDelete ? NO_DELETE_REASON : busy ? BUSY_REASON : "Delete from the camera";
+  const blocked = busy ? BUSY_REASON : checking ? CHECKING_REASON : null;
+  const copyTitle = blocked ?? "Copy to the folder and keep them on the camera";
+  const moveTitle = !canDelete ? NO_DELETE_REASON : (blocked ?? "Copy to the folder, check each file, then delete it from the camera");
+  const deleteTitle = !canDelete ? NO_DELETE_REASON : (blocked ?? "Delete from the camera");
 
   let info;
   let buttons;
@@ -49,9 +53,11 @@ export function ActionBar() {
         <button
           type="button"
           className={`btn${canDelete ? "" : " btn-primary"}`}
-          disabled={busy}
-          title={busy ? BUSY_REASON : "Copy to the folder and keep them on the camera"}
-          onClick={() => void actions.startTransfer("copy", ids(selectedItems))}
+          aria-disabled={blocked !== null}
+          title={copyTitle}
+          onClick={() => {
+            if (!blocked) void actions.startTransfer("copy", ids(selectedItems));
+          }}
         >
           <Copy size={14} aria-hidden />
           Copy
@@ -59,12 +65,12 @@ export function ActionBar() {
         <button
           type="button"
           className={`btn${canDelete ? " btn-primary" : ""}`}
-          aria-disabled={!canDelete || busy}
+          aria-disabled={!canDelete || blocked !== null}
           title={moveTitle}
           data-testid="move-button"
           {...destructiveButton}
           onClick={() => {
-            if (canDelete && !busy) void actions.startTransfer("move", ids(selectedItems));
+            if (canDelete && !blocked) void actions.startTransfer("move", ids(selectedItems));
           }}
         >
           <FolderInput size={14} aria-hidden />
@@ -73,12 +79,12 @@ export function ActionBar() {
         <button
           type="button"
           className="btn btn-danger-quiet"
-          aria-disabled={!canDelete || busy}
+          aria-disabled={!canDelete || blocked !== null}
           title={deleteTitle}
           data-testid="delete-button"
           {...destructiveButton}
           onClick={() => {
-            if (canDelete && !busy) actions.requestDelete(ids(selectedItems));
+            if (canDelete && !blocked) actions.requestDelete(ids(selectedItems));
           }}
         >
           <Trash2 size={14} aria-hidden />
@@ -88,57 +94,6 @@ export function ActionBar() {
           <X size={14} aria-hidden />
           Clear
         </button>
-      </>
-    );
-  } else if (picked.length > 0 || rejected.length > 0) {
-    info = (
-      <span className="actionbar-summary dim">
-        {[picked.length ? `${plural(picked.length, "pick")}` : null, rejected.length ? `${plural(rejected.length, "reject")}` : null]
-          .filter(Boolean)
-          .join(" · ")}
-      </span>
-    );
-    buttons = (
-      <>
-        {rejected.length > 0 && canDelete ? (
-          <button
-            type="button"
-            className="btn btn-danger-quiet"
-            disabled={busy}
-            title={busy ? BUSY_REASON : "Delete every rejected photo shown from the camera"}
-            {...destructiveButton}
-            onClick={() => actions.requestDelete(ids(rejected))}
-          >
-            <Trash2 size={14} aria-hidden />
-            Delete {rejected.length} rejected
-          </button>
-        ) : null}
-        {picked.length > 0 ? (
-          canDelete ? (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              title={busy ? BUSY_REASON : "Move every picked photo shown to the folder"}
-              {...destructiveButton}
-              onClick={() => void actions.startTransfer("move", ids(picked))}
-            >
-              <FolderInput size={14} aria-hidden />
-              Move {picked.length} picked
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={busy}
-              title={busy ? BUSY_REASON : NO_DELETE_REASON}
-              onClick={() => void actions.startTransfer("copy", ids(picked))}
-            >
-              <Copy size={14} aria-hidden />
-              Copy {picked.length} picked
-            </button>
-          )
-        ) : null}
       </>
     );
   } else {

@@ -6,12 +6,12 @@ import {
   classifyItem,
   describeItems,
   expandHandles,
-  facetCounts,
   groupItems,
   itemBadge,
   joinList,
-  matchesMark,
+  kindCounts,
   mergeStorageItems,
+  mergeStreamedItems,
   removeHandles,
   sortItems,
 } from "./items";
@@ -30,14 +30,6 @@ describe("classification and badges", () => {
     expect(itemBadge(shot("R2", "jpeg"))).toBe("JPG");
     expect(itemBadge(shot("R3", "raw"))).toBe("DNG");
     expect(itemBadge(shot("R4", "video"))).toBe("MOV");
-  });
-
-  it("matches mark filters", () => {
-    expect(matchesMark(undefined, "all")).toBe(true);
-    expect(matchesMark(undefined, "unmarked")).toBe(true);
-    expect(matchesMark("pick", "unmarked")).toBe(false);
-    expect(matchesMark("pick", "pick")).toBe(true);
-    expect(matchesMark("reject", "pick")).toBe(false);
   });
 });
 
@@ -137,21 +129,41 @@ describe("grouping", () => {
   });
 });
 
-describe("facet counts", () => {
-  const items = [shot("A", "pair"), shot("B", "jpeg"), shot("C", "jpeg"), shot("D", "raw"), shot("E", "video")];
-  const marks: Record<string, "pick" | "reject"> = { [items[1].id]: "pick", [items[3].id]: "reject" };
-  const markOf = (i: (typeof items)[number]) => marks[i.id];
+describe("kind counts", () => {
+  it("counts every kind, with files of no kind only in All", () => {
+    const items = [shot("A", "pair"), shot("B", "jpeg"), shot("C", "jpeg"), shot("D", "raw"), shot("E", "video"), item([file("F.TXT")])];
+    expect(kindCounts(items)).toEqual({ all: 6, pair: 1, jpeg: 2, raw: 1, video: 1 });
+    expect(kindCounts([])).toEqual({ all: 0, pair: 0, jpeg: 0, raw: 0, video: 0 });
+  });
+});
 
-  it("counts every kind and mark with no filters", () => {
-    const { kinds, marks: m } = facetCounts(items, markOf, "all", "all");
-    expect(kinds).toEqual({ all: 5, pair: 1, jpeg: 2, raw: 1, video: 1 });
-    expect(m).toEqual({ all: 5, pick: 1, reject: 1, unmarked: 3 });
+describe("streamed shots", () => {
+  it("adds new shots and replaces the ones already shown", () => {
+    const a = shot("A", "jpeg");
+    const b = shot("B", "jpeg");
+    const c = shot("C", "pair");
+    const bAgain = { ...b, protected: true };
+    const merged = mergeStreamedItems([a, b], [bAgain, c]);
+    expect(merged).toEqual([a, bAgain, c]);
+    expect(mergeStreamedItems(merged, [])).toBe(merged);
   });
 
-  it("counts kinds under the mark filter and marks under the kind filter", () => {
-    const { kinds, marks: m } = facetCounts(items, markOf, "jpeg", "unmarked");
-    expect(kinds).toEqual({ all: 3, pair: 1, jpeg: 1, raw: 0, video: 1 });
-    expect(m).toEqual({ all: 2, pick: 1, reject: 0, unmarked: 1 });
+  it("never shows a file twice when a shot comes back grouped differently", () => {
+    // Shown as a pair, then read again with pairing off: the JPEG and the DNG come one by one.
+    const pair = shot("A", "pair");
+    const [jpg, dng] = pair.files;
+    const rawOnly = item([dng]);
+    let merged = mergeStreamedItems([pair], [rawOnly]);
+    expect(merged.map((i) => i.files.map((f) => f.filename))).toEqual([["A.JPG"], ["A.DNG"]]);
+    merged = mergeStreamedItems(merged, [item([jpg])]);
+    expect(merged.flatMap((i) => i.files.map((f) => f.handle)).sort()).toEqual([jpg.handle, dng.handle].sort());
+    expect(merged).toHaveLength(2);
+  });
+
+  it("keeps the last version of a shot sent twice in one go", () => {
+    const a = shot("A", "jpeg");
+    const later = { ...a, totalSize: 1 };
+    expect(mergeStreamedItems([], [a, later])).toEqual([later]);
   });
 });
 

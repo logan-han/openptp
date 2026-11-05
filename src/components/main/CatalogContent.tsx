@@ -2,6 +2,7 @@ import { AlertTriangle, ImageOff, Loader2, RotateCw, SearchX } from "lucide-reac
 import { useMemo, useRef } from "react";
 
 import { plural } from "../../lib/format";
+import { readFraction, readingText } from "../../store/logic/progress";
 import { actions, useAppShallow, useView } from "../../store";
 import { TechnicalDetails } from "../common/controls";
 import { PhotoGrid, spacingFromTokens } from "../grid/PhotoGrid";
@@ -16,10 +17,13 @@ export function CatalogContent() {
     error: s.catalog.error,
     loadedOnce: s.catalog.loadedOnce,
     storageScope: s.storageScope,
-    filtered: s.kindFilter !== "all" || s.markFilter !== "all",
+    filtered: s.kindFilter !== "all",
   }));
+  const loading = status === "loading";
 
-  if (!loadedOnce || (status === "loading" && view.scoped.length === 0)) {
+  // Placeholders only until the first photos arrive: from then on they can be worked on while
+  // the rest of the camera is read.
+  if (view.scoped.length === 0 && (loading || !loadedOnce)) {
     if (status === "error" && error) {
       return (
         <div className="catalog-state" role="alert" data-testid="catalog-error">
@@ -41,10 +45,13 @@ export function CatalogContent() {
 
   return (
     <>
+      {loading ? <ProgressLine /> : null}
       {status === "error" && error ? (
         <div className="catalog-banner" role="alert" data-testid="catalog-error-banner">
           <AlertTriangle size={14} aria-hidden />
-          <span>Couldn't refresh: {error.message}</span>
+          <span>
+            {loadedOnce ? "Couldn't refresh" : "Couldn't read everything on the camera"}: {error.message}
+          </span>
           <span className="spacer" />
           <button type="button" className="btn btn-ghost" onClick={() => void actions.refresh()}>
             Retry
@@ -61,14 +68,7 @@ export function CatalogContent() {
             {plural(view.scoped.length, "item")} {view.scoped.length === 1 ? "is" : "are"} hidden by the filters above.
           </p>
           <div className="actions">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                actions.setKindFilter("all");
-                actions.setMarkFilter("all");
-              }}
-            >
+            <button type="button" className="btn" onClick={() => actions.setKindFilter("all")}>
               Show everything
             </button>
           </div>
@@ -84,7 +84,25 @@ export function CatalogContent() {
   );
 }
 
-/** Progress text and placeholder tiles while the first catalogue loads. */
+/**
+ * The slim line over the grid while the camera is read: how far it has got, or, while the
+ * photos shown come from what OpenPTP remembered, that it is checking them.
+ */
+function ProgressLine() {
+  const { progress, checking } = useAppShallow((s) => ({ progress: s.catalog.progress, checking: s.catalog.unconfirmed.size > 0 }));
+  const fraction = readFraction(progress);
+  return (
+    <div className="catalog-progress-line" data-testid="catalog-progress-line" data-checking={checking ? "" : undefined}>
+      <Loader2 size={12} className="spinner" aria-hidden />
+      <span role="status" data-testid="catalog-progress-text">
+        {checking ? "Checking for changes…" : readingText(progress)}
+      </span>
+      {fraction !== null ? <span className="catalog-progress-bar" style={{ transform: `scaleX(${fraction})` }} aria-hidden /> : null}
+    </div>
+  );
+}
+
+/** Progress text and placeholder tiles while the first photos load. */
 function CatalogLoading() {
   const { progress, tileSize } = useAppShallow((s) => ({ progress: s.catalog.progress, tileSize: s.settings.thumbnailSize }));
   const ref = useRef<HTMLDivElement>(null);
@@ -94,11 +112,8 @@ function CatalogLoading() {
   const rowsShown = Math.max(1, Math.ceil(height / m.rowHeight));
   const count = Math.min(120, m.columns * rowsShown);
 
-  let text = "Reading camera…";
-  if (progress && progress.scanned > 0) {
-    text = `Reading camera… ${plural(progress.scanned, "item")}`;
-    if (progress.currentFolder) text += `, ${progress.currentFolder}`;
-  }
+  let text = readingText(progress);
+  if (progress && progress.scanned > 0 && progress.currentFolder) text += `, ${progress.currentFolder}`;
 
   return (
     <div className="catalog-loading" data-testid="catalog-loading">

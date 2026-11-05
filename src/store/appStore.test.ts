@@ -4,29 +4,81 @@ import { createMockBackend, type MockBackend, type MockSwitch } from "../lib/bac
 import type { Backend } from "../lib/backend/types";
 import { revealLabel } from "../lib/platform";
 import { INTERNAL_STORAGE_ID, SD_STORAGE_ID } from "../lib/backend/mockData";
-import { DEMO_CAMERA_ID, type FileFailure } from "../lib/types";
+import { DEMO_CAMERA_ID, type Catalog, type CatalogProgress, type FileFailure } from "../lib/types";
 import { memoryStorage } from "../test/fixtures";
-import { createAppStore, disconnectReason, failureSummary } from "./appStore";
-import { MARKS_STORAGE_KEY } from "./logic/marks";
+import { CHECKING_MESSAGE, EARLY_DROP_MS, createAppStore, disconnectReason, failureSummary, type StoreOptions } from "./appStore";
 import { summariseTransfer } from "./logic/transfer";
 import type { AppState } from "./types";
 import { selectView } from "./view";
 
-function setup(switches: MockSwitch[] = [], storage = memoryStorage()) {
+function setup(switches: MockSwitch[] = [], storage = memoryStorage(), options: StoreOptions = {}) {
   const backend: MockBackend = createMockBackend({ switches, latencyScale: 0, platform: "macos" });
-  const store = createAppStore(backend, { storage, settingsDebounceMs: 0 });
-  const state = () => store.getState();
-  const a = () => store.getState().actions;
-  return { backend, store, state, a, storage };
+  return withBackend(backend, storage, options);
 }
 
-async function connected(switches: MockSwitch[] = [], storage = memoryStorage()) {
-  const ctx = setup(switches, storage);
+/** A store on `backend`, with a clock that `later` moves on. */
+function withBackend<B extends Backend>(backend: B, storage = memoryStorage(), options: StoreOptions = {}) {
+  const clock = { offset: 0 };
+  const store = createAppStore(backend, { storage, settingsDebounceMs: 0, now: () => Date.now() + clock.offset, ...options });
+  const state = () => store.getState();
+  const a = () => store.getState().actions;
+  const later = (ms: number) => {
+    clock.offset += ms;
+  };
+  return { backend, store, state, a, storage, later };
+}
+
+async function connected(switches: MockSwitch[] = [], storage = memoryStorage(), options: StoreOptions = {}) {
+  const ctx = setup(switches, storage, options);
   ctx.a().attachBackendEvents();
   await ctx.a().init();
   await vi.waitFor(() => expect(ctx.state().catalog.status).toBe("ready"));
   return ctx;
 }
+
+/**
+ * The mock backend, with each catalogue load held until the test lets it finish: its progress
+ * goes through, its answer waits for `finish()`.
+ */
+function heldBackend(switches: MockSwitch[] = []) {
+  const base = createMockBackend({ switches, latencyScale: 0, platform: "macos" });
+  const waiting: (() => void)[] = [];
+  let hold = false;
+  const loads: { progress: CatalogProgress[]; answered: boolean }[] = [];
+  const backend: Backend & { controls: MockBackend["controls"] } = {
+    ...base,
+    async loadCatalog(ids, onProgress): Promise<Catalog> {
+      const load = { progress: [] as CatalogProgress[], answered: false };
+      loads.push(load);
+      const listing = await base.loadCatalog(ids, (p) => {
+        load.progress.push(p);
+        onProgress(p);
+      });
+      if (hold) await new Promise<void>((resolve) => waiting.push(resolve));
+      load.answered = true;
+      return listing;
+    },
+  };
+  return {
+    backend,
+    loads,
+    /** Hold the answers of the loads from now on. */
+    holdAnswers() {
+      hold = true;
+    },
+    /** Let the oldest answer held back through. */
+    answerNext() {
+      waiting.shift()?.();
+    },
+    /** Let every answer through, from now on too. */
+    finish() {
+      hold = false;
+      for (const release of waiting.splice(0)) release();
+    },
+  };
+}
+
+const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 const view = (s: AppState) => selectView(s);
 
@@ -103,21 +155,22 @@ describe("connecting", () => {
     expect(state().camera).toBeNull();
   });
 
-  it("goes back to the connect screen when the camera is unplugged, keeping marks", async () => {
-    const { state, a, backend } = await connected();
+  it("goes back to the connect screen when the camera is unplugged, and connects again when it's back", async () => {
+    const { state, backend, later } = await connected();
     const first = view(state()).visible[0];
-    a().setMark([first.id], "reject");
+    later(EARLY_DROP_MS + 1);
     backend.controls.unplug();
     expect(state().camera).toBeNull();
+    expect(state().waitingFor).toBeNull();
     expect(state().toasts.at(-1)?.message).toBe("Camera disconnected");
     backend.controls.plug();
     await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
-    const again = view(state()).visible.find((i) => i.baseName === first.baseName)!;
-    expect(view(state()).marksById[again.id]).toBe("reject");
+    expect(view(state()).visible.some((i) => i.baseName === first.baseName)).toBe(true);
   });
 
   it("says in words that the camera was unplugged", async () => {
-    const { state, backend } = await connected();
+    const { state, backend, later } = await connected();
+    later(EARLY_DROP_MS + 1);
     // The backend's event carries the "unplugged" token, as the Rust side sends it.
     backend.controls.unplug();
     expect(state().toasts.at(-1)).toMatchObject({ message: "Camera disconnected", description: "The camera was unplugged." });
@@ -155,21 +208,16 @@ describe("connecting", () => {
 });
 
 describe("filters and sorting", () => {
-  it("filters by kind and mark with faceted counts", async () => {
+  it("filters by kind with counts", async () => {
     const { state, a } = await connected();
     const counts = view(state()).kindCounts;
     expect(counts.all).toBe(150);
     expect(counts.video).toBe(3);
     a().setKindFilter("video");
     expect(view(state()).visible).toHaveLength(3);
+    expect(view(state()).kindCounts.all).toBe(150);
     a().setKindFilter("all");
-    const ids = view(state()).order.slice(0, 4);
-    a().setMark(ids.slice(0, 3), "pick");
-    a().setMark([ids[3]], "reject");
-    expect(view(state()).markCounts).toMatchObject({ pick: 3, reject: 1, unmarked: 146 });
-    a().setMarkFilter("pick");
-    expect(view(state()).order).toEqual(ids.slice(0, 3));
-    expect(view(state()).kindCounts.all).toBe(3);
+    expect(view(state()).visible).toHaveLength(150);
   });
 
   it("scopes to one storage", async () => {
@@ -239,81 +287,274 @@ describe("selection", () => {
 
   it("drops filtered-out items from the selection", async () => {
     const { state, a } = await connected();
-    const order = view(state()).order;
-    a().clickItem(order[0], { toggle: false, range: false });
-    a().setMark([order[0]], "reject");
-    a().setMarkFilter("unmarked");
+    const photo = view(state()).visible.find((i) => i.kind === "photo")!;
+    a().clickItem(photo.id, { toggle: false, range: false });
+    a().setKindFilter("video");
+    expect(state().selection.selected.size).toBe(0);
+  });
+
+  it("forgets the pick and reject marks earlier versions saved", async () => {
+    const storage = memoryStorage({
+      "openptp.marks.v1": JSON.stringify({ "sn:0128763|65537|DCIM/100MEDIA|IMG_0071": "reject" }),
+      "openptp.marks.v2": JSON.stringify({ '["sn:0128763",65537,"DCIM/100MEDIA","IMG_0071.JPG",null,1]': "reject" }),
+    });
+    const { state } = await connected([], storage);
+    expect(storage.data.has("openptp.marks.v1")).toBe(false);
+    expect(storage.data.has("openptp.marks.v2")).toBe(false);
     expect(state().selection.selected.size).toBe(0);
   });
 });
 
-describe("marks", () => {
-  it("marks the selection, else the focused item, and persists", async () => {
-    const storage = memoryStorage();
-    const { state, a } = await connected([], storage);
+describe("selecting in the viewer", () => {
+  it("starts without the photo that was only clicked to open it", async () => {
+    const { state, a } = await connected();
+    const order = view(state()).order;
+    a().clickItem(order[2], { toggle: false, range: false });
+    a().openViewer();
+    expect(state().viewer?.itemId).toBe(order[2]);
+    expect(state().selection.selected.size).toBe(0);
+  });
+
+  it("keeps what was selected there when it closes, with the focus on the photo shown", async () => {
+    const { state, a } = await connected();
     const order = view(state()).order;
     a().clickItem(order[0], { toggle: false, range: false });
-    a().clickItem(order[1], { toggle: true, range: false });
-    a().markCurrent("pick");
-    expect(view(state()).markCounts.pick).toBe(2);
-    a().clearSelection();
-    a().markCurrent("reject");
-    expect(view(state()).marksById[order[1]]).toBe("reject");
-    a().markCurrent(null);
-    expect(view(state()).marksById[order[1]]).toBeUndefined();
-    const saved = JSON.parse(storage.data.get(MARKS_STORAGE_KEY)!);
-    expect(Object.values(saved)).toEqual(["pick"]);
+    a().openViewer();
+    a().setViewerIndex(3);
+    a().toggleItem(order[3]);
+    a().setViewerIndex(5);
+    a().toggleItem(order[5]);
+    a().setViewerIndex(6);
+    a().closeViewer();
+    expect([...state().selection.selected].sort()).toEqual([order[3], order[5]].sort());
+    expect(state().selection.focusId).toBe(order[6]);
+    expect(state().focusRequest?.id).toBe(order[6]);
+    // Delete acts on what was picked out, not on the photo the viewer ended on.
+    a().deleteCurrent();
+    expect(state().pendingDelete?.itemIds.sort()).toEqual([order[3], order[5]].sort());
   });
 
-  it("loads persisted marks on start", async () => {
-    const storage = memoryStorage();
-    const first = await connected([], storage);
-    const target = view(first.state()).visible[5];
-    first.a().setMark([target.id], "pick");
-    const second = await connected([], storage);
-    expect(view(second.state()).marksById[target.id]).toBe("pick");
-  });
-
-  it("keeps marks over a refresh", async () => {
+  it("selects the photo shown when nothing was selected there, as Quick Look does", async () => {
     const { state, a } = await connected();
-    const [x, y] = view(state()).visible;
-    a().setMark([x.id], "reject");
-    a().setMark([y.id], "pick");
-    await a().refresh();
-    expect(view(state()).marksById).toEqual({ [x.id]: "reject", [y.id]: "pick" });
+    const order = view(state()).order;
+    a().clickItem(order[0], { toggle: false, range: false });
+    a().openViewer();
+    a().setViewerIndex(4);
+    a().toggleItem(order[4]);
+    a().toggleItem(order[4]);
+    a().closeViewer();
+    expect([...state().selection.selected]).toEqual([order[4]]);
+    expect(state().selection.followsFocus).toBe(true);
   });
 
-  it("never carries a reject to a new photo that reuses the name, so Delete N rejected can't reach it", async () => {
-    const storage = memoryStorage();
-    const { state, a, backend } = await connected([], storage);
-    const card = view(state()).visible.filter((i) => i.storageId === SD_STORAGE_ID && !i.protected);
-    const rejected = card.slice(0, 3);
-    a().setMark(
-      rejected.map((i) => i.id),
-      "reject",
-    );
-    expect(view(state()).markCounts.reject).toBe(3);
+  it("keeps a selection made on purpose before it opened", async () => {
+    const { state, a } = await connected();
+    const order = view(state()).order;
+    a().toggleItem(order[1]);
+    a().openViewer(order[1]);
+    expect([...state().selection.selected]).toEqual([order[1]]);
+    a().setViewerIndex(2);
+    a().toggleItem(order[2]);
+    a().closeViewer();
+    expect([...state().selection.selected].sort()).toEqual([order[1], order[2]].sort());
+  });
+});
 
-    // The card is formatted in the camera and shot again with numbering reset.
+describe("streaming the catalogue", () => {
+  it("shows shots as they arrive, newest first, then takes the camera's listing", async () => {
+    const held = heldBackend();
+    held.holdAnswers();
+    const { state, a } = withBackend(held.backend);
+    a().attachBackendEvents();
+    void a().init();
+    await vi.waitFor(() => expect(state().catalog.items).toHaveLength(150));
+    expect(state().catalog.status).toBe("loading");
+    expect(state().catalog.loadedOnce).toBe(false);
+    expect(state().catalog.progress).toMatchObject({ total: expect.any(Number) });
+    // The messages carried the shots newest first.
+    const streamed = held.loads[0].progress.flatMap((p) => p.newItems);
+    const dates = streamed.map((i) => i.capturedAt!);
+    expect([...dates].sort().reverse()).toEqual(dates);
+    held.finish();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().catalog.items).toHaveLength(150);
+    expect(state().catalog.progress).toBeNull();
+    expect(state().catalog.loadedOnce).toBe(true);
+  });
+
+  it("lets photos be deleted while the camera is read, and the listing doesn't bring them back", async () => {
+    const held = heldBackend();
+    held.holdAnswers();
+    const { state, a } = withBackend(held.backend);
+    a().attachBackendEvents();
+    void a().init();
+    await vi.waitFor(() => expect(view(state()).visible.length).toBeGreaterThan(10));
+    await a().updateSettings({ confirmDelete: false });
+    const target = view(state()).visible.find((i) => !i.protected)!;
+    a().requestDelete([target.id]);
+    await vi.waitFor(() => expect(state().deleting).toBe(false));
+    expect(state().toasts.at(-1)?.message).toMatch(/^Deleted /);
+    held.finish();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().catalog.items.some((i) => i.files.some((f) => target.files.some((t) => t.handle === f.handle)))).toBe(false);
+    expect(state().catalog.items).toHaveLength(149);
+  });
+
+  it("shows what it remembers at once, keeps it view-only until the camera has confirmed it, then takes the listing", async () => {
+    const held = heldBackend(["cached"]);
+    held.holdAnswers();
+    const { state, a } = withBackend(held.backend);
+    a().attachBackendEvents();
+    void a().init();
+    // The remembered photos, including one deleted in the camera since.
+    await vi.waitFor(() => expect(state().catalog.unconfirmed.size).toBeGreaterThan(100));
+    const stale = state().catalog.items.find((i) => i.baseName === "IMG_0050")!;
+    expect(stale).toBeDefined();
+    expect(state().catalog.unconfirmed.has(stale.id)).toBe(true);
+    // Not to be acted on yet: its handle may name another file now.
+    await a().updateSettings({ confirmDelete: false });
+    a().requestDelete([stale.id]);
+    await a().startTransfer("copy", [stale.id]);
+    expect(state().transfer).toBeNull();
+    expect(state().deleting).toBe(false);
+    expect(state().toasts.at(-1)?.message).toBe(CHECKING_MESSAGE);
+    // The three photos taken since stream in, checked.
+    await vi.waitFor(() => expect(state().catalog.items.some((i) => i.baseName === "IMG_0220")).toBe(true));
+    const newest = state().catalog.items.find((i) => i.baseName === "IMG_0220")!;
+    expect(state().catalog.unconfirmed.has(newest.id)).toBe(false);
+    held.finish();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().catalog.unconfirmed.size).toBe(0);
+    expect(state().catalog.items).toHaveLength(150);
+    expect(state().catalog.items.some((i) => i.baseName === "IMG_0050")).toBe(false);
+  });
+
+  it("starts from the last connection's listing after a reconnect", async () => {
+    const { store, state, backend, later } = await connected();
+    later(EARLY_DROP_MS + 1);
     backend.controls.unplug();
-    backend.controls.reuseCard();
+    let checking = 0;
+    const unsubscribe = store.subscribe((s) => {
+      checking = Math.max(checking, s.catalog.unconfirmed.size);
+    });
     backend.controls.plug();
     await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
-    const reshot = view(state()).visible.filter((i) => rejected.some((r) => r.baseName === i.baseName && r.storageId === i.storageId));
-    expect(reshot).toHaveLength(3);
-    for (const item of reshot) expect(view(state()).marksById[item.id]).toBeUndefined();
-    // What "Delete N rejected" would act on: nothing.
-    expect(view(state()).visible.filter((i) => view(state()).marksById[i.id] === "reject")).toEqual([]);
-    expect(view(state()).markCounts.reject).toBe(0);
-    // And the old marks are gone, not waiting for the old photos to come back.
-    expect(JSON.parse(storage.data.get(MARKS_STORAGE_KEY)!)).toEqual({});
+    unsubscribe();
+    // Shown before the camera was checked (with no latency the listing can overtake the rest).
+    expect(checking).toBeGreaterThanOrEqual(120);
+    expect(state().catalog.items).toHaveLength(150);
+    expect(state().catalog.unconfirmed.size).toBe(0);
   });
 
-  it("forgets marks saved by name alone", async () => {
-    const storage = memoryStorage({ "openptp.marks.v1": JSON.stringify({ "sn:0128763|65537|DCIM/100MEDIA|IMG_0071": "reject" }) });
-    const { state } = await connected([], storage);
-    expect(view(state()).markCounts.reject).toBe(0);
-    expect(storage.data.has("openptp.marks.v1")).toBe(false);
+  it("reads a hidden storage asked for while the camera is still being read, losing neither", async () => {
+    const held = heldBackend();
+    held.holdAnswers();
+    const { state, a } = withBackend(held.backend);
+    a().attachBackendEvents();
+    void a().init();
+    await vi.waitFor(() => expect(state().catalog.items).toHaveLength(150));
+    const hidden = state().camera!.storages.find((s) => !s.isMedia)!;
+    a().setStorageScope(hidden.id);
+    await vi.waitFor(() => expect(state().catalog.items.some((i) => i.storageId === hidden.id)).toBe(true));
+    // The media storages' answer comes first, while the hidden one is still being read.
+    held.answerNext();
+    await settle();
+    expect(state().catalog.status).toBe("loading");
+    expect(state().catalog.items.some((i) => i.storageId === hidden.id)).toBe(true);
+    expect(state().catalog.items.filter((i) => i.storageId !== hidden.id)).toHaveLength(150);
+    held.answerNext();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().catalog.items.filter((i) => i.storageId !== hidden.id)).toHaveLength(150);
+    expect(state().catalog.loadedHidden).toEqual([hidden.id]);
+    expect(view(state()).visible.length).toBeGreaterThan(0);
+    expect(view(state()).visible.every((i) => i.storageId === hidden.id)).toBe(true);
+  });
+
+  it("lets a newer load take over the storages it reads, so an older answer can't undo it", async () => {
+    const held = heldBackend();
+    held.holdAnswers();
+    const { state, a } = withBackend(held.backend);
+    a().attachBackendEvents();
+    void a().init();
+    await vi.waitFor(() => expect(state().catalog.items).toHaveLength(150));
+    // Pairing off: the camera is read again, and its RAW and JPEG files stream in one by one.
+    await a().updateSettings({ pairRawJpeg: false });
+    await vi.waitFor(() => expect(held.loads).toHaveLength(2));
+    const unpaired = () => state().catalog.items.every((i) => i.files.length === 1);
+    await vi.waitFor(() => expect(unpaired()).toBe(true));
+    held.answerNext();
+    await settle();
+    expect(held.loads[0].answered).toBe(true);
+    expect(unpaired()).toBe(true);
+    expect(state().catalog.status).toBe("loading");
+    held.answerNext();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(unpaired()).toBe(true);
+    expect(state().catalog.items.length).toBe(state().catalog.fileCount);
+  });
+
+  it("works with a backend that sends no shots with its progress", async () => {
+    const base = createMockBackend({ switches: [], latencyScale: 0, platform: "macos" });
+    const backend: Backend = {
+      ...base,
+      loadCatalog: (ids, onProgress) =>
+        base.loadCatalog(ids, (p) => onProgress({ storageId: p.storageId, scanned: p.scanned, foldersScanned: p.foldersScanned, currentFolder: p.currentFolder } as CatalogProgress)),
+    };
+    const { state, a } = withBackend(backend);
+    await a().init();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().catalog.items).toHaveLength(150);
+  });
+});
+
+describe("a camera that goes away straight after connecting", () => {
+  it("is waited for instead of reported, and connected again when it's back", async () => {
+    const { state, backend } = await connected();
+    backend.controls.unplug();
+    expect(state().camera).toBeNull();
+    expect(state().waitingFor).toMatchObject({ cameraId: "usb-14200000", model: "Example Camera X1", serial: "0128763" });
+    expect(state().toasts.some((t) => t.message === "Camera disconnected")).toBe(false);
+    backend.controls.plug();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().waitingFor).toBeNull();
+    expect(state().camera?.summary.id).toBe("usb-14200000");
+  });
+
+  it("is connected again even when another camera is plugged in by then", async () => {
+    const { state, backend } = await connected();
+    backend.controls.unplug();
+    backend.controls.plug("other");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(state().camera).toBeNull();
+    backend.controls.plug("main");
+    await vi.waitFor(() => expect(state().camera?.summary.id).toBe("usb-14200000"));
+  });
+
+  it("is reported the second time it goes straight after connecting", async () => {
+    const { state, backend } = await connected();
+    backend.controls.unplug();
+    backend.controls.plug();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    backend.controls.unplug();
+    expect(state().waitingFor).toBeNull();
+    expect(state().toasts.at(-1)?.message).toBe("Camera disconnected");
+  });
+
+  it("gets one more try when it never left the bus", async () => {
+    const { state, backend } = await connected([], memoryStorage(), { reconnectListedMs: 0 });
+    backend.controls.dropConnection("The camera stopped responding.");
+    expect(state().waitingFor).not.toBeNull();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().waitingFor).toBeNull();
+    expect(state().camera).not.toBeNull();
+  });
+
+  it("can be given up on", async () => {
+    const { state, a, backend } = await connected();
+    backend.controls.unplug();
+    expect(state().waitingFor).not.toBeNull();
+    a().stopWaiting();
+    expect(state().waitingFor).toBeNull();
   });
 });
 

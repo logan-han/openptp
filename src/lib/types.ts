@@ -133,9 +133,19 @@ export interface PhotoItem {
 
 export interface CatalogProgress {
   storageId: number;
+  /** Objects (files and folders) inspected so far on this storage. */
   scanned: number;
   foldersScanned: number;
   currentFolder: string | null;
+  /** Objects the camera listed for this storage, once known. */
+  total: number | null;
+  /**
+   * Shots completed since the previous progress message, newest first; empty when none. A
+   * RAW+JPEG pair comes only once both of its files are known.
+   */
+  newItems: PhotoItem[];
+  /** These shots come from the reconnect cache, before the camera has been checked again. */
+  fromCache: boolean;
 }
 
 export interface Catalog {
@@ -316,10 +326,3 @@ export interface CameraDisconnectedEvent {
   id: string;
   reason: string;
 }
-
-/**
- * Culling marks. The frontend keeps them in localStorage, keyed by each file's camera, storage,
- * folder, name, capture time and size (src/store/logic/marks.ts), so they survive reconnecting
- * and restarting OpenPTP but never pass to a new photo that reuses an old name.
- */
-export type Mark = "pick" | "reject";

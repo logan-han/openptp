@@ -35,11 +35,11 @@ function renderViewer(overrides: Partial<PreviewModalProps> = {}) {
     index: 1,
     session: 7,
     canDelete: true,
-    marks: {},
+    selected: new Set(),
     settings: SETTINGS,
     onNavigate: vi.fn(),
     onClose: vi.fn(),
-    onMark: vi.fn(),
+    onToggleSelect: vi.fn(),
     onCopy: vi.fn(),
     onMove: vi.fn(),
     onDelete: vi.fn(),
@@ -136,38 +136,64 @@ describe("PreviewModal", () => {
     const { props } = renderViewer();
     press("ArrowRight", { metaKey: true });
     press("c", { ctrlKey: true });
-    press("p", { altKey: true });
+    press("s", { metaKey: true });
     expect(props.onNavigate).not.toHaveBeenCalled();
-    expect(props.onMark).not.toHaveBeenCalled();
+    expect(props.onToggleSelect).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
   });
 
-  it("marks with P, X and U", () => {
+  it("selects and deselects the photo shown with S", () => {
     const { props } = renderViewer();
     const id = props.items[1].id;
-    press("p");
-    expect(props.onMark).toHaveBeenLastCalledWith(id, "pick");
-    press("X");
-    expect(props.onMark).toHaveBeenLastCalledWith(id, "reject");
-    press("u");
-    expect(props.onMark).toHaveBeenLastCalledWith(id, null);
+    press("s");
+    expect(props.onToggleSelect).toHaveBeenLastCalledWith(id);
+    press("S");
+    expect(props.onToggleSelect).toHaveBeenCalledTimes(2);
   });
 
-  it("shows the current mark and toggles it from the toolbar", () => {
+  it("shows whether the photo is selected, and toggles it from the toolbar", () => {
     const items = threeItems();
-    const { props, rerender } = renderViewer({ items, marks: { [items[1].id]: "pick" } });
-    const stage = document.querySelector(".pv-stage-area") as HTMLElement;
-    expect(within(stage).getByText("Pick")).toBeTruthy();
-    const pick = screen.getByRole("button", { name: "Pick" });
-    expect(pick.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(pick);
-    expect(props.onMark).toHaveBeenLastCalledWith(items[1].id, null);
-    fireEvent.click(screen.getByRole("button", { name: "Reject" }));
-    expect(props.onMark).toHaveBeenLastCalledWith(items[1].id, "reject");
+    const { props, rerender } = renderViewer({ items });
+    const select = screen.getByRole("button", { name: "Select" });
+    expect(select.getAttribute("aria-pressed")).toBe("false");
+    expect(select.getAttribute("aria-keyshortcuts")).toBe("S");
+    expect(screen.queryByTestId("viewer-selected-badge")).toBeNull();
+    expect(screen.queryByTestId("viewer-selected-count")).toBeNull();
+    fireEvent.click(select);
+    expect(props.onToggleSelect).toHaveBeenLastCalledWith(items[1].id);
 
-    rerender(<PreviewModal {...props} marks={{ [items[1].id]: "reject" }} />);
-    expect(within(stage).getByText("Reject")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Reject" }).getAttribute("aria-pressed")).toBe("true");
+    rerender(<PreviewModal {...props} selected={new Set([items[1].id, items[2].id])} />);
+    expect(screen.getByRole("button", { name: "Select" }).getAttribute("aria-pressed")).toBe("true");
+    const stage = document.querySelector(".pv-stage-area") as HTMLElement;
+    expect(within(stage).getByTestId("viewer-selected-badge").textContent).toBe("Selected");
+    expect(screen.getByTestId("viewer-selected-count").textContent).toBe("2 selected");
+    // The filmstrip ticks the selected ones too.
+    const strip = screen.getByRole("navigation", { name: "Filmstrip" });
+    expect(within(strip).getByRole("button", { name: "IMG_1236, 3 of 3, selected" })).toBeTruthy();
+    expect(within(strip).getByRole("button", { name: "IMG_1234, 1 of 3" })).toBeTruthy();
+
+    // On a photo that isn't selected, the count stays and the badge goes.
+    rerender(<PreviewModal {...props} index={0} selected={new Set([items[1].id, items[2].id])} />);
+    expect(screen.getByRole("button", { name: "Select" }).getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByTestId("viewer-selected-badge")).toBeNull();
+    expect(screen.getByTestId("viewer-selected-count").textContent).toBe("2 selected");
+  });
+
+  it("holds back a photo the camera hasn't confirmed yet, but lets it be selected", () => {
+    const items = threeItems();
+    const { props } = renderViewer({ items, unconfirmed: new Set([items[1].id]) });
+    for (const name of ["Copy to computer", "Move to computer", "Delete from camera", "Crop"]) {
+      const button = screen.getByRole("button", { name }) as HTMLButtonElement;
+      expect(button.disabled, name).toBe(true);
+      expect(button.getAttribute("data-tip"), name).toBe("OpenPTP is still checking the camera for changes");
+    }
+    press("Delete");
+    press("c");
+    expect(props.onDelete).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
+    expect(screen.getByRole("status").textContent).toContain("still checking the camera for changes");
+    press("s");
+    expect(props.onToggleSelect).toHaveBeenLastCalledWith(items[1].id);
   });
 
   it("closes with Escape and the close button", () => {
@@ -237,7 +263,7 @@ describe("PreviewModal", () => {
   it("gives the keys back to the viewer after every toolbar button", () => {
     renderViewer();
     const dialog = screen.getByRole("dialog");
-    for (const name of ["Info", "Pick", "Reject", "Copy to computer", "Move to computer", "Delete from camera"]) {
+    for (const name of ["Info", "Select", "Copy to computer", "Move to computer", "Delete from camera"]) {
       const button = screen.getByRole("button", { name });
       // Focused as a click leaves it in Chromium and WebKitGTK, or as Tab leaves it.
       button.focus();
@@ -462,7 +488,7 @@ describe("PreviewModal", () => {
   it("toggles the info panel with I and remembers it", async () => {
     const items = threeItems();
     mockApi.itemMetadata.mockResolvedValue(makeMetadata(items[1]));
-    renderViewer({ items, marks: { [items[1].id]: "reject" } });
+    renderViewer({ items });
     expect(screen.queryByRole("complementary", { name: "Photo details" })).toBeNull();
     press("i");
     const panel = screen.getByRole("complementary", { name: "Photo details" });
@@ -480,7 +506,6 @@ describe("PreviewModal", () => {
     expect(within(panel).getByText("IMG_1235.JPG")).toBeTruthy();
     expect(within(panel).getByText("IMG_1235.DNG")).toBeTruthy();
     expect(within(panel).getByText("31.2 MB")).toBeTruthy();
-    expect(within(panel).getByText("Reject")).toBeTruthy();
     expect(mockApi.itemMetadata).toHaveBeenCalledWith(104);
 
     press("I");
@@ -530,9 +555,9 @@ describe("PreviewModal", () => {
     expect(screen.getByRole("dialog").getAttribute("aria-label")).toBe("Crop IMG_1235");
     // Viewer shortcuts are off while cropping.
     press("ArrowRight");
-    press("p");
+    press("s");
     expect(props.onNavigate).not.toHaveBeenCalled();
-    expect(props.onMark).not.toHaveBeenCalled();
+    expect(props.onToggleSelect).not.toHaveBeenCalled();
     press("Escape");
     expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
     expect(props.onClose).not.toHaveBeenCalled();

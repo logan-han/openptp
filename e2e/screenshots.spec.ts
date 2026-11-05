@@ -52,17 +52,8 @@ test("grid", async ({ page }) => {
   await open(page);
   await waitForGrid(page);
   const names = await tileNames(page);
-  for (const [name, key] of [
-    [names[1], "p"],
-    [names[3], "x"],
-    [names[6], "p"],
-    [names[13], "p"],
-  ] as const) {
-    await tile(page, name).click();
-    await page.keyboard.press(key);
-  }
-  await tile(page, names[9]).click();
-  await tile(page, names[11]).click({ modifiers: ["Shift"] });
+  // Ticked one by one, as after flicking through in the viewer.
+  for (const name of [names[1], names[3], names[6]]) await tile(page, name).locator(".tile-check").click();
   await expect(page.getByTestId("selection-summary")).toContainText("3 photos selected");
   await shoot(page, "grid");
 });
@@ -73,7 +64,8 @@ test("viewer", async ({ page }) => {
   const [, name] = await tileNames(page);
   await tile(page, name).dblclick();
   await expect(page.locator(".pv-preview[data-loaded]")).toBeVisible();
-  await page.keyboard.press("p");
+  await page.keyboard.press("s");
+  await expect(page.getByTestId("viewer-selected-badge")).toBeVisible();
   await page.keyboard.press("i");
   await expect(page.locator(".pv-exposure")).toBeVisible();
   await expect(page.locator(".pv-info-status")).toHaveCount(0);

@@ -76,14 +76,19 @@ test("cancel stops the transfer", async ({ page }) => {
   await expect(panel).toContainText(/Cancelled/);
 });
 
-test("Move N picked moves just the picks", async ({ page }) => {
+test("photos selected in the viewer move together", async ({ page }) => {
   const names = await tileNames(page);
-  await tile(page, names[0]).click();
-  await page.keyboard.press("p");
-  await tile(page, names[2]).click();
-  await page.keyboard.press("p");
+  await tile(page, names[0]).dblclick();
+  const viewer = page.getByRole("dialog", { name: "Photo viewer" });
+  await expect(viewer.locator(".pv-title-name")).toHaveText(names[0]);
+  await page.keyboard.press("s");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("s");
+  await expect(viewer.getByTestId("viewer-selected-count")).toHaveText("2 selected");
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "Move 2 picked" }).click();
+  await expect(page.getByTestId("selection-summary")).toContainText("2 photos selected");
+  await page.getByTestId("move-button").click();
   await expect(page.getByTestId("transfer-summary")).toHaveText(/^Moved \d+ files to ~\/Pictures\/OpenPTP$/, { timeout: 15_000 });
   await expect(tile(page, names[0])).toHaveCount(0);
   await expect(tile(page, names[1])).toBeVisible();

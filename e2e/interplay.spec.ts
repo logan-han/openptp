@@ -120,17 +120,18 @@ test("the transfer card floats above the viewer and the viewer keeps its keys af
 
   await page.keyboard.press("ArrowRight");
   await expect(shownName(page)).toHaveText(names[2]);
-  await page.keyboard.press("x");
-  await expect(page.locator(".pv-mark-badge")).toHaveText("Reject");
+  await page.keyboard.press("s");
+  await expect(page.getByTestId("viewer-selected-badge")).toHaveText("Selected");
   // Space closes the viewer, as it opened it (Quick Look).
   await page.keyboard.press(" ");
   await expect(viewer(page)).toBeHidden();
-  await expect(tile(page, names[2])).toHaveAttribute("data-mark", "reject");
   await expect(tile(page, names[2])).toHaveAttribute("aria-selected", "true");
-  await expect(tile(page, names[1])).not.toHaveAttribute("data-mark", /.+/);
+  await expect(tile(page, names[1])).toHaveAttribute("aria-selected", "false");
+  await expect(page.getByTestId("selection-summary")).toContainText("1 photo selected");
 
-  // And Space opens it again on the same photo.
+  // And Space opens it again on the same photo, still selected.
   await page.keyboard.press(" ");
   await expect(viewer(page)).toBeVisible();
   await expect(shownName(page)).toHaveText(names[2]);
+  await expect(viewer(page).getByRole("button", { name: "Select", exact: true })).toHaveAttribute("aria-pressed", "true");
 });

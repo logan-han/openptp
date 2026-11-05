@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { CameraSummary } from "../../lib/types";
@@ -83,6 +83,25 @@ describe("ConnectScreen", () => {
     expect(panel.querySelector("h3")?.textContent).toBe("OpenPTP isn't allowed to use the camera");
     expect(panel.textContent).toContain("Your user isn't allowed to access the camera over USB.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("waits calmly for a camera that went away straight after connecting", () => {
+    appStore.setState({
+      cameras: [],
+      camerasLoaded: true,
+      waitingFor: { cameraId: camera.id, model: camera.model, serial: camera.serial, release: false },
+    });
+    render(<ConnectScreen />);
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Waiting for the camera…");
+    expect(screen.getByText(/^Example Camera X1 disconnected straight after connecting/).textContent).toContain(
+      "OpenPTP connects again as soon as it's back.",
+    );
+    // No checklist of things to fix while it is on its way back, and no error.
+    expect(screen.queryByTestId("no-camera")).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Stop waiting" }));
+    expect(appStore.getState().waitingFor).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 }).textContent).toBe("Plug in your camera");
   });
 
   it("explains other errors with a Retry", () => {

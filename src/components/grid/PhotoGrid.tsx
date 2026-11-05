@@ -47,14 +47,13 @@ function activeHeaderFor(headers: readonly number[], index: number): number {
 /** The virtualised photo grid, grouped by day with sticky headers. */
 export function PhotoGrid() {
   const view = useView();
-  const { tileSize, session, selected, focusId, focusRequest, kindFilter, markFilter, scope, sortOrder } = useAppShallow((s) => ({
+  const { tileSize, session, selected, focusId, focusRequest, kindFilter, scope, sortOrder } = useAppShallow((s) => ({
     tileSize: s.settings.thumbnailSize,
     session: s.camera?.session ?? 0,
     selected: s.selection.selected,
     focusId: s.selection.focusId,
     focusRequest: s.focusRequest,
     kindFilter: s.kindFilter,
-    markFilter: s.markFilter,
     scope: s.storageScope,
     sortOrder: s.settings.sortOrder,
   }));
@@ -100,7 +99,7 @@ export function PhotoGrid() {
   // A different set of photos starts at the top.
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [kindFilter, markFilter, scope, sortOrder]);
+  }, [kindFilter, scope, sortOrder]);
 
   // Keyboard moves: bring the tile into view, then give it DOM focus.
   useEffect(() => {
@@ -208,7 +207,6 @@ export function PhotoGrid() {
                   session={session}
                   selected={selected.has(item.id)}
                   tabbable={item.id === tabStopId}
-                  mark={view.marksById[item.id]}
                   wellSize={metrics.wellSize}
                   height={metrics.tileHeight}
                   compact={metrics.tileWidth < COMPACT_TILE_WIDTH}

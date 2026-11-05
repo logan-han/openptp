@@ -16,7 +16,7 @@ export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonEle
   /** Tooltip text when the button is disabled, explaining why. */
   disabledReason?: string;
   pressed?: boolean;
-  tone?: "pick" | "reject" | "danger";
+  tone?: "danger";
   tipAlign?: "start" | "end";
   tipSide?: "above";
   ref?: Ref<HTMLButtonElement>;

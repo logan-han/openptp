@@ -2,7 +2,7 @@
 import { Lock, RefreshCw, TriangleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 
-import type { Mark, PhotoItem } from "../../lib/types";
+import type { PhotoItem } from "../../lib/types";
 import type { Size } from "./cropMath";
 import {
   cameraName,
@@ -23,7 +23,6 @@ import { Spinner } from "./ui";
 
 export interface InfoPanelProps {
   item: PhotoItem;
-  mark: Mark | null;
   metadata: MetadataState;
   /** Natural size of the loaded preview, to orient the dimensions. */
   previewSize: Size | null;
@@ -41,7 +40,7 @@ function Row({ label, children, secondary }: { label: string; children: ReactNod
   );
 }
 
-export function InfoPanel({ item, mark, metadata, previewSize }: InfoPanelProps) {
+export function InfoPanel({ item, metadata, previewSize }: InfoPanelProps) {
   const exif = metadata.data?.exif ?? null;
   const size = fullResolutionSize(item, metadata.data, previewSize);
   const captured = formatCaptureDate(exif?.capturedAt ?? item.capturedAt, "long");
@@ -125,11 +124,6 @@ export function InfoPanel({ item, mark, metadata, previewSize }: InfoPanelProps)
           ) : (
             "No"
           )}
-        </Row>
-        <Row label="Mark" secondary="P picks, X rejects, U clears">
-          <span className="pv-mark-text" data-mark={mark ?? undefined}>
-            {mark === "pick" ? "Pick" : mark === "reject" ? "Reject" : "None"}
-          </span>
         </Row>
       </dl>
 

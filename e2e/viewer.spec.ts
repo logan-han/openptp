@@ -34,6 +34,50 @@ test("the viewer steps through photos, crops one and saves the crop", async ({ p
   await expect(tile(page, second)).toHaveAttribute("aria-selected", "true");
 });
 
+test("select the bad shots while flicking through, close the viewer and delete them together", async ({ page }) => {
+  const names = await tileNames(page);
+  await tile(page, names[0]).dblclick();
+  const viewer = page.getByRole("dialog", { name: "Photo viewer" });
+  const select = viewer.getByRole("button", { name: "Select", exact: true });
+  await expect(viewer.locator(".pv-title-name")).toHaveText(names[0]);
+  // The photo double-clicked to open the viewer isn't selected just for that.
+  await expect(select).toHaveAttribute("aria-pressed", "false");
+
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("s");
+  await expect(select).toHaveAttribute("aria-pressed", "true");
+  await expect(viewer.getByTestId("viewer-selected-badge")).toHaveText("Selected");
+  await expect(viewer.getByTestId("viewer-selected-count")).toHaveText("1 selected");
+  await page.keyboard.press("ArrowRight");
+  await page.keyboard.press("ArrowRight");
+  await expect(select).toHaveAttribute("aria-pressed", "false");
+  await expect(viewer.getByTestId("viewer-selected-badge")).toHaveCount(0);
+  await select.click();
+  await expect(viewer.getByTestId("viewer-selected-count")).toHaveText("2 selected");
+  // A change of mind: S again takes it out, and back in.
+  await page.keyboard.press("s");
+  await expect(viewer.getByTestId("viewer-selected-count")).toHaveText("1 selected");
+  await page.keyboard.press("s");
+  await page.keyboard.press("ArrowRight");
+  await expect(viewer.locator(".pv-title-name")).toHaveText(names[4]);
+
+  // Closed, the grid shows what was selected and keeps the place.
+  await page.keyboard.press("Escape");
+  await expect(viewer).toBeHidden();
+  await expect(page.getByTestId("selection-summary")).toContainText("2 photos selected");
+  for (const n of [names[1], names[3]]) await expect(tile(page, n)).toHaveAttribute("aria-selected", "true");
+  for (const n of [names[0], names[2], names[4]]) await expect(tile(page, n)).toHaveAttribute("aria-selected", "false");
+  await expect(tile(page, names[4])).toBeFocused();
+
+  await page.keyboard.press("Delete");
+  const dialog = page.getByTestId("confirm-delete");
+  await expect(dialog.getByRole("heading")).toHaveText(/^Delete 2 photos( \(\d+ files\))? from the camera\?$/);
+  await dialog.getByRole("button", { name: "Delete", exact: true }).click();
+  await expect(page.getByTestId("toast").filter({ hasText: "Deleted 2 photos from the camera" })).toBeVisible();
+  for (const n of [names[1], names[3]]) await expect(tile(page, n)).toHaveCount(0);
+  for (const n of [names[0], names[2], names[4]]) await expect(tile(page, n)).toBeVisible();
+});
+
 test("focal-length crops scale from the photo's own focal length", async ({ page }) => {
   // The second photo was taken at 28 mm (35 mm equivalent), 6,000 x 4,000 px.
   const [, second] = await tileNames(page);
@@ -138,7 +182,7 @@ test.describe("Space in the viewer", () => {
     const [first, second] = await tileNames(page);
     await tile(page, first).dblclick();
     const viewer = viewerOf(page);
-    for (const name of ["Info", "Pick", "Reject", "Copy to computer"]) {
+    for (const name of ["Info", "Select", "Copy to computer"]) {
       await viewer.getByRole("button", { name: new RegExp(`^${name}`) }).click();
       expect(await focusedElement(page), name).toBe("Photo viewer");
     }

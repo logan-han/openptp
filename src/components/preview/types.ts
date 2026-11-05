@@ -1,4 +1,4 @@
-import type { CropResult, Mark, PhotoItem, Settings } from "../../lib/types";
+import type { CropResult, PhotoItem, Settings } from "../../lib/types";
 
 /**
  * Contract between the app shell (renders the viewer) and the preview/crop feature
@@ -15,12 +15,18 @@ export interface PreviewModalProps {
   session: number;
   /** Camera supports DeleteObject. When false, hide Delete/Move-style actions. */
   canDelete: boolean;
-  marks: Record<string, Mark>;
+  /** Ids of the selected photos: the grid's selection, which the viewer adds to and takes from. */
+  selected: ReadonlySet<string>;
+  /**
+   * Photos shown from what OpenPTP remembered of the camera, which the camera hasn't confirmed
+   * yet: they can be looked at and selected, but not copied, moved, deleted or cropped.
+   */
+  unconfirmed?: ReadonlySet<string>;
   settings: Settings;
   onNavigate(index: number): void;
   onClose(): void;
-  /** null clears the mark. */
-  onMark(itemId: string, mark: Mark | null): void;
+  /** Select the photo, or deselect it when it is selected. */
+  onToggleSelect(itemId: string): void;
   /** Shell runs the job with the current destination settings and shows progress. */
   onCopy(itemIds: string[]): void;
   onMove(itemIds: string[]): void;
