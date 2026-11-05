@@ -80,12 +80,12 @@ impl Camera for OnUsb {
         Ok(details)
     }
 
-    async fn list_files(
+    async fn list_storage(
         &self,
         storage_id: u32,
-        progress: ProgressFn<'_>,
+        request: &ListRequest<'_>,
     ) -> CoreResult<Vec<CameraFile>> {
-        self.inner.list_files(storage_id, progress).await
+        self.inner.list_storage(storage_id, request).await
     }
 
     async fn camera_thumbnail(&self, handle: u32) -> CoreResult<Option<Vec<u8>>> {
@@ -106,8 +106,8 @@ impl Camera for OnUsb {
         self.inner.download(handle, size_hint, sink, cancel).await
     }
 
-    async fn delete(&self, handle: u32) -> CoreResult<()> {
-        self.inner.delete(handle).await
+    async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
+        self.inner.delete(file).await
     }
 
     async fn close(&self) -> CoreResult<()> {
@@ -151,12 +151,12 @@ impl Camera for HeldListing {
         self.inner.details().await
     }
 
-    async fn list_files(
+    async fn list_storage(
         &self,
         storage_id: u32,
-        progress: ProgressFn<'_>,
+        request: &ListRequest<'_>,
     ) -> CoreResult<Vec<CameraFile>> {
-        let files = self.inner.list_files(storage_id, progress).await?;
+        let files = self.inner.list_storage(storage_id, request).await?;
         if self.armed.swap(false, Ordering::SeqCst) {
             self.listed.notify_one();
             self.release.notified().await;
@@ -182,8 +182,8 @@ impl Camera for HeldListing {
         self.inner.download(handle, size_hint, sink, cancel).await
     }
 
-    async fn delete(&self, handle: u32) -> CoreResult<()> {
-        self.inner.delete(handle).await
+    async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
+        self.inner.delete(file).await
     }
 
     async fn close(&self) -> CoreResult<()> {
@@ -202,6 +202,36 @@ fn usb_camera(id: &str) -> CameraSummary {
         usb_speed: Some("USB 2.0 (480 Mbit/s)".into()),
         slow_link: false,
         is_demo: false,
+    }
+}
+
+/// A lister that answers `cameras`, as often as asked.
+fn listing(
+    cameras: &[CameraSummary],
+) -> impl Fn() -> futures::future::Ready<CoreResult<Vec<CameraSummary>>> + Send + Sync + 'static {
+    let cameras = cameras.to_vec();
+    move || futures::future::ready(Ok(cameras.clone()))
+}
+
+/// A lister that connects `camera` the first time it lists, then answers no cameras.
+fn connecting_while_listing(
+    link: &CameraLink,
+    camera: Arc<dyn Camera>,
+) -> impl Fn() -> futures::future::BoxFuture<'static, CoreResult<Vec<CameraSummary>>>
+       + Send
+       + Sync
+       + 'static {
+    let link = link.clone();
+    let camera = Arc::new(Mutex::new(Some(camera)));
+    move || {
+        let link = link.clone();
+        let camera = camera.lock().unwrap().take();
+        Box::pin(async move {
+            if let Some(camera) = camera {
+                connect(&link, camera).await;
+            }
+            Ok(Vec::new())
+        })
     }
 }
 
@@ -405,7 +435,7 @@ async fn the_catalogue_becomes_the_file_index() {
     );
 
     // A file gone from a storage that is listed again leaves the index.
-    camera.delete(card).await.unwrap();
+    camera.delete(&camera.file(card).unwrap()).await.unwrap();
     let card_again = link
         .load_catalog(&[SD], scope, &|_: CatalogProgress| {})
         .await
@@ -442,7 +472,7 @@ async fn files_deleted_while_the_camera_is_read_stay_gone() {
     let refresh = link.load_catalog(&[INTERNAL], scope, &|_: CatalogProgress| {});
     let delete = async {
         held.listed.notified().await;
-        camera.delete(two).await.unwrap();
+        camera.delete(&camera.file(two).unwrap()).await.unwrap();
         link.forget_files(details.session, &[two]).await;
         held.release.notify_one();
     };
@@ -613,14 +643,12 @@ async fn hotplug_drops_an_unplugged_camera() {
 
     // Still there (another device came or went): the list is news, the connection stays.
     let still = vec![usb_camera("usb-14200000"), usb_camera("usb-14300000")];
-    let listed = still.clone();
-    link.refresh_cameras(|| async move { Ok(listed) }).await;
+    link.refresh_cameras(listing(&still)).await;
     assert_eq!(link.session().await, Some(details.session));
     assert_eq!(taken(&seen), [AppEvent::CamerasChanged(still)]);
 
     let others = vec![usb_camera("usb-14300000")];
-    let listed = others.clone();
-    link.refresh_cameras(|| async move { Ok(listed) }).await;
+    link.refresh_cameras(listing(&others)).await;
     assert!(link.session().await.is_none());
     assert_eq!(
         taken(&seen),
@@ -669,23 +697,15 @@ async fn a_listing_only_judges_connections_older_than_itself() {
     let link = CameraLink::new(events);
 
     // Connected while the (camera-less) list was being read: kept.
-    let connecting = link.clone();
     let camera = OnUsb::camera(mock(&dir.path().join("a")), "usb-1");
-    link.refresh_cameras(|| async move {
-        connect(&connecting, camera).await;
-        Ok(Vec::new())
-    })
-    .await;
+    link.refresh_cameras(connecting_while_listing(&link, camera))
+        .await;
     let first = link.session().await.expect("kept");
 
     // Replaced while the list was being read: the new connection is kept too.
-    let connecting = link.clone();
     let camera = OnUsb::camera(mock(&dir.path().join("b")), "usb-2");
-    link.refresh_cameras(|| async move {
-        connect(&connecting, camera).await;
-        Ok(Vec::new())
-    })
-    .await;
+    link.refresh_cameras(connecting_while_listing(&link, camera))
+        .await;
     let second = link.session().await.expect("kept");
     assert!(second > first);
     assert!(taken(&seen)
@@ -753,6 +773,266 @@ async fn disconnecting_stops_the_sessions_jobs_first() {
     );
     assert!(link.running_jobs().is_empty());
     assert!(camera.details().await.is_err());
+}
+
+/// What a catalogue load streamed.
+type Streamed = Arc<Mutex<Vec<CatalogProgress>>>;
+
+fn streamed_items(streamed: &Streamed) -> Vec<PhotoItem> {
+    streamed
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|message| message.new_items.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn streamed_items_can_be_used_before_the_catalogue_is_done() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let link = CameraLink::new(events);
+    let camera = mock(dir.path());
+    let held = HeldListing::new(camera.clone());
+    let details = connect(&link, held.clone()).await;
+    let jpeg = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.JPG");
+    let dng = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.DNG");
+    let two = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0002.JPG");
+
+    held.armed.store(true, Ordering::SeqCst);
+    let streamed = Streamed::default();
+    let record = Arc::clone(&streamed);
+    let progress = move |p: CatalogProgress| record.lock().unwrap().push(p);
+    let scope = CatalogScope {
+        pair_raw_jpeg: true,
+    };
+    let load = link.load_catalog(&[INTERNAL], scope, &progress);
+    let meanwhile = async {
+        held.listed.notified().await;
+        // The camera has read its files but not answered yet: the pair goes out on time.
+        eventually("the pair is streamed", || async {
+            !streamed_items(&streamed).is_empty()
+        })
+        .await;
+        let items = streamed_items(&streamed);
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert_eq!(items[0].primary, jpeg);
+        assert_eq!(items[0].files.len(), 2, "both halves in one item");
+        // Its files can be used straight away.
+        let (_, files) = link.lookup(&[jpeg, dng]).await.unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(link.media_target(details.session, dng).await.is_ok());
+        // A photo whose partner may still come waits.
+        assert_eq!(link.file(two).await.unwrap_err().message, UNKNOWN_FILES);
+        // Deleted while the rest loads, as `delete_files` does it: it never comes back.
+        camera.delete(&camera.file(jpeg).unwrap()).await.unwrap();
+        camera.delete(&camera.file(dng).unwrap()).await.unwrap();
+        link.forget_files(details.session, &[jpeg, dng]).await;
+        held.release.notify_one();
+    };
+    let (catalog, ()) = tokio::join!(load, meanwhile);
+    let catalog = catalog.unwrap();
+
+    let handles: Vec<u32> = catalog
+        .items
+        .iter()
+        .flat_map(|item| item.files.iter().map(|f| f.handle))
+        .collect();
+    assert_eq!(handles, [two]);
+    let primaries: Vec<u32> = streamed_items(&streamed)
+        .iter()
+        .map(|item| item.primary)
+        .collect();
+    assert_eq!(primaries, [jpeg, two], "the rest went out when it answered");
+    assert!(link.file(two).await.is_ok());
+    assert_eq!(link.file(jpeg).await.unwrap_err().message, UNKNOWN_FILES);
+    let messages = streamed.lock().unwrap();
+    assert!(messages
+        .iter()
+        .all(|m| m.storage_id == INTERNAL && !m.from_cache));
+    assert!(messages.iter().any(|m| m.total == Some(5)));
+}
+
+#[tokio::test]
+async fn files_deleted_before_they_are_streamed_are_left_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let link = CameraLink::new(events);
+    let camera = mock(dir.path());
+    let details = connect(&link, camera.clone()).await;
+    load_all(&link).await;
+    let jpeg = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.JPG");
+    let dng = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.DNG");
+
+    // Known from the last catalogue and deleted while a new one is read, before its item
+    // goes out: the item keeps only what is left.
+    link.forget_files(details.session, &[jpeg]).await;
+    let opts = CatalogOptions {
+        pair_raw_jpeg: true,
+    };
+    let pair = catalog::build_items(
+        &[camera.file(jpeg).unwrap(), camera.file(dng).unwrap()],
+        opts,
+    );
+    let sent = link.index_streamed(details.session, pair, opts).await;
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].primary, dng);
+    assert_eq!(sent[0].files.len(), 1);
+    assert_eq!(link.file(jpeg).await.unwrap_err().message, UNKNOWN_FILES);
+    assert!(link.file(dng).await.is_ok());
+    // Nothing goes to a connection that has been replaced.
+    let lone = catalog::build_items(&[camera.file(dng).unwrap()], opts);
+    assert!(link
+        .index_streamed(details.session + 1, lone, opts)
+        .await
+        .is_empty());
+}
+
+#[tokio::test]
+async fn a_reconnect_streams_the_saved_listing_at_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let cache = Arc::new(Cache::new(dir.path().join("cache")).unwrap());
+    let link = CameraLink::saving_listings(events, cache);
+    let root = dir.path().join("camera");
+    connect(&link, mock(&root)).await;
+    let scope = CatalogScope {
+        pair_raw_jpeg: true,
+    };
+    let fresh = Streamed::default();
+    let record = Arc::clone(&fresh);
+    let first = link
+        .load_catalog(&[], scope, &move |p: CatalogProgress| {
+            record.lock().unwrap().push(p)
+        })
+        .await
+        .unwrap();
+    assert!(fresh.lock().unwrap().iter().all(|m| !m.from_cache));
+    link.disconnect().await;
+
+    // The same camera again, nothing changed on it: each storage's items in one message.
+    let camera = Arc::new(MockCamera::open(&root, MockOptions::default()).unwrap());
+    let details = connect(&link, camera.clone()).await;
+    let cached = Streamed::default();
+    let record = Arc::clone(&cached);
+    let again = link
+        .load_catalog(&[], scope, &move |p: CatalogProgress| {
+            record.lock().unwrap().push(p)
+        })
+        .await
+        .unwrap();
+    assert_eq!(again.items, first.items);
+    let with_items: Vec<CatalogProgress> = cached
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| !m.new_items.is_empty())
+        .cloned()
+        .collect();
+    assert_eq!(with_items.len(), 2, "one per storage");
+    assert!(with_items.iter().all(|m| m.from_cache));
+    let mut streamed: Vec<PhotoItem> = with_items.into_iter().flat_map(|m| m.new_items).collect();
+    catalog::sort_items(&mut streamed);
+    assert_eq!(streamed, again.items);
+
+    // The saved entries work like fresh ones, deletes included.
+    let two = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0002.JPG");
+    let (conn, files) = link.lookup(&[two]).await.unwrap();
+    assert_eq!(conn.session, details.session);
+    let outcome = openptp_core::transfer::delete_files(
+        conn.camera.as_ref(),
+        &openptp_core::media::MediaService::new(Arc::new(
+            Cache::new(dir.path().join("media")).unwrap(),
+        )),
+        &files,
+    )
+    .await;
+    assert_eq!(outcome.deleted, [two]);
+}
+
+/// A lister that answers whatever is on `bus` at the time.
+fn bus_listing(
+    bus: &Arc<Mutex<Vec<CameraSummary>>>,
+) -> impl Fn() -> futures::future::Ready<CoreResult<Vec<CameraSummary>>> + Clone + Send + Sync + 'static
+{
+    let bus = Arc::clone(bus);
+    move || futures::future::ready(Ok(bus.lock().unwrap().clone()))
+}
+
+/// The camera ids each `cameras-changed` event reported, oldest first.
+fn reported(events: &Events) -> Vec<Vec<String>> {
+    taken(events)
+        .into_iter()
+        .map(|event| match event {
+            AppEvent::CamerasChanged(cameras) => cameras.into_iter().map(|c| c.id).collect(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_camera_is_reported_once_it_has_stayed_on_the_bus() {
+    let (events, seen) = recorder();
+    let link = CameraLink::new(events);
+    let bus: Arc<Mutex<Vec<CameraSummary>>> = Arc::default();
+    let list = bus_listing(&bus);
+
+    // Nothing on the bus when OpenPTP first looks.
+    link.refresh_cameras(list.clone()).await;
+    assert_eq!(reported(&seen), [Vec::<String>::new()]);
+
+    // The camera appears, drops off half a second later and comes back half a second after
+    // that, as a camera re-enumerating straight after it is plugged in does.
+    bus.lock().unwrap().push(usb_camera("usb-1"));
+    link.refresh_cameras(list.clone()).await;
+    assert!(link.settled_cameras(list.clone()).await.unwrap().is_empty());
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bus.lock().unwrap().clear();
+    link.refresh_cameras(list.clone()).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    bus.lock().unwrap().push(usb_camera("usb-1"));
+    link.refresh_cameras(list.clone()).await;
+
+    // Reported only once it has stayed, counted from its return.
+    tokio::time::sleep(CAMERA_SETTLE - Duration::from_millis(100)).await;
+    let before = reported(&seen);
+    assert!(before.iter().all(|ids| ids.is_empty()), "{before:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(reported(&seen), [vec!["usb-1".to_string()]]);
+    assert_eq!(link.settled_cameras(list.clone()).await.unwrap().len(), 1);
+
+    // Another camera coming starts its own wait; the first stays reported.
+    bus.lock().unwrap().push(usb_camera("usb-2"));
+    link.refresh_cameras(list.clone()).await;
+    assert_eq!(reported(&seen), [vec!["usb-1".to_string()]]);
+    tokio::time::sleep(CAMERA_SETTLE + Duration::from_millis(10)).await;
+    assert_eq!(
+        reported(&seen),
+        [vec!["usb-1".to_string(), "usb-2".to_string()]]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn cameras_there_from_the_start_and_the_connected_one_are_not_held_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let (events, seen) = recorder();
+    let link = CameraLink::new(events);
+
+    // Plugged in before OpenPTP first looked.
+    let cameras = link
+        .settled_cameras(listing(&[usb_camera("usb-3")]))
+        .await
+        .unwrap();
+    assert_eq!(cameras.len(), 1);
+
+    // A connected camera that comes back on the bus, after a USB reset say.
+    connect(&link, OnUsb::camera(mock(dir.path()), "usb-7")).await;
+    link.refresh_cameras(listing(&[usb_camera("usb-3"), usb_camera("usb-7")]))
+        .await;
+    assert_eq!(
+        reported(&seen),
+        [vec!["usb-3".to_string(), "usb-7".to_string()]]
+    );
 }
 
 #[test]

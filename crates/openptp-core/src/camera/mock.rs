@@ -18,6 +18,11 @@
 //!   `MockOptions::latency`, and moving data costs another `latency` per 4 MiB. Downloads
 //!   run as 1 MiB transactions, so other requests (thumbnails, previews) get in between
 //!   chunks, and cancellation is checked before each chunk.
+//! - A listing reports files newest (highest handle) first, each as it is read, and uses the
+//!   listing saved on an earlier connection when the handles and free space are the same,
+//!   as `PtpCamera` does.
+//! - A delete looks at the file on disk first and leaves it alone when its name, size or
+//!   modification time no longer match the catalogue entry.
 
 mod index;
 
@@ -32,7 +37,8 @@ use std::time::{Duration, SystemTime};
 use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
-use crate::camera::{Camera, ChunkSink, ProgressFn};
+use crate::cache::{Fingerprint, SavedListing};
+use crate::camera::{changed_on_camera, changed_since_listed, Camera, ChunkSink, ListRequest};
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::{
@@ -470,60 +476,94 @@ impl Camera for MockCamera {
         })
     }
 
-    async fn list_files(
+    async fn list_storage(
         &self,
         storage_id: u32,
-        progress: ProgressFn<'_>,
+        request: &ListRequest<'_>,
     ) -> CoreResult<Vec<CameraFile>> {
-        let _bus = self.transaction(self.opts.latency).await?;
-        if !self.storages.iter().any(|s| s.id == storage_id) {
-            return Err(CoreError::new(
-                ErrorKind::NotFound,
-                "This storage is no longer available on the camera.",
-            )
-            .with_detail(format!("No storage with id 0x{storage_id:08X}")));
+        // Listing the objects is one transaction, like one flat GetObjectHandles.
+        let objects: Vec<Object> = {
+            let _bus = self.transaction(self.opts.latency).await?;
+            if !self.storages.iter().any(|s| s.id == storage_id) {
+                return Err(CoreError::new(
+                    ErrorKind::NotFound,
+                    "This storage is no longer available on the camera.",
+                )
+                .with_detail(format!("No storage with id 0x{storage_id:08X}")));
+            }
+            let mut objects: Vec<Object> = self
+                .lock_index()
+                .objects()
+                .filter(|o| o.storage_id == storage_id)
+                .cloned()
+                .collect();
+            // Newest first, as a camera numbers what it writes.
+            objects.sort_by_key(|o| std::cmp::Reverse(o.handle));
+            objects
+        };
+        let handles: Vec<u32> = objects.iter().map(|o| o.handle).collect();
+        let fingerprint = Fingerprint::new(&handles, request.free_bytes);
+        let key = self.cache_key();
+        if let Some(saved) = request.reuse(&key, storage_id, &fingerprint).await {
+            return Ok(saved.files);
         }
-        let objects: Vec<Object> = self
-            .lock_index()
-            .objects()
-            .filter(|o| o.storage_id == storage_id)
-            .cloned()
-            .collect();
+
         let paths: Vec<Option<PathBuf>> = objects
             .iter()
             .map(|o| (!o.is_folder).then(|| o.path.clone()))
             .collect();
-        let metas: Vec<Option<io::Result<FileMeta>>> =
-            blocking(move || paths.iter().map(|p| p.as_deref().map(stat)).collect()).await?;
+        // Describing the files is the camera's work too, but costs no extra latency here.
+        let metas: Vec<Option<io::Result<FileMeta>>> = {
+            let _bus = self.transaction(Duration::ZERO).await?;
+            blocking(move || paths.iter().map(|p| p.as_deref().map(stat)).collect()).await?
+        };
+        let total = u32::try_from(objects.len()).unwrap_or(u32::MAX);
+        let report = |scanned: u32, folders: u32, current: Option<String>| {
+            CatalogProgress::scanning(storage_id, scanned, folders, current, Some(total))
+        };
+        request.sink.progress(report(0, 0, None)).await;
 
         let mut files = Vec::new();
+        let mut folders = Vec::new();
+        let mut complete = true;
         let mut scanned = 0u32;
-        let mut folders_scanned = 0u32;
         for (object, meta) in objects.iter().zip(metas) {
             scanned += 1;
             match meta {
                 None => {
-                    folders_scanned += 1;
-                    progress(CatalogProgress {
-                        storage_id,
-                        scanned,
-                        folders_scanned,
-                        current_folder: Some(object.path_in_storage()),
-                    });
+                    folders.push(object.handle);
+                    let current = Some(object.path_in_storage());
+                    let folders_scanned = u32::try_from(folders.len()).unwrap_or(u32::MAX);
+                    request
+                        .sink
+                        .progress(report(scanned, folders_scanned, current))
+                        .await;
                 }
-                Some(Ok(meta)) => files.push(camera_file(object, &meta, &self.opts)),
+                Some(Ok(meta)) => {
+                    let file = camera_file(object, &meta, &self.opts);
+                    request.sink.files(vec![file.clone()], false).await;
+                    files.push(file);
+                }
                 Some(Err(err)) => {
+                    complete = false;
                     let path = object.path.display();
                     tracing::warn!(%path, %err, "mock camera file vanished; not listed");
                 }
             }
         }
-        progress(CatalogProgress {
-            storage_id,
-            scanned,
-            folders_scanned,
-            current_folder: None,
-        });
+        let folders_scanned = u32::try_from(folders.len()).unwrap_or(u32::MAX);
+        request
+            .sink
+            .progress(report(scanned, folders_scanned, None))
+            .await;
+        if complete {
+            let listing = SavedListing {
+                fingerprint,
+                files: files.clone(),
+                folders,
+            };
+            request.save(&key, storage_id, listing).await;
+        }
         Ok(files)
     }
 
@@ -615,7 +655,7 @@ impl Camera for MockCamera {
         Ok(delivered)
     }
 
-    async fn delete(&self, handle: u32) -> CoreResult<()> {
+    async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
         self.ensure_connected()?;
         if !self.opts.can_delete {
             return Err(CoreError::unsupported(
@@ -623,6 +663,7 @@ impl Camera for MockCamera {
             )
             .with_detail("DeleteObject (0x100B) is not in the camera's supported operations"));
         }
+        let handle = file.handle;
         let _bus = self.transaction(self.opts.latency).await?;
         let object = self.object(handle)?;
         if object.is_folder {
@@ -634,6 +675,22 @@ impl Camera for MockCamera {
                     ),
                 ),
             );
+        }
+        // What the camera holds under the handle now must still be the catalogue's file.
+        let path = object.path.clone();
+        let meta = match blocking(move || stat(&path)).await? {
+            Ok(meta) => meta,
+            Err(err) => {
+                if err.kind() == io::ErrorKind::NotFound {
+                    self.lock_index().remove(handle);
+                }
+                return Err(read_failed(&object, err));
+            }
+        };
+        let now = camera_file(&object, &meta, &self.opts);
+        if let Some(changes) = changed_since_listed(file, &now) {
+            tracing::warn!(file = %file.filename, %changes, "the demo camera's file changed; not deleting it");
+            return Err(changed_on_camera(file, &changes));
         }
         let path = object.path.clone();
         match blocking(move || remove_unless_read_only(&path)).await? {

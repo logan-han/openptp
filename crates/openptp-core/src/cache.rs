@@ -18,9 +18,13 @@
 //! is appended so two names never share an entry. Entries are written to a hidden temp file
 //! and renamed into place, so a reader never sees half an entry. Originals are flushed to
 //! disk before the rename, because transfers may copy them instead of downloading again.
+//!
+//! Each storage's folder also keeps the listing saved for the next connection
+//! (`listing.json`, see `listing`).
 
 pub(crate) mod fsutil;
 mod inflight;
+mod listing;
 mod prune;
 
 use std::future::Future;
@@ -34,6 +38,7 @@ use crate::model::CameraFile;
 
 use self::fsutil::blocking;
 pub(crate) use self::inflight::InFlight;
+pub use self::listing::{Fingerprint, SavedListing};
 
 /// Longest filename part of an entry name, in bytes (before the hash).
 const MAX_NAME_PART: usize = 96;

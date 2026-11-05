@@ -239,6 +239,9 @@ pub struct PhotoItem {
     pub has_jpeg: bool,
 }
 
+/// Streamed while a catalogue loads: how far the camera has been read, and the items found
+/// since the previous message. The `Catalog` that `load_catalog` returns at the end is
+/// authoritative and replaces the streamed items.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogProgress {
@@ -247,6 +250,40 @@ pub struct CatalogProgress {
     pub scanned: u32,
     pub folders_scanned: u32,
     pub current_folder: Option<String>,
+    /// Objects (files + folders) the camera listed for this storage, once known. It can grow
+    /// while the storage is read: a camera that lists one folder at a time is counted folder
+    /// by folder.
+    #[serde(default)]
+    pub total: Option<u32>,
+    /// Items completed since the previous message, newest first; empty when none. A RAW+JPEG
+    /// pair is only sent once both files are known.
+    #[serde(default)]
+    pub new_items: Vec<PhotoItem>,
+    /// These items come from the listing saved on an earlier connection: the camera listed
+    /// exactly the same objects with the same free space, so they weren't read again.
+    #[serde(default)]
+    pub from_cache: bool,
+}
+
+impl CatalogProgress {
+    /// Progress through `storage_id`, without items.
+    pub fn scanning(
+        storage_id: u32,
+        scanned: u32,
+        folders_scanned: u32,
+        current_folder: Option<String>,
+        total: Option<u32>,
+    ) -> CatalogProgress {
+        CatalogProgress {
+            storage_id,
+            scanned,
+            folders_scanned,
+            current_folder,
+            total,
+            new_items: Vec::new(),
+            from_cache: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -566,6 +603,15 @@ mod tests {
         assert_eq!(
             json,
             r#"{"type":"started","jobId":"j1","fileCount":2,"bytesTotal":10}"#
+        );
+    }
+
+    #[test]
+    fn catalog_progress_serialises_camel_case() {
+        let progress = CatalogProgress::scanning(1, 2, 1, Some("DCIM".into()), Some(9));
+        assert_eq!(
+            serde_json::to_string(&progress).unwrap(),
+            r#"{"storageId":1,"scanned":2,"foldersScanned":1,"currentFolder":"DCIM","total":9,"newItems":[],"fromCache":false}"#
         );
     }
 

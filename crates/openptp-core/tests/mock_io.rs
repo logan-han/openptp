@@ -7,7 +7,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use openptp_core::camera::mock::{MockCamera, MockOptions};
-use openptp_core::camera::Camera;
+use openptp_core::camera::{Camera, CHANGED_ON_CAMERA};
+use openptp_core::model::CameraFile;
 use openptp_core::{CancelToken, CoreError, CoreResult, ErrorKind};
 
 const MIB: usize = 1024 * 1024;
@@ -44,6 +45,12 @@ fn camera(root: &Path, opts: MockOptions) -> MockCamera {
 fn handle(cam: &MockCamera, path: &str) -> u32 {
     cam.handle_of(path)
         .unwrap_or_else(|| panic!("no handle for {path}"))
+}
+
+/// The catalogue entry of the file at `path`, as a listing would give it now.
+fn entry(cam: &MockCamera, path: &str) -> CameraFile {
+    cam.file(handle(cam, path))
+        .unwrap_or_else(|| panic!("no file {path}"))
 }
 
 /// Download into memory, also recording chunk sizes.
@@ -160,6 +167,7 @@ async fn a_file_removed_behind_the_cameras_back_is_not_found() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = camera(tmp.path(), MockOptions::default());
     let jpeg = handle(&cam, JPEG);
+    let jpeg_entry = entry(&cam, JPEG);
     fs::remove_file(tmp.path().join(JPEG)).unwrap();
 
     assert_eq!(
@@ -175,7 +183,7 @@ async fn a_file_removed_behind_the_cameras_back_is_not_found() {
         listed.iter().all(|f| f.handle != jpeg),
         "vanished files are not listed"
     );
-    let err = cam.delete(jpeg).await.unwrap_err();
+    let err = cam.delete(&jpeg_entry).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::NotFound);
     assert_eq!(cam.handle_of(JPEG), None, "the handle is dropped");
 }
@@ -338,7 +346,8 @@ async fn delete_removes_the_file_and_its_handle() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = camera(tmp.path(), MockOptions::default());
     let jpeg = handle(&cam, JPEG);
-    cam.delete(jpeg).await.unwrap();
+    let jpeg_entry = entry(&cam, JPEG);
+    cam.delete(&jpeg_entry).await.unwrap();
 
     assert!(!tmp.path().join(JPEG).exists());
     assert!(tmp.path().join(FOLDER).is_dir(), "the folder stays");
@@ -348,7 +357,7 @@ async fn delete_removes_the_file_and_its_handle() {
     assert_eq!(listed.len(), 4);
     assert!(listed.iter().all(|f| f.handle != jpeg));
     assert_eq!(
-        cam.delete(jpeg).await.unwrap_err().kind,
+        cam.delete(&jpeg_entry).await.unwrap_err().kind,
         ErrorKind::NotFound,
         "deleting twice fails"
     );
@@ -370,7 +379,7 @@ async fn protected_files_are_not_deleted() {
     let jpeg = handle(&cam, JPEG);
     cam.set_protected(jpeg, true).unwrap();
 
-    let err = cam.delete(jpeg).await.unwrap_err();
+    let err = cam.delete(&entry(&cam, JPEG)).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::WriteProtected);
     assert_eq!(err.message, "This file is protected on the camera.");
     assert!(tmp.path().join(JPEG).exists());
@@ -378,7 +387,7 @@ async fn protected_files_are_not_deleted() {
     assert!(cam.file(jpeg).unwrap().protected);
 
     cam.set_protected(jpeg, false).unwrap();
-    cam.delete(jpeg).await.unwrap();
+    cam.delete(&entry(&cam, JPEG)).await.unwrap();
     assert!(!tmp.path().join(JPEG).exists());
 }
 
@@ -392,7 +401,7 @@ async fn cameras_that_cannot_delete_refuse_politely() {
             ..MockOptions::default()
         },
     );
-    let err = cam.delete(handle(&cam, JPEG)).await.unwrap_err();
+    let err = cam.delete(&entry(&cam, JPEG)).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unsupported);
     assert_eq!(
         err.message,
@@ -406,9 +415,42 @@ async fn cameras_that_cannot_delete_refuse_politely() {
 async fn folders_cannot_be_deleted() {
     let tmp = tempfile::tempdir().unwrap();
     let cam = camera(tmp.path(), MockOptions::default());
-    let err = cam.delete(handle(&cam, FOLDER)).await.unwrap_err();
+    let folder = CameraFile {
+        handle: handle(&cam, FOLDER),
+        ..entry(&cam, JPEG)
+    };
+    let err = cam.delete(&folder).await.unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert_eq!(err.message, "Only files can be deleted, not folders.");
     assert!(tmp.path().join(JPEG).exists());
+}
+
+/// Right before a delete the camera looks at the file again: one that changed since the
+/// catalogue listed it stays.
+#[tokio::test]
+async fn a_file_that_changed_since_it_was_listed_stays() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(tmp.path(), MockOptions::default());
+    let listed = entry(&cam, JPEG);
+    fs::write(tmp.path().join(JPEG), bytes(4001, 9)).unwrap();
+    let err = cam.delete(&listed).await.unwrap_err();
+    assert_eq!(err.kind, ErrorKind::InvalidInput);
+    assert_eq!(err.message, CHANGED_ON_CAMERA);
+    assert!(err.detail.unwrap().contains("size 4000 listed, 4001 now"));
+    assert_eq!(on_disk(tmp.path(), JPEG), bytes(4001, 9));
+
+    // Another capture time.
+    let listed = entry(&cam, MOVIE);
+    let older = filetime::FileTime::from_unix_time(1_000_000_000, 0);
+    filetime::set_file_mtime(tmp.path().join(MOVIE), older).unwrap();
+    let err = cam.delete(&listed).await.unwrap_err();
+    assert_eq!(err.message, CHANGED_ON_CAMERA);
+    assert!(err.detail.unwrap().contains("taken"));
+    assert!(tmp.path().join(MOVIE).exists());
+
+    // As listed now: deleted.
+    cam.delete(&entry(&cam, MOVIE)).await.unwrap();
+    assert!(!tmp.path().join(MOVIE).exists());
 }
 
 #[cfg(unix)]
@@ -420,7 +462,7 @@ async fn a_read_only_folder_makes_deletes_write_protected() {
     let folder = tmp.path().join(FOLDER);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let root_ignores_permissions = fs::write(folder.join("probe"), b"x").is_ok();
-    let result = cam.delete(handle(&cam, JPEG)).await;
+    let result = cam.delete(&entry(&cam, JPEG)).await;
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     if root_ignores_permissions {
         return;
@@ -522,6 +564,7 @@ async fn every_request_costs_the_configured_latency() {
     );
     let jpeg = handle(&cam, JPEG);
     let movie = handle(&cam, MOVIE);
+    let listed_movie = entry(&cam, MOVIE);
 
     let started = Instant::now();
     cam.details().await.unwrap();
@@ -536,7 +579,7 @@ async fn every_request_costs_the_configured_latency() {
     cam.camera_thumbnail(movie).await.unwrap();
     assert!(started.elapsed() >= latency, "camera_thumbnail");
     let started = Instant::now();
-    cam.delete(movie).await.unwrap();
+    cam.delete(&listed_movie).await.unwrap();
     assert!(started.elapsed() >= latency, "delete");
 }
 
@@ -597,7 +640,7 @@ async fn concurrent_requests_interleave_between_chunks() {
     let big = handle(&cam, BIG);
     let other = handle(&cam, OTHER_BIG);
     let jpeg = handle(&cam, JPEG);
-    let movie = handle(&cam, MOVIE);
+    let movie = entry(&cam, MOVIE);
 
     let downloads = [big, other].map(|h| {
         let cam = cam.clone();
@@ -611,7 +654,7 @@ async fn concurrent_requests_interleave_between_chunks() {
         .collect();
     let deleter = {
         let cam = cam.clone();
-        tokio::spawn(async move { cam.delete(movie).await })
+        tokio::spawn(async move { cam.delete(&movie).await })
     };
 
     let original_jpeg = on_disk(tmp.path(), JPEG);

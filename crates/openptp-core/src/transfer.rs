@@ -7,6 +7,9 @@
 //!    one) just saved.
 //! 4. One file failing doesn't stop the job; a disconnect does (remaining files fail fast).
 //! 5. Never ask the camera to delete a file the catalogue lists as protected.
+//! 6. Every delete hands the camera the catalogue entry (`Camera::delete`), which asks the
+//!    camera about the file again first and leaves it alone when its name, size or capture
+//!    time changed, or it is protected now.
 //!
 //! Copies a cached original instead of downloading again only when it was downloaded during
 //! this connection (`MediaService::connection_original`): an entry from an earlier session can
@@ -174,11 +177,13 @@ pub async fn run_transfer(
 }
 
 /// Delete files from the camera one by one, collecting failures (protected, unsupported,
-/// disconnected). Forgets cache entries of deleted files.
+/// changed since listed, disconnected). Forgets cache entries of deleted files.
 ///
 /// A file the catalogue lists as protected fails with `WriteProtected` without the camera
-/// being asked: not every device enforces its own protect flag over USB. A file that is
-/// already gone from the camera counts as deleted. Once the camera says it can't delete over
+/// being asked: not every device enforces its own protect flag over USB. A file whose name,
+/// size or capture time on the camera no longer match its entry fails and stays
+/// (`Camera::delete`). A file that is already gone from the camera counts as deleted. Once
+/// the camera says it can't delete over
 /// USB, or is disconnected, the remaining files fail with that reason without asking it
 /// again. A file listed twice is deleted once.
 pub async fn delete_files(
@@ -203,7 +208,7 @@ pub async fn delete_files(
             outcome.failed.push(failure(file, &protected(file)));
             continue;
         }
-        match cam.delete(file.handle).await {
+        match cam.delete(file).await {
             Ok(()) => {
                 media.forget(&key, file).await;
                 outcome.deleted.push(file.handle);
@@ -837,7 +842,7 @@ impl Job {
                 CoreError::new(ErrorKind::Protocol, KEPT_NO_SIZE).with_detail(why.clone()),
             );
         }
-        match self.cam.delete(file.handle).await {
+        match self.cam.delete(file).await {
             Ok(()) => {
                 self.media.forget(&self.camera_key, file).await;
                 Deletion::Deleted

@@ -1,9 +1,22 @@
-//! Turning a flat list of camera files into grid items.
+//! Turning a flat list of camera files into grid items, all at once ([`build_items`]) or as a
+//! walk of the camera finds them ([`CatalogStream`]).
 
 use std::cmp::Ordering;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
-use crate::model::{CameraFile, CatalogOptions, FileFormat, ItemKind, PhotoItem};
+use tracing::debug;
+
+use crate::model::{CameraFile, CatalogOptions, CatalogProgress, FileFormat, ItemKind, PhotoItem};
+
+/// Streamed items go out in batches of about this many files...
+pub const STREAM_BATCH_FILES: usize = 50;
+/// ...or at least this often while items are waiting, whichever comes first.
+pub const STREAM_BATCH_INTERVAL: Duration = Duration::from_millis(250);
+/// How many more files a photo that could be half of a RAW+JPEG pair waits for its partner
+/// before it goes out alone. A camera writes both files of a shot together, so their handles,
+/// and their places in a walk in handle order, are close.
+pub const PAIR_LOOKAHEAD: u64 = 8;
 
 /// Group files into items and sort newest first (capture date, then modified date, then
 /// filename descending; undated items last).
@@ -137,6 +150,270 @@ fn compare_items(a: &PhotoItem, b: &PhotoItem) -> Ordering {
         .then_with(|| b.folder.cmp(&a.folder))
         .then_with(|| a.storage_id.cmp(&b.storage_id))
         .then_with(|| b.primary.cmp(&a.primary))
+}
+
+/// Sort items newest first, as [`build_items`] does.
+pub fn sort_items(items: &mut [PhotoItem]) {
+    items.sort_by(compare_items);
+}
+
+/// A shot: storage, folder and lower-cased stem, as `group_files` pairs files.
+type ShotKey = (u32, String, String);
+
+/// A shot waiting for the other half of a RAW+JPEG pair.
+struct Held {
+    files: Vec<CameraFile>,
+    /// The walk position of its first file.
+    since: u64,
+}
+
+/// Turns the files a catalogue walk reports, as it reports them, into the messages streamed
+/// to the UI: progress, with the items completed since the previous message, newest first.
+///
+/// Items are released in batches of about [`STREAM_BATCH_FILES`] files, or after
+/// [`STREAM_BATCH_INTERVAL`] while any are waiting. With RAW+JPEG pairing, a photo that could
+/// be half of a pair is held back until its partner arrives (a shot with a JPEG and a RAW is
+/// complete) or the walk has moved [`PAIR_LOOKAHEAD`] files past it, so a pair goes out as one
+/// item once both files are known. A file that turns up after its shot went out (the camera
+/// numbered the two files far apart) goes out on its own; the catalogue built from every file
+/// at the end pairs it. Files from a saved listing go out at once, fully paired.
+///
+/// No I/O and no clock of its own: the caller passes the time, and sends what comes back.
+/// Call [`CatalogStream::finish`] when a storage is done.
+pub struct CatalogStream {
+    pair_raw_jpeg: bool,
+    /// The latest progress of the storage being listed, repeated in every message.
+    latest: Option<CatalogProgress>,
+    /// Files seen on the storage so far.
+    position: u64,
+    held: HashMap<ShotKey, Held>,
+    /// Shots of the storage already released.
+    released: HashSet<ShotKey>,
+    /// Items released and not sent yet, and how many files they hold.
+    ready: Vec<PhotoItem>,
+    ready_files: usize,
+    last_sent: Instant,
+    /// Files that came after their shot had gone out, on this storage.
+    late: u32,
+}
+
+impl CatalogStream {
+    pub fn new(opts: CatalogOptions, now: Instant) -> CatalogStream {
+        CatalogStream {
+            pair_raw_jpeg: opts.pair_raw_jpeg,
+            latest: None,
+            position: 0,
+            held: HashMap::new(),
+            released: HashSet::new(),
+            ready: Vec::new(),
+            ready_files: 0,
+            last_sent: now,
+            late: 0,
+        }
+    }
+
+    /// Progress from the walk: the message to send, with the items whose batch is due.
+    pub fn progress(&mut self, progress: CatalogProgress, now: Instant) -> Vec<CatalogProgress> {
+        let mut out = self.switch_storage(progress.storage_id, now);
+        self.latest = Some(CatalogProgress {
+            new_items: Vec::new(),
+            from_cache: false,
+            ..progress
+        });
+        if self.due(now) {
+            out.extend(self.flush(now));
+        } else {
+            out.push(self.message(Vec::new(), false));
+        }
+        out
+    }
+
+    /// Files from the walk, in the order it read them: the messages due now, if any.
+    pub fn files(
+        &mut self,
+        files: Vec<CameraFile>,
+        from_cache: bool,
+        now: Instant,
+    ) -> Vec<CatalogProgress> {
+        let Some(first) = files.first() else {
+            return Vec::new();
+        };
+        let mut out = self.switch_storage(first.storage_id, now);
+        if from_cache {
+            // A saved listing is complete: everything at once, paired as the catalogue will be.
+            out.extend(self.flush(now));
+            let items = build_items(
+                &files,
+                CatalogOptions {
+                    pair_raw_jpeg: self.pair_raw_jpeg,
+                },
+            );
+            out.push(self.message(items, true));
+            self.last_sent = now;
+            return out;
+        }
+        for file in files {
+            self.position += 1;
+            self.take(file);
+        }
+        self.release_passed();
+        if self.due(now) {
+            out.extend(self.flush(now));
+        }
+        out
+    }
+
+    /// The items whose batch is due by `now`, if any: call it now and then, so items go out
+    /// on time while the walk is busy elsewhere.
+    pub fn tick(&mut self, now: Instant) -> Vec<CatalogProgress> {
+        if self.due(now) {
+            self.flush(now)
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// The storage is done: everything held and ready goes out.
+    pub fn finish(&mut self, now: Instant) -> Vec<CatalogProgress> {
+        let mut held: Vec<(ShotKey, Held)> = self.held.drain().collect();
+        held.sort_by_key(|(_, shot)| shot.since);
+        for (key, shot) in held {
+            self.release(key, shot.files);
+        }
+        if self.late > 0 {
+            let storage = self.latest.as_ref().map_or(0, |p| p.storage_id);
+            debug!(
+                storage = format_args!("{storage:#010x}"),
+                late = self.late,
+                "some files came after their shot was streamed; the catalogue pairs them"
+            );
+        }
+        let out = self.flush(now);
+        self.position = 0;
+        self.released.clear();
+        self.late = 0;
+        out
+    }
+
+    /// Finish the storage being listed when the walk has moved on to another one.
+    fn switch_storage(&mut self, storage_id: u32, now: Instant) -> Vec<CatalogProgress> {
+        match &self.latest {
+            Some(latest) if latest.storage_id != storage_id => {
+                let out = self.finish(now);
+                self.latest = None;
+                out
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn take(&mut self, file: CameraFile) {
+        if !(self.pair_raw_jpeg && file.format.is_image()) {
+            self.ready_item(make_item(vec![&file]));
+            return;
+        }
+        let key = (
+            file.storage_id,
+            file.folder.clone(),
+            file.stem().to_lowercase(),
+        );
+        if let Some(shot) = self.held.get_mut(&key) {
+            shot.files.push(file);
+            if is_complete_pair(&shot.files) {
+                if let Some(shot) = self.held.remove(&key) {
+                    self.release(key, shot.files);
+                }
+            }
+        } else if self.released.contains(&key) {
+            // Its shot has gone out already; the catalogue at the end pairs them.
+            self.late += 1;
+            self.ready_item(make_item(vec![&file]));
+        } else {
+            self.held.insert(
+                key,
+                Held {
+                    files: vec![file],
+                    since: self.position,
+                },
+            );
+        }
+    }
+
+    /// Release the shots the walk has moved far enough past.
+    fn release_passed(&mut self) {
+        let position = self.position;
+        let mut passed: Vec<(ShotKey, u64)> = self
+            .held
+            .iter()
+            .filter(|(_, shot)| position - shot.since >= PAIR_LOOKAHEAD)
+            .map(|(key, shot)| (key.clone(), shot.since))
+            .collect();
+        passed.sort_by_key(|(_, since)| *since);
+        for (key, _) in passed {
+            if let Some(shot) = self.held.remove(&key) {
+                self.release(key, shot.files);
+            }
+        }
+    }
+
+    fn release(&mut self, key: ShotKey, files: Vec<CameraFile>) {
+        self.released.insert(key);
+        self.ready_item(make_item(files.iter().collect()));
+    }
+
+    fn ready_item(&mut self, item: PhotoItem) {
+        self.ready_files += item.files.len();
+        self.ready.push(item);
+    }
+
+    fn due(&self, now: Instant) -> bool {
+        !self.ready.is_empty()
+            && (self.ready_files >= STREAM_BATCH_FILES
+                || now.saturating_duration_since(self.last_sent) >= STREAM_BATCH_INTERVAL)
+    }
+
+    /// Everything ready, newest first, in messages of about [`STREAM_BATCH_FILES`] files.
+    fn flush(&mut self, now: Instant) -> Vec<CatalogProgress> {
+        if self.ready.is_empty() {
+            return Vec::new();
+        }
+        let mut ready = std::mem::take(&mut self.ready);
+        self.ready_files = 0;
+        self.last_sent = now;
+        sort_items(&mut ready);
+        let mut out = Vec::new();
+        let mut batch = Vec::new();
+        let mut batch_files = 0;
+        for item in ready {
+            batch_files += item.files.len();
+            batch.push(item);
+            if batch_files >= STREAM_BATCH_FILES {
+                out.push(self.message(std::mem::take(&mut batch), false));
+                batch_files = 0;
+            }
+        }
+        if !batch.is_empty() {
+            out.push(self.message(batch, false));
+        }
+        out
+    }
+
+    fn message(&self, new_items: Vec<PhotoItem>, from_cache: bool) -> CatalogProgress {
+        let base = self.latest.clone().unwrap_or_else(|| {
+            let storage_id = new_items.first().map_or(0, |item| item.storage_id);
+            CatalogProgress::scanning(storage_id, 0, 0, None, None)
+        });
+        CatalogProgress {
+            new_items,
+            from_cache,
+            ..base
+        }
+    }
+}
+
+/// A shot with a JPEG and a RAW file has both halves of its pair.
+fn is_complete_pair(files: &[CameraFile]) -> bool {
+    files.iter().any(|f| f.format == FileFormat::Jpeg) && files.iter().any(|f| f.format.is_raw())
 }
 
 #[cfg(test)]
@@ -650,6 +927,228 @@ mod tests {
                 .all(|i| i.captured_at.is_none()),
             "undated items are last"
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Streaming
+    // -----------------------------------------------------------------------------------------
+
+    fn stream(pairing: bool) -> (CatalogStream, Instant) {
+        let start = Instant::now();
+        let opts = CatalogOptions {
+            pair_raw_jpeg: pairing,
+        };
+        (CatalogStream::new(opts, start), start)
+    }
+
+    fn at(start: Instant, ms: u64) -> Instant {
+        start + Duration::from_millis(ms)
+    }
+
+    /// The items of `messages`, as file names joined like `names`.
+    fn streamed(messages: &[CatalogProgress]) -> Vec<String> {
+        messages.iter().flat_map(|m| names(&m.new_items)).collect()
+    }
+
+    /// Photo `n` of a folder, newer for higher `n`, as a camera numbers them.
+    fn shot(handle: u32, name: &str, n: u32) -> CameraFile {
+        dated(
+            file(handle, INTERNAL, "DCIM/100MEDIA", name),
+            Some(&format!("2026-11-05T12:{:02}:{:02}", n / 60, n % 60)),
+            None,
+        )
+    }
+
+    #[test]
+    fn a_pair_goes_out_once_both_files_are_known() {
+        let (mut s, start) = stream(true);
+        let progress = CatalogProgress::scanning(INTERNAL, 2, 1, None, Some(4));
+        assert!(s.progress(progress, start)[0].new_items.is_empty());
+        let jpeg = shot(11, "IMG_0002.JPG", 2);
+        let dng = shot(12, "IMG_0002.DNG", 2);
+        assert!(s.files(vec![dng], false, at(start, 1)).is_empty());
+        // The partner completes the shot; it goes out with the next batch.
+        assert!(s.files(vec![jpeg], false, at(start, 2)).is_empty());
+        let sent = s.progress(
+            CatalogProgress::scanning(INTERNAL, 4, 1, None, Some(4)),
+            at(start, 300),
+        );
+        assert_eq!(sent.len(), 1);
+        assert_eq!(streamed(&sent), ["IMG_0002.JPG+IMG_0002.DNG"]);
+        let message = &sent[0];
+        assert_eq!((message.scanned, message.total), (4, Some(4)));
+        assert!(!message.from_cache);
+        assert!(s.finish(at(start, 301)).is_empty(), "nothing left");
+    }
+
+    #[test]
+    fn a_lone_photo_waits_until_the_walk_has_moved_past_it() {
+        let (mut s, start) = stream(true);
+        assert!(s
+            .files(vec![shot(100, "IMG_0100.JPG", 100)], false, start)
+            .is_empty());
+        // Other shots follow, one file each, as on a camera shooting JPEG only.
+        for n in 1..PAIR_LOOKAHEAD {
+            let handle = 100 - n as u32;
+            let name = format!("IMG_{handle:04}.JPG");
+            assert!(s
+                .files(vec![shot(handle, &name, handle)], false, at(start, 300))
+                .is_empty());
+        }
+        let sent = s.files(vec![shot(92, "IMG_0092.JPG", 92)], false, at(start, 301));
+        assert_eq!(streamed(&sent), ["IMG_0100.JPG"], "released once passed");
+        let rest = streamed(&s.finish(at(start, 302)));
+        assert_eq!(rest.len(), PAIR_LOOKAHEAD as usize);
+        assert_eq!(rest[0], "IMG_0099.JPG", "newest first");
+    }
+
+    #[test]
+    fn videos_and_other_files_go_out_without_waiting() {
+        let (mut s, start) = stream(true);
+        let files = vec![
+            shot(3, "MVI_0003.MOV", 3),
+            shot(2, "IMG_0002.WAV", 2),
+            shot(1, "IMG_0001.JPG", 1),
+        ];
+        let sent = s.files(files, false, at(start, 250));
+        assert_eq!(streamed(&sent), ["MVI_0003.MOV", "IMG_0002.WAV"]);
+        assert_eq!(streamed(&s.finish(at(start, 251))), ["IMG_0001.JPG"]);
+
+        // Without pairing nothing waits either.
+        let (mut s, start) = stream(false);
+        let sent = s.files(
+            vec![shot(5, "IMG_0005.JPG", 5), shot(6, "IMG_0005.DNG", 5)],
+            false,
+            at(start, 250),
+        );
+        assert_eq!(streamed(&sent), ["IMG_0005.JPG", "IMG_0005.DNG"]);
+    }
+
+    #[test]
+    fn batches_of_about_fifty_files_newest_first() {
+        let (mut s, start) = stream(false);
+        let files: Vec<CameraFile> = (0..120)
+            .map(|n| shot(1_000 + n, &format!("IMG_{n:04}.JPG"), n))
+            .collect();
+        // All at once, as a bulk listing delivers them, well inside the interval.
+        let sent = s.files(files, false, at(start, 10));
+        let sizes: Vec<usize> = sent.iter().map(|m| m.new_items.len()).collect();
+        assert_eq!(sizes, [50, 50, 20]);
+        let all = streamed(&sent);
+        assert_eq!(all[0], "IMG_0119.JPG");
+        assert_eq!(all[119], "IMG_0000.JPG");
+        assert!(s.finish(at(start, 11)).is_empty());
+
+        // Fewer than fifty wait for the interval, then go out with the next call.
+        let (mut s, start) = stream(false);
+        assert!(s
+            .files(vec![shot(1, "IMG_0001.JPG", 1)], false, at(start, 100))
+            .is_empty());
+        assert!(s
+            .files(vec![shot(2, "IMG_0002.JPG", 2)], false, at(start, 249))
+            .is_empty());
+        let sent = s.files(vec![shot(3, "IMG_0003.JPG", 3)], false, at(start, 250));
+        assert_eq!(
+            streamed(&sent),
+            ["IMG_0003.JPG", "IMG_0002.JPG", "IMG_0001.JPG"]
+        );
+        // The interval starts again from that batch.
+        assert!(s
+            .files(vec![shot(4, "IMG_0004.JPG", 4)], false, at(start, 400))
+            .is_empty());
+        let sent = s.progress(
+            CatalogProgress::scanning(INTERNAL, 4, 1, None, Some(4)),
+            at(start, 500),
+        );
+        assert_eq!(streamed(&sent), ["IMG_0004.JPG"]);
+
+        // A walk that goes quiet still gets its items out on time.
+        assert!(s
+            .files(vec![shot(5, "IMG_0005.JPG", 5)], false, at(start, 510))
+            .is_empty());
+        assert!(s.tick(at(start, 700)).is_empty(), "not due yet");
+        assert_eq!(streamed(&s.tick(at(start, 750))), ["IMG_0005.JPG"]);
+        assert!(s.tick(at(start, 2_000)).is_empty(), "nothing waiting");
+    }
+
+    #[test]
+    fn a_partner_that_comes_too_late_goes_out_alone() {
+        let (mut s, start) = stream(true);
+        let mut sent = s.files(vec![shot(500, "IMG_0500.DNG", 500)], false, start);
+        for n in 0..PAIR_LOOKAHEAD as u32 {
+            let handle = 400 - n;
+            let name = format!("IMG_{handle:04}.JPG");
+            sent.extend(s.files(vec![shot(handle, &name, handle)], false, start));
+        }
+        sent.extend(s.files(vec![shot(10, "IMG_0500.JPG", 500)], false, start));
+        sent.extend(s.finish(start));
+        let all = streamed(&sent);
+        assert!(all.contains(&"IMG_0500.DNG".to_string()), "{all:?}");
+        assert!(all.contains(&"IMG_0500.JPG".to_string()), "{all:?}");
+        assert_eq!(all.len(), PAIR_LOOKAHEAD as usize + 2, "every file once");
+    }
+
+    #[test]
+    fn a_saved_listing_goes_out_at_once_and_paired() {
+        let (mut s, start) = stream(true);
+        let files = vec![
+            shot(1, "IMG_0001.JPG", 1),
+            shot(9, "IMG_0002.JPG", 2),
+            shot(2, "IMG_0001.DNG", 1),
+        ];
+        let sent = s.files(files, true, start);
+        assert_eq!(sent.len(), 1);
+        assert!(sent[0].from_cache);
+        assert_eq!(
+            streamed(&sent),
+            ["IMG_0002.JPG", "IMG_0001.JPG+IMG_0001.DNG"]
+        );
+        assert!(s.finish(start).is_empty());
+    }
+
+    #[test]
+    fn a_new_storage_finishes_the_one_before() {
+        let (mut s, start) = stream(true);
+        s.progress(
+            CatalogProgress::scanning(INTERNAL, 1, 0, None, Some(1)),
+            start,
+        );
+        assert!(s
+            .files(vec![shot(1, "IMG_0001.JPG", 1)], false, start)
+            .is_empty());
+        let sent = s.progress(CatalogProgress::scanning(SD, 0, 0, None, Some(3)), start);
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0].storage_id, INTERNAL);
+        assert_eq!(streamed(&sent[..1]), ["IMG_0001.JPG"]);
+        assert_eq!(
+            (sent[1].storage_id, sent[1].total, sent[1].new_items.len()),
+            (SD, Some(3), 0)
+        );
+    }
+
+    #[test]
+    fn streamed_items_match_the_catalogue_for_adjacent_pairs() {
+        // A camera that numbers handles in shooting order: each RAW right after its JPEG,
+        // the walk going from the newest handle down.
+        let mut files = Vec::new();
+        for n in 0..40u32 {
+            let raw_too = n % 3 != 0;
+            files.push(shot(1_000 + 2 * n, &format!("IMG_{n:04}.JPG"), n));
+            if raw_too {
+                files.push(shot(1_001 + 2 * n, &format!("IMG_{n:04}.DNG"), n));
+            }
+        }
+        files.reverse();
+        let (mut s, start) = stream(true);
+        let mut sent = Vec::new();
+        for (i, f) in files.iter().enumerate() {
+            sent.extend(s.files(vec![f.clone()], false, at(start, i as u64 * 13)));
+        }
+        sent.extend(s.finish(at(start, 1_000)));
+        let mut streamed_items: Vec<PhotoItem> =
+            sent.into_iter().flat_map(|m| m.new_items).collect();
+        sort_items(&mut streamed_items);
+        assert_eq!(streamed_items, build_items(&files, paired()));
     }
 
     #[test]

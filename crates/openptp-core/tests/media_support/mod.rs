@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use chrono::{Local, TimeZone};
 use openptp_core::cache::Cache;
 use openptp_core::camera::mock::{MockCamera, MockOptions};
-use openptp_core::camera::{Camera, ChunkSink, ProgressFn};
+use openptp_core::camera::{Camera, ChunkSink, ListRequest};
 use openptp_core::media::MediaService;
 use openptp_core::model::{
     CameraDetails, CameraFile, CameraSummary, ConflictPolicy, FileStatus, FolderLayout,
@@ -152,12 +152,12 @@ impl Camera for Probe {
         self.mock.details().await
     }
 
-    async fn list_files(
+    async fn list_storage(
         &self,
         storage_id: u32,
-        progress: ProgressFn<'_>,
+        request: &ListRequest<'_>,
     ) -> CoreResult<Vec<CameraFile>> {
-        self.mock.list_files(storage_id, progress).await
+        self.mock.list_storage(storage_id, request).await
     }
 
     async fn camera_thumbnail(&self, handle: u32) -> CoreResult<Option<Vec<u8>>> {
@@ -230,7 +230,7 @@ impl Camera for Probe {
         Ok(cut.map_or(delivered, |cut| delivered.min(cut)))
     }
 
-    async fn delete(&self, handle: u32) -> CoreResult<()> {
+    async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
         self.calls.deletes.fetch_add(1, Ordering::SeqCst);
         let hook = self
             .before_delete
@@ -238,9 +238,9 @@ impl Camera for Probe {
             .unwrap_or_else(PoisonError::into_inner)
             .clone();
         if let Some(hook) = hook {
-            hook(handle);
+            hook(file.handle);
         }
-        self.mock.delete(handle).await
+        self.mock.delete(file).await
     }
 
     async fn close(&self) -> CoreResult<()> {

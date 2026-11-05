@@ -41,3 +41,5 @@ tempfile = "3"
 [dev-dependencies]
 # Decodes thumbnails and previews in the end-to-end test (already in the tree via openptp-core).
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# A paused clock for the hotplug tests.
+tokio = { version = "1", features = ["test-util"] }

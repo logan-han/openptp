@@ -1,22 +1,33 @@
 //! The camera connection: which camera is open, its session number, the file index of the
-//! last catalogue and the transfer jobs running on it. Knows nothing about Tauri, the media
-//! cache or settings, so it is tested with a mock camera.
+//! last catalogue and the transfer jobs running on it. Knows nothing about Tauri or settings,
+//! so it is tested with a mock camera.
+//!
+//! A catalogue streams: the files the camera reports join the file index as soon as their
+//! items go to the UI, so a photo can be viewed, copied, moved, deleted or cropped before the
+//! rest of the camera has been read. With a cache for listings, each storage's listing is
+//! saved and reused on the next connection when the camera shows nothing changed.
+//!
+//! Hotplug: a camera that has just appeared on USB is reported once it has stayed for
+//! [`CAMERA_SETTLE`], since some re-enumerate straight after they are plugged in.
 //!
 //! Locking rule: the connection lock is held only to read or swap fields, never across camera
 //! I/O. A slow download therefore never holds up a disconnect, and the watched camera can drop
 //! a lost connection from inside the call that noticed it.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{hash_map, HashMap, HashSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
-use openptp_core::camera::{Camera, ChunkSink, ProgressFn};
-use openptp_core::catalog;
+use futures::future::BoxFuture;
+use openptp_core::cache::Cache;
+use openptp_core::camera::{Camera, ChunkSink, ListRequest, ListSink, ProgressFn};
+use openptp_core::catalog::{self, CatalogStream};
 use openptp_core::model::{
-    CameraDetails, CameraFile, CameraSummary, Catalog, CatalogOptions, StorageSummary,
+    CameraDetails, CameraFile, CameraSummary, Catalog, CatalogOptions, CatalogProgress, PhotoItem,
+    StorageSummary,
 };
 use openptp_core::{CancelToken, CoreError, CoreResult, ErrorKind};
 use tokio::sync::RwLock;
@@ -32,6 +43,14 @@ pub const UNKNOWN_FILES: &str = "Some photos are no longer on the camera. Refres
 /// How long closing a connection on purpose waits for its transfers to stop at a chunk
 /// boundary before ending the session anyway.
 const JOB_STOP_WAIT: Duration = Duration::from_secs(5);
+
+/// A camera that has just appeared on USB is reported to the UI once it has stayed on the bus
+/// this long, with no camera coming or going meanwhile. Device note: a Ricoh GR IV dropped
+/// off the bus 150 ms after it was first connected and came back 17 s later.
+pub const CAMERA_SETTLE: Duration = Duration::from_millis(1_500);
+
+/// Lists the cameras on USB, again whenever asked.
+type Lister = Arc<dyn Fn() -> BoxFuture<'static, CoreResult<Vec<CameraSummary>>> + Send + Sync>;
 
 /// The open camera and everything known about it.
 struct Connection {
@@ -112,11 +131,26 @@ struct Inner {
     catalogue: tokio::sync::Mutex<()>,
     /// Serialises hotplug refreshes, so camera lists reach the UI in the order they were read.
     hotplug: tokio::sync::Mutex<()>,
+    /// Cameras on USB that may still be settling.
+    arrivals: Mutex<Arrivals>,
+    /// Where listings are saved for the next connection; `None` reads every camera in full.
+    listings: Option<Arc<Cache>>,
     events: EventSink,
 }
 
 impl CameraLink {
+    /// A link that reads every camera in full each time it is catalogued.
     pub fn new(events: EventSink) -> CameraLink {
+        CameraLink::build(events, None)
+    }
+
+    /// A link that saves each storage's listing in `cache` and uses it on the next connection
+    /// while the camera lists exactly the same objects with the same free space.
+    pub fn saving_listings(events: EventSink, cache: Arc<Cache>) -> CameraLink {
+        CameraLink::build(events, Some(cache))
+    }
+
+    fn build(events: EventSink, listings: Option<Arc<Cache>>) -> CameraLink {
         CameraLink {
             inner: Arc::new(Inner {
                 connection: RwLock::new(None),
@@ -126,6 +160,8 @@ impl CameraLink {
                 lifecycle: tokio::sync::Mutex::new(()),
                 catalogue: tokio::sync::Mutex::new(()),
                 hotplug: tokio::sync::Mutex::new(()),
+                arrivals: Mutex::new(Arrivals::default()),
+                listings,
                 events,
             }),
         }
@@ -334,6 +370,10 @@ impl CameraLink {
     /// has gone. Files deleted or moved while the camera was being read stay out, even when
     /// the camera listed them first. The catalogue's `storages` are all of the camera's, with
     /// fresh free space.
+    ///
+    /// While the camera is read, `progress` gets the items completed so far (see
+    /// `CatalogStream`), each of whose files is in the index before its message is sent, so
+    /// commands and media URLs work for it at once.
     pub async fn load_catalog(
         &self,
         storage_ids: &[u32],
@@ -357,9 +397,21 @@ impl CameraLink {
         let mut details = conn.camera.details().await?;
         details.session = conn.session;
         let storages = select_storages(&details.storages, storage_ids)?;
+        let opts = CatalogOptions {
+            pair_raw_jpeg: scope.pair_raw_jpeg,
+        };
+        let streamer = Streamer {
+            link: self,
+            session: conn.session,
+            opts,
+            stream: Mutex::new(CatalogStream::new(opts, Instant::now())),
+            sending: tokio::sync::Mutex::new(()),
+            progress,
+        };
         let mut files = Vec::new();
         for storage in &storages {
-            let listed = conn.camera.list_files(storage.id, progress).await?;
+            let saved = self.inner.listings.as_deref();
+            let listed = streamer.list(conn.camera.as_ref(), storage, saved).await?;
             debug!(
                 storage = format_args!("{:#010x}", storage.id),
                 files = listed.len(),
@@ -387,12 +439,7 @@ impl CameraLink {
                 .extend(files.iter().map(|f| (f.handle, f.clone())));
             current.details = details.clone();
         }
-        let items = catalog::build_items(
-            &files,
-            CatalogOptions {
-                pair_raw_jpeg: scope.pair_raw_jpeg,
-            },
-        );
+        let items = catalog::build_items(&files, opts);
         let file_count = u32::try_from(files.len()).unwrap_or(u32::MAX);
         info!(
             session = conn.session,
@@ -410,17 +457,89 @@ impl CameraLink {
         })
     }
 
+    /// Put streamed items' files in the index of `session` and return the items to send:
+    /// files deleted or moved since the load began are left out, an item left with none is
+    /// dropped and one left with some is grouped again. Nothing is sent for a connection
+    /// that has been replaced.
+    async fn index_streamed(
+        &self,
+        session: u64,
+        items: Vec<PhotoItem>,
+        opts: CatalogOptions,
+    ) -> Vec<PhotoItem> {
+        let mut slot = self.inner.connection.write().await;
+        let Some(conn) = slot.as_mut().filter(|conn| conn.session == session) else {
+            return Vec::new();
+        };
+        let mut kept = Vec::with_capacity(items.len());
+        let mut regroup = Vec::new();
+        for item in items {
+            if item
+                .files
+                .iter()
+                .any(|f| conn.forgotten.contains(&f.handle))
+            {
+                regroup.extend(
+                    item.files
+                        .into_iter()
+                        .filter(|f| !conn.forgotten.contains(&f.handle)),
+                );
+            } else {
+                kept.push(item);
+            }
+        }
+        if !regroup.is_empty() {
+            kept.extend(catalog::build_items(&regroup, opts));
+            catalog::sort_items(&mut kept);
+        }
+        for file in kept.iter().flat_map(|item| item.files.iter()) {
+            conn.files.insert(file.handle, file.clone());
+        }
+        kept
+    }
+
     // -----------------------------------------------------------------------------------------
     // Hotplug and lost cameras
     // -----------------------------------------------------------------------------------------
 
-    /// After a USB change: list cameras with `list`, tell the UI, and drop the connection if
-    /// its (non-demo) camera is no longer on the bus.
+    /// After a USB change: list cameras with `list`, tell the UI about those that have
+    /// settled, and drop the connection if its (non-demo) camera is no longer on the bus.
+    ///
+    /// A camera that has just appeared is held back until it has stayed for
+    /// [`CAMERA_SETTLE`] with no camera coming or going meanwhile (every USB change starts the
+    /// wait again); the cameras are listed again with `list` when it is up.
     pub async fn refresh_cameras<F, Fut>(&self, list: F)
     where
-        F: FnOnce() -> Fut,
-        Fut: Future<Output = CoreResult<Vec<CameraSummary>>>,
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = CoreResult<Vec<CameraSummary>>> + Send + 'static,
     {
+        self.refresh(lister(list), true).await;
+    }
+
+    /// The cameras on USB the UI may show now: those that have settled (see
+    /// [`Self::refresh_cameras`]). One held back is announced with a `cameras-changed` event
+    /// once it has settled.
+    pub async fn settled_cameras<F, Fut>(&self, list: F) -> CoreResult<Vec<CameraSummary>>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = CoreResult<Vec<CameraSummary>>> + Send + 'static,
+    {
+        let list = lister(list);
+        let cameras = list().await?;
+        let keep = self.connected_usb_camera().await;
+        let (settled, wait) = self.lock_arrivals().settle(
+            &cameras,
+            tokio::time::Instant::now(),
+            keep.as_deref(),
+            false,
+        );
+        if let Some(wait) = wait {
+            self.recheck_after(wait, list);
+        }
+        Ok(settled)
+    }
+
+    async fn refresh(&self, list: Lister, usb_changed: bool) {
         let _hotplug = self.inner.hotplug.lock().await;
         // Only a connection that existed before the listing can be judged by it: a camera
         // that was mid-reset while being connected may be missing from an older list.
@@ -436,11 +555,66 @@ impl CameraLink {
                 return;
             }
         };
-        debug!(cameras = cameras.len(), "the camera list changed");
-        self.emit(AppEvent::CamerasChanged(cameras.clone()));
+        let keep = self.connected_usb_camera().await;
+        let (settled, wait) = self.lock_arrivals().settle(
+            &cameras,
+            tokio::time::Instant::now(),
+            keep.as_deref(),
+            usb_changed,
+        );
+        debug!(
+            cameras = cameras.len(),
+            settled = settled.len(),
+            "the camera list changed"
+        );
+        self.emit(AppEvent::CamerasChanged(settled));
         if let Some(session) = listed_for {
             self.drop_if_unplugged(session, &cameras).await;
         }
+        if let Some(wait) = wait {
+            self.recheck_after(wait, list);
+        }
+    }
+
+    /// Look at the cameras again in `wait`, unless a look is already due.
+    fn recheck_after(&self, wait: Duration, list: Lister) {
+        if std::mem::replace(&mut self.lock_arrivals().recheck_due, true) {
+            return;
+        }
+        debug!(
+            wait_ms = wait.as_millis() as u64,
+            "a camera has just appeared; reporting it once it has settled"
+        );
+        let link = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            link.lock_arrivals().recheck_due = false;
+            link.refresh_boxed(list).await;
+        });
+    }
+
+    /// A re-check as a boxed future, so the task that runs it has a type of its own.
+    fn refresh_boxed(self, list: Lister) -> BoxFuture<'static, ()> {
+        Box::pin(async move { self.refresh(list, false).await })
+    }
+
+    /// The id of the connected camera, unless it's the demo camera.
+    async fn connected_usb_camera(&self) -> Option<String> {
+        self.inner
+            .connection
+            .read()
+            .await
+            .as_ref()
+            .map(|conn| &conn.details.summary)
+            .filter(|summary| !summary.is_demo)
+            .map(|summary| summary.id.clone())
+    }
+
+    fn lock_arrivals(&self) -> MutexGuard<'_, Arrivals> {
+        self.inner
+            .arrivals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     async fn drop_if_unplugged(&self, session: u64, cameras: &[CameraSummary]) {
@@ -636,6 +810,159 @@ fn session_seed() -> u64 {
         .unwrap_or(0)
 }
 
+fn lister<F, Fut>(list: F) -> Lister
+where
+    F: Fn() -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = CoreResult<Vec<CameraSummary>>> + Send + 'static,
+{
+    Arc::new(move || Box::pin(list()))
+}
+
+/// Which cameras on USB have settled.
+#[derive(Debug, Default)]
+struct Arrivals {
+    /// Every camera in the latest listing, by id: when it appeared, or `None` once it has
+    /// settled (or was there before OpenPTP first looked).
+    seen: HashMap<String, Option<tokio::time::Instant>>,
+    /// A listing has been made: cameras that turn up from now on are new arrivals.
+    primed: bool,
+    /// A re-check is scheduled.
+    recheck_due: bool,
+}
+
+impl Arrivals {
+    /// The cameras of `listed` to report at `now`, and how long until the next one held back
+    /// settles. The connected camera (`keep`) is never held back. With `usb_changed` every
+    /// camera still waiting starts its wait again, since the bus has just changed.
+    fn settle(
+        &mut self,
+        listed: &[CameraSummary],
+        now: tokio::time::Instant,
+        keep: Option<&str>,
+        usb_changed: bool,
+    ) -> (Vec<CameraSummary>, Option<Duration>) {
+        let primed = std::mem::replace(&mut self.primed, true);
+        // A camera that left starts from scratch when it comes back.
+        self.seen
+            .retain(|id, _| listed.iter().any(|camera| camera.id == *id));
+        let mut settled = Vec::with_capacity(listed.len());
+        let mut wait: Option<Duration> = None;
+        for camera in listed {
+            let since = match self.seen.entry(camera.id.clone()) {
+                hash_map::Entry::Vacant(entry) => entry.insert(primed.then_some(now)),
+                hash_map::Entry::Occupied(entry) => {
+                    let since = entry.into_mut();
+                    if usb_changed && since.is_some() {
+                        *since = Some(now);
+                    }
+                    since
+                }
+            };
+            if keep == Some(camera.id.as_str()) {
+                *since = None;
+            }
+            if let Some(arrived) = *since {
+                let waited = now.saturating_duration_since(arrived);
+                if waited < CAMERA_SETTLE {
+                    let left = CAMERA_SETTLE - waited;
+                    wait = Some(wait.map_or(left, |sooner| sooner.min(left)));
+                    continue;
+                }
+                *since = None;
+            }
+            settled.push(camera.clone());
+        }
+        (settled, wait)
+    }
+}
+
+/// Passes what a storage listing reports on to the UI as it comes: progress, and the items
+/// completed since the last message, whose files join the file index first.
+struct Streamer<'a> {
+    link: &'a CameraLink,
+    session: u64,
+    opts: CatalogOptions,
+    stream: Mutex<CatalogStream>,
+    /// Held while messages are made and sent, so they reach the UI in order.
+    sending: tokio::sync::Mutex<()>,
+    progress: ProgressFn<'a>,
+}
+
+/// How often the items released while a walk is busy elsewhere are looked at.
+const STREAM_TICK: Duration = Duration::from_millis(100);
+
+impl Streamer<'_> {
+    /// List `storage` on `camera`, sending the items whose batch is due every [`STREAM_TICK`]
+    /// even while the camera is busy with something else, then everything still held back.
+    async fn list(
+        &self,
+        camera: &dyn Camera,
+        storage: &StorageSummary,
+        saved: Option<&Cache>,
+    ) -> CoreResult<Vec<CameraFile>> {
+        let request = ListRequest {
+            sink: self,
+            saved,
+            free_bytes: storage.free_bytes,
+        };
+        let listed = tokio::sync::Notify::new();
+        let listing = async {
+            let result = camera.list_storage(storage.id, &request).await;
+            listed.notify_one();
+            result
+        };
+        let ticker = async {
+            loop {
+                tokio::select! {
+                    () = tokio::time::sleep(STREAM_TICK) => self.tick().await,
+                    () = listed.notified() => break,
+                }
+            }
+        };
+        let (result, ()) = tokio::join!(listing, ticker);
+        let files = result?;
+        self.relay(|stream, now| stream.finish(now)).await;
+        Ok(files)
+    }
+
+    async fn tick(&self) {
+        self.relay(|stream, now| stream.tick(now)).await;
+    }
+
+    /// Make messages with `make` and send them, in order with any others.
+    async fn relay(&self, make: impl FnOnce(&mut CatalogStream, Instant) -> Vec<CatalogProgress>) {
+        let _sending = self.sending.lock().await;
+        let messages = make(&mut self.lock(), Instant::now());
+        for mut message in messages {
+            if !message.new_items.is_empty() {
+                let items = std::mem::take(&mut message.new_items);
+                message.new_items = self
+                    .link
+                    .index_streamed(self.session, items, self.opts)
+                    .await;
+            }
+            (self.progress)(message);
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, CatalogStream> {
+        self.stream.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[async_trait]
+impl ListSink for Streamer<'_> {
+    async fn progress(&self, progress: CatalogProgress) {
+        self.relay(|stream, now| stream.progress(progress, now))
+            .await;
+    }
+
+    async fn files(&self, files: Vec<CameraFile>, from_cache: bool) {
+        self.relay(|stream, now| stream.files(files, from_cache, now))
+            .await;
+    }
+}
+
 /// The connected camera as the rest of the app sees it: every call is passed through, and a
 /// `Disconnected` failure drops the connection it belongs to before the error goes back to
 /// the caller. This covers media, transfers and edits alike, including failures they only
@@ -673,12 +1000,12 @@ impl Camera for WatchedCamera {
         self.watch(self.inner.details().await).await
     }
 
-    async fn list_files(
+    async fn list_storage(
         &self,
         storage_id: u32,
-        progress: ProgressFn<'_>,
+        request: &ListRequest<'_>,
     ) -> CoreResult<Vec<CameraFile>> {
-        self.watch(self.inner.list_files(storage_id, progress).await)
+        self.watch(self.inner.list_storage(storage_id, request).await)
             .await
     }
 
@@ -702,8 +1029,8 @@ impl Camera for WatchedCamera {
             .await
     }
 
-    async fn delete(&self, handle: u32) -> CoreResult<()> {
-        self.watch(self.inner.delete(handle).await).await
+    async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
+        self.watch(self.inner.delete(file).await).await
     }
 
     async fn close(&self) -> CoreResult<()> {

@@ -409,6 +409,60 @@ async fn demo_camera_end_to_end() {
     state.shutdown().await;
 }
 
+/// What `load_catalog` streamed, and the catalogue it returned.
+async fn load_streamed(state: &AppState) -> (Vec<CatalogProgress>, Vec<PhotoItem>) {
+    let streamed = Mutex::new(Vec::new());
+    let catalog = state
+        .load_catalog(&[], &|p: CatalogProgress| streamed.lock().unwrap().push(p))
+        .await
+        .unwrap();
+    (streamed.into_inner().unwrap(), catalog.items)
+}
+
+#[tokio::test]
+async fn the_demo_camera_streams_its_items_and_reuses_its_listing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (events, _) = recorder();
+    let state = AppState::new(AppPaths::under(tmp.path()), Settings::default(), events).unwrap();
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+
+    // Every item reaches the UI while the camera is read, paired as the catalogue pairs it.
+    let (messages, items) = load_streamed(&state).await;
+    let mut streamed: Vec<PhotoItem> = messages.iter().flat_map(|m| m.new_items.clone()).collect();
+    openptp_core::catalog::sort_items(&mut streamed);
+    assert_eq!(streamed, items);
+    assert!(messages.iter().all(|m| !m.from_cache));
+    assert!(messages.iter().all(|m| m.total.is_some()));
+
+    // Connected again with nothing changed: the saved listing goes out at once.
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    let (messages, again) = load_streamed(&state).await;
+    assert_eq!(again, items);
+    let with_items: Vec<&CatalogProgress> = messages
+        .iter()
+        .filter(|m| !m.new_items.is_empty())
+        .collect();
+    assert_eq!(with_items.len(), 2, "one message per storage");
+    assert!(with_items.iter().all(|m| m.from_cache));
+
+    // Deleting a photo changes what the camera lists: the next connection reads it afresh.
+    let gone = deletable_jpegs(&again)[0].primary;
+    assert_eq!(state.delete_files(&[gone]).await.unwrap().deleted, [gone]);
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    let (messages, after) = load_streamed(&state).await;
+    assert_eq!(after.len(), items.len() - 1);
+    let internal = again
+        .iter()
+        .find(|item| item.primary == gone)
+        .unwrap()
+        .storage_id;
+    assert!(messages
+        .iter()
+        .filter(|m| m.storage_id == internal)
+        .all(|m| !m.from_cache));
+    state.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_self_test_only_ever_uses_the_demo_camera() {
     let tmp = tempfile::tempdir().unwrap();

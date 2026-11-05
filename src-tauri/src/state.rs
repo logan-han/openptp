@@ -28,7 +28,7 @@ use tracing::{debug, info, warn};
 use crate::events::EventSink;
 use crate::{logging, system};
 
-pub use link::{CameraLink, CatalogScope, Connected, UNKNOWN_FILES};
+pub use link::{CameraLink, CatalogScope, Connected, CAMERA_SETTLE, UNKNOWN_FILES};
 
 /// Startup prune: cached thumbnails, previews and originals untouched for this long go.
 pub const CACHE_MAX_AGE_DAYS: u64 = 30;
@@ -116,13 +116,14 @@ impl AppState {
     pub fn new(paths: AppPaths, settings: Settings, events: EventSink) -> CoreResult<AppState> {
         let cache = Arc::new(Cache::new(paths.media_cache_dir())?);
         let media = Arc::new(MediaService::new(Arc::clone(&cache)));
+        let link = CameraLink::saving_listings(events, Arc::clone(&cache));
         Ok(AppState {
             paths,
             settings: RwLock::new(settings),
             settings_writes: tokio::sync::Mutex::new(()),
             cache,
             media,
-            link: CameraLink::new(events),
+            link,
             hotplug: Mutex::new(None),
             os: tokio::sync::OnceCell::new(),
             demo_only: false,
@@ -171,11 +172,13 @@ impl AppState {
     // -----------------------------------------------------------------------------------------
 
     /// Real cameras on USB (never the demo camera; none at all with [`Self::only_demo_camera`]).
+    /// One that has only just appeared is left out until it has settled (`CAMERA_SETTLE`),
+    /// and announced with a `cameras-changed` event then.
     pub async fn list_cameras(&self) -> CoreResult<Vec<CameraSummary>> {
         if self.demo_only {
             return Ok(Vec::new());
         }
-        list_usb_cameras().await
+        self.link.settled_cameras(list_usb_cameras).await
     }
 
     /// Connect to `id` (a `CameraSummary::id` or "demo"), closing any current connection.

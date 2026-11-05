@@ -435,15 +435,19 @@ async fn progress_is_reported_for_every_folder() {
         .unwrap();
     let events = events.into_inner().unwrap();
 
+    // Newest (highest handle) first, as on a camera.
     let folders: Vec<&str> = events
         .iter()
         .filter_map(|e| e.current_folder.as_deref())
         .collect();
     assert_eq!(
         folders,
-        vec!["DCIM", "DCIM/100MEDIA", "DCIM/101MEDIA", "MISC"]
+        vec!["MISC", "DCIM/101MEDIA", "DCIM/100MEDIA", "DCIM"]
     );
     assert!(events.iter().all(|e| e.storage_id == INTERNAL));
+    assert!(events
+        .iter()
+        .all(|e| e.total == Some(files.len() as u32 + 4)));
     assert!(events
         .windows(2)
         .all(|w| w[0].scanned <= w[1].scanned && w[0].folders_scanned <= w[1].folders_scanned));
@@ -561,7 +565,7 @@ async fn free_space_is_read_again_on_every_call() {
     let dng = cam
         .handle_of("Internal memory/DCIM/100MEDIA/IMG_0001.DNG")
         .unwrap();
-    cam.delete(dng).await.unwrap();
+    cam.delete(&cam.file(dng).unwrap()).await.unwrap();
     assert_eq!(free(&cam.details().await.unwrap()), before + 3000);
 }
 
@@ -642,7 +646,7 @@ async fn closing_makes_every_call_fail_with_not_connected() {
             .map(|_| ())
             .unwrap_err()
             .kind,
-        cam.delete(jpeg).await.unwrap_err().kind,
+        cam.delete(&cam.file(jpeg).unwrap()).await.unwrap_err().kind,
     ];
     assert!(
         kinds.iter().all(|&k| k == ErrorKind::NotConnected),
@@ -722,7 +726,7 @@ async fn a_simulated_disconnect_fails_calls_until_closed() {
         ErrorKind::Disconnected
     );
     assert_eq!(
-        cam.delete(jpeg).await.unwrap_err().kind,
+        cam.delete(&cam.file(jpeg).unwrap()).await.unwrap_err().kind,
         ErrorKind::Disconnected
     );
 
