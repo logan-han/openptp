@@ -5,7 +5,9 @@
 #   generate.mjs           builds the SVGs below (Node built-ins only); change the design here
 #   app-icon.svg           macOS master on the Big Sur grid (824 px tile, 100 px margins)
 #   app-icon-linux.svg     the same art with the tile at about 90% of the canvas, for Linux
-#   OpenPTP.icon/          Icon Composer document for macOS 26 and later (layers in Assets/)
+#   OpenPTP.icon/          draft Icon Composer document for macOS 26 and later (layers in
+#                          Assets/); not bundled yet, because actool rejects it, so it needs
+#                          re-saving in Apple's Icon Composer before it goes in bundle.icon
 #   openptp-symbolic.svg   one-colour GNOME symbolic icon, drawn by hand on the 16 px grid
 #
 # Steps:
@@ -13,9 +15,9 @@
 #      in OpenPTP.icon/Assets/.
 #   2. Runs `tauri icon` on app-icon.svg (the Tauri CLI renders SVGs with resvg, so nothing
 #      beyond `pnpm install` is needed) and keeps icon.icns, the macOS app icon, plus its
-#      1024 px image as packaging/icon/app-icon-1024.png for the README. macOS 26 and later
-#      show OpenPTP.icon instead, which the bundler compiles into Assets.car when Xcode 26 or
-#      later is installed; icon.icns stays as the icon for older macOS.
+#      1024 px image as packaging/icon/app-icon-1024.png for the README. icon.icns is the icon
+#      on every macOS version; it follows the Big Sur grid, so macOS 26 and later show it
+#      without a frame.
 #   3. Runs `tauri icon` on app-icon-linux.svg and keeps the PNGs that the .deb, .rpm and
 #      AppImage install under /usr/share/icons/hicolor (32x32, 64x64, 128x128, 128x128@2x and
 #      icon.png at 512, which is also the window icon), plus icon.ico.
