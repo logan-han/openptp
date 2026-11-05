@@ -7,9 +7,13 @@
 //! one object, whatever the camera advertises, then checks whether the object is gone. It refuses
 //! to delete unless exactly one object matches. --initiator first writes the MTP Session Initiator
 //! Version Info property (0xD406), which Windows sets on connect, and shows whether the camera's
-//! advertised operations change. --proplist times GetObjectPropList (read-only).
+//! advertised operations change. --proplist times GetObjectPropList (read-only). --windows-like
+//! first does what Windows does at enumeration (reads the Microsoft OS string descriptor 0xEE and,
+//! when present, the Extended Compat ID), then sets the session initiator as Windows does.
 
 use std::process::ExitCode;
+
+use nusb::MaybeFuture;
 use std::time::{Duration, Instant};
 
 use mtp_rs::ptp::{
@@ -25,7 +29,10 @@ struct Args {
     delete: bool,
     initiator: Option<String>,
     proplist: bool,
+    windows_like: bool,
 }
+
+const WINDOWS_INITIATOR: &str = "Windows/10.0.26100 MTPClassDriver/10.0.26100.1";
 
 fn parse_args() -> Result<Args, String> {
     let mut raw = std::env::args().skip(1);
@@ -34,6 +41,7 @@ fn parse_args() -> Result<Args, String> {
         delete: false,
         initiator: None,
         proplist: false,
+        windows_like: false,
     };
     while let Some(arg) = raw.next() {
         match arg.as_str() {
@@ -41,6 +49,7 @@ fn parse_args() -> Result<Args, String> {
             "--delete" => args.delete = true,
             "--initiator" => args.initiator = Some(raw.next().ok_or("--initiator needs text")?),
             "--proplist" => args.proplist = true,
+            "--windows-like" => args.windows_like = true,
             other => return Err(format!("unknown option {other:?}")),
         }
     }
@@ -112,6 +121,9 @@ async fn run(args: &Args) -> Result<(), String> {
         .iter()
         .find(|d| d.vendor_id == 0x25fb)
         .unwrap_or(&devices[0]);
+    if args.windows_like {
+        os_descriptor_handshake(pick.vendor_id, pick.product_id).await;
+    }
     let device = PtpDevice::open_by_location_with_timeout(pick.location_id, Duration::from_secs(10))
         .await
         .map_err(|e| {
@@ -138,7 +150,11 @@ async fn run(args: &Args) -> Result<(), String> {
         proplist_test(&session, target.0).await;
     }
 
-    if let Some(text) = &args.initiator {
+    let initiator = args
+        .initiator
+        .clone()
+        .or_else(|| args.windows_like.then(|| WINDOWS_INITIATOR.to_string()));
+    if let Some(text) = &initiator {
         initiator_test(&session, text).await;
     }
 
@@ -228,7 +244,19 @@ async fn find_target(session: &PtpSession, name: &str) -> Result<(u32, ObjectInf
         );
         let started = Instant::now();
         for (i, handle) in handles.iter().enumerate() {
-            match session.get_object_info(*handle).await {
+            let read = session.get_object_info(*handle).await;
+            if i < 6 {
+                if let Ok(info) = &read {
+                    println!(
+                        "  Newest #{}: {} ({} bytes, created {:?})",
+                        i + 1,
+                        info.filename,
+                        info.size,
+                        info.created
+                    );
+                }
+            }
+            match read {
                 Ok(info) if info.filename.eq_ignore_ascii_case(name) => {
                     println!(
                         "  Match: handle {:#010X}, {} bytes, created {:?}, protection {:?}, parent {:#010X}, format {:?}",
@@ -315,5 +343,77 @@ async fn initiator_test(session: &PtpSession, text: &str) {
             info.operations_supported.len()
         ),
         Err(e) => println!("  Re-reading DeviceInfo: {}", describe(&e)),
+    }
+}
+
+/// What Windows does when a device enumerates: read string descriptor 0xEE ("MSFT100" plus a
+/// vendor request code) and, if present, ask for the Extended Compat ID (wIndex 4). Read-only.
+async fn os_descriptor_handshake(vendor_id: u16, product_id: u16) {
+    println!("\nMicrosoft OS descriptor handshake (read-only)");
+    let found = match nusb::list_devices().wait() {
+        Ok(mut devices) => {
+            devices.find(|d| d.vendor_id() == vendor_id && d.product_id() == product_id)
+        }
+        Err(e) => {
+            println!("  Listing USB devices: {e}");
+            return;
+        }
+    };
+    let Some(info) = found else {
+        println!("  The camera isn't listed by nusb");
+        return;
+    };
+    let device = match info.open().wait() {
+        Ok(device) => device,
+        Err(e) => {
+            println!("  Opening the device: {e}");
+            return;
+        }
+    };
+    let raw = match device
+        .get_descriptor(0x03, 0xEE, 0, Duration::from_secs(2))
+        .wait()
+    {
+        Ok(raw) => raw,
+        Err(e) => {
+            println!("  String descriptor 0xEE: not provided ({e})");
+            return;
+        }
+    };
+    println!("  String descriptor 0xEE: {raw:02X?}");
+    if raw.len() < 18 || raw[2..16] != *b"M\0S\0F\0T\x001\x000\x000\0" {
+        println!("  Not a Microsoft OS descriptor");
+        return;
+    }
+    let vendor_code = raw[16];
+    println!("  MSFT100 signature, vendor request code {vendor_code:#04X}");
+    for (index, what) in [
+        (0x0004u16, "Extended Compat ID"),
+        (0x0005u16, "Extended Properties"),
+    ] {
+        let request = nusb::transfer::ControlIn {
+            control_type: nusb::transfer::ControlType::Vendor,
+            recipient: nusb::transfer::Recipient::Device,
+            request: vendor_code,
+            value: 0,
+            index,
+            length: 256,
+        };
+        match device.control_in(request, Duration::from_secs(2)).wait() {
+            Ok(data) => {
+                let ascii: String = data
+                    .iter()
+                    .map(|b| {
+                        if b.is_ascii_graphic() {
+                            *b as char
+                        } else {
+                            '.'
+                        }
+                    })
+                    .collect();
+                println!("  {what}: {} bytes {ascii}", data.len());
+            }
+            Err(e) => println!("  {what}: {e}"),
+        }
     }
 }
