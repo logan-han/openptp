@@ -1,8 +1,8 @@
 /** Neighbouring thumbnails under the photo; the current one stays in the middle. */
-import { Film, ImageOff } from "lucide-react";
+import { Check, Film, ImageOff } from "lucide-react";
 import { memo, useState } from "react";
 
-import type { Mark, PhotoItem } from "../../lib/types";
+import type { PhotoItem } from "../../lib/types";
 import { formatPosition } from "./format";
 import { thumbnailSrc } from "./media";
 
@@ -15,11 +15,12 @@ export interface FilmstripProps {
   items: PhotoItem[];
   index: number;
   session: number;
-  marks: Record<string, Mark>;
+  /** The selected photos, which carry the grid's tick here too. */
+  selected: ReadonlySet<string>;
   onNavigate(index: number): void;
 }
 
-export const Filmstrip = memo(function Filmstrip({ items, index, session, marks, onNavigate }: FilmstripProps) {
+export const Filmstrip = memo(function Filmstrip({ items, index, session, selected, onNavigate }: FilmstripProps) {
   const [failed, setFailed] = useState<ReadonlySet<string>>(() => new Set());
   const start = Math.max(0, index - FILMSTRIP_RADIUS);
   const end = Math.min(items.length, index + FILMSTRIP_RADIUS + 1);
@@ -31,7 +32,7 @@ export const Filmstrip = memo(function Filmstrip({ items, index, session, marks,
         {items.slice(start, end).map((it, k) => {
           const i = start + k;
           const offset = i - index;
-          const mark = marks[it.id];
+          const isSelected = selected.has(it.id);
           return (
             <button
               key={it.id}
@@ -40,9 +41,9 @@ export const Filmstrip = memo(function Filmstrip({ items, index, session, marks,
               className="pv-strip-thumb"
               style={{ transform: `translateX(${offset * SLOT}px)` }}
               data-current={offset === 0 || undefined}
-              data-mark={mark}
+              data-selected={isSelected || undefined}
               aria-current={offset === 0 ? "true" : undefined}
-              aria-label={`${it.baseName}, ${formatPosition(i, total)}${mark ? `, ${mark === "pick" ? "picked" : "rejected"}` : ""}`}
+              aria-label={`${it.baseName}, ${formatPosition(i, total)}${isSelected ? ", selected" : ""}`}
               onClick={() => onNavigate(i)}
             >
               {failed.has(it.id) ? (
@@ -62,6 +63,11 @@ export const Filmstrip = memo(function Filmstrip({ items, index, session, marks,
               {it.kind === "video" && !failed.has(it.id) ? (
                 <span className="pv-strip-badge" aria-hidden="true">
                   <Film size={12} />
+                </span>
+              ) : null}
+              {isSelected ? (
+                <span className="pv-strip-check" aria-hidden="true">
+                  <Check size={10} strokeWidth={3} />
                 </span>
               ) : null}
             </button>

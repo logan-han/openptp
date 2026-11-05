@@ -58,7 +58,7 @@ src/
   lib/types.ts        TS mirror of model.rs/settings.rs
   lib/backend/        Backend interface; tauri.ts (real) and mock.ts (in-browser fake)
   lib/api.ts          picks the backend
-  store/              one zustand store; pure logic (filters, selection, marks) in store/logic/
+  store/              one zustand store; pure logic (filters, selection, streamed shots, progress) in store/logic/
   components/connect/ connect screen and its error panels
   components/main/    title bar, filter bar, action bar (grid/ holds the virtualised grid)
   components/panels/  transfer panel and toasts (dialogs/ holds settings, diagnostics, shortcuts)
@@ -78,6 +78,9 @@ e2e/                  Playwright tests against the mock backend
 - **Updates**: `app_info` resolves with `{version, package, updatesOff}`: `package` is the release package this copy runs from (`app`, `appimage`, `deb`, `rpm`, or null for a build from source) and `updatesOff` why it doesn't update itself (`selfTest`, `development`, `flatpak`, `unpackaged`, or null). Only when it is null is `tauri-plugin-updater` registered; the UI then uses its `check` and `downloadAndInstall` and restarts with `tauri-plugin-process`. `log_update_problem(stage, problem)` writes what went wrong to the log. See [Updates](#updates).
 - **Streaming**: `load_catalog` and `start_transfer` take a Tauri `Channel` for progress.
 - **Catalogue**: `load_catalog([])` lists every media storage; the UI asks for a hidden storage (one that holds no photos, such as a read-only licence store) by id when it is opened. `Catalog.storages` always lists every storage with fresh free space. The app keeps the files of the latest listing of each storage, so commands and media URLs work for every tile the UI shows.
+- **Streaming the catalogue**: each `CatalogProgress` carries, besides `scanned`, `total` (the objects the camera listed for that storage, once known), `newItems` (the shots completed since the previous message, newest first, empty when none; a RAW+JPEG pair only once both files are known) and `fromCache` (those shots come from the reconnect cache, before the camera has been checked again). The UI shows streamed shots straight away and lets people view, select, copy, move, delete and crop them while the rest loads. The `Catalog` that `load_catalog` resolves with stays authoritative: it replaces what streamed in, except handles deleted or moved while the load ran, which never come back. Shots from the cache can be viewed and selected but not copied, moved, deleted or cropped until the camera has confirmed them (a later message with `fromCache` false, or the `Catalog`); the UI says "Checking for changes…" meanwhile. The UI treats a message without the three fields as having none.
+- **Selection**: the one way to choose photos (the tick on a tile, Cmd/Ctrl-click, Shift-click, the arrow keys, S in the viewer). A selection that only follows the focus (a plain click or an arrow key, as in Finder) is put aside while the viewer is open, so the viewer starts with nothing selected; when it closes, the grid keeps what was selected there, or selects the photo shown when nothing was. Earlier versions kept pick and reject marks in localStorage (`openptp.marks.v1`, `openptp.marks.v2`); the store deletes those keys when it starts.
+- **A camera that goes away straight after connecting**: within 3 s of a connect, the UI shows "Waiting for the camera…" instead of an error and connects to it again when it comes back (by id, or by serial on another port), once per episode. One that never left the camera list gets one more try after 3 s.
 - **Failures**: `FileFailure` carries `kind`, `message` and `detail` like `CoreError`. `TransferOutcome.failures` explains every `failed` and every `copiedNotDeleted` file.
 - **Media URLs**: `openptp://localhost/<session>/thumb/<handle>?v=<cache buster>` and `.../preview/...` (`http://openptp.localhost/...` on webviews that need it). Session numbers start from the Unix time in milliseconds and go up on every connect, so URLs never repeat across connects or launches and the webview never shows a stale image. `v` (the UI uses `<size>-<filename>`) is opaque: it is never parsed or validated, and the viewer appends `~retryN` to force a fresh request.
   - 200 `image/jpeg` with `Cache-Control: max-age=31536000, immutable`.
@@ -104,7 +107,10 @@ What every camera gets, whatever its make. The [device notes](#device-notes-rico
 
 The camera OpenPTP was developed against, from libgphoto2 PRs #1305/#1306 and libmtp #392, with two notes on the GR III. The rules in [Talking to cameras](#talking-to-cameras) cover each quirk.
 
-- USB `25fb:2123`, one interface, class 06/01/01 (Still Image), bulk OUT 0x01, bulk IN 0x81, interrupt IN 0x82, 512-byte packets (USB 2.0 High Speed). Firmware 1.11 seen in the field.
+- USB `25fb:2123`, one interface, class 06/01/01 (Still Image), bulk OUT 0x01, bulk IN 0x81, interrupt IN 0x82, 512-byte packets (USB 2.0 High Speed). Firmware 1.11 and 1.20 seen in the field.
+- **Firmware 1.20, first test with OpenPTP** (1,354 files in internal memory): the camera **dropped off the bus about 150 ms after the first connect** and came back 17 s later, after which the second connect stayed up. That is why the UI waits for a camera that goes within 3 s of connecting instead of reporting an error ([Contracts](#contracts)).
+- Reading that catalogue took **18.1 s, about 13 ms per GetObjectInfo**. The listing with parent `0` returned every object (1,354 files and 2 folders), and listing the two folders returned 1,355 of them again (`listings=3 handles_listed=2711 duplicates=1355`), so on this camera the flat listing alone is complete. The UI shows the shots as they are read, so nobody waits for the whole walk.
+- Firmware 1.20 didn't list DeleteObject (0x100B) in OperationsSupported (`can_delete=false` in the log).
 - Has a USB connection setting (MTP or PTP); both present the same Still Image interface.
 - Storages: internal memory (53 GB, e.g. `0x00080001`), SD card (`0x00010001`), and on the GR III a read-only "Software License" store (generic hierarchical) that is not media.
 - Files live in `DCIM/1xxRICOH/` (e.g. `R0001234.JPG`, `R0001234.DNG`, `.MOV`). One user had 1,910 files in internal memory.
@@ -128,6 +134,7 @@ The camera OpenPTP was developed against, from libgphoto2 PRs #1305/#1306 and li
 9. Overwrite never replaces a file a running transfer saved, such as a second file with the same name from another folder or a name that differs only in case: that one gets the next numbered name.
 10. SkipIdentical skips without downloading only a same-named, same-sized file whose modification time is the file's capture time, as OpenPTP sets it on every import, and whose first and last 64 KiB match the camera's (ranged reads). When the camera can't read part of a file, or a ranged read fails or comes back short, the file is downloaded instead. Any other same-named, same-sized file is downloaded and compared byte for byte, and when they differ both are kept, the new one under a numbered name.
 11. A file without an exact size is kept at the length that arrived, and deleted from the camera only after a ranged read just past its end comes back empty. When the camera can't read there, the copy stays on the computer and the file stays on the camera.
+12. A shot shown from the reconnect cache is never copied, moved, deleted or cropped before the camera has confirmed it on the current connection: its handle may name another file by now (rule 7). The UI refuses those actions until then (`CatalogState.unconfirmed`).
 
 ## Updates
 
@@ -146,6 +153,6 @@ PTP is one transaction at a time. Every transaction on a camera waits for its tu
 ## Testing without a camera
 
 - `MockCamera` + `demo.rs` give a realistic fake camera for Rust tests and the in-app demo camera, "OpenPTP Demo Camera", with neutral sample photos.
-- `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives. Its fake update server (`mockUpdater.ts`) has nothing newer unless the page asks for an update, a failing check or a failing install.
+- `src/lib/backend/mock.ts` runs the whole UI in a normal browser (`pnpm dev`), which Playwright drives. It streams the catalogue as the contract above describes, with a reconnect cache of its own: the first look at a camera on each connection starts from the last listing, checks for changes and reads only those. `?mock=cached` makes OpenPTP remember the camera from an earlier connection (three photos taken since, one deleted since), and `?mock=dropoff` drops the camera off the bus 150 ms after its first connect, as the device notes describe. Its fake update server (`mockUpdater.ts`) has nothing newer unless the page asks for an update, a failing check or a failing install.
 - `OPENPTP_SELFTEST=<report.json>` runs the real app (backend, webview, IPC, `openptp://`, CSP) through the demo camera in temporary folders and quits with the result; `scripts/linux-selftest.sh` does it on Linux in Docker. See "Self-test" in `docs/DEVELOPMENT.md`.
 - `cargo run -p openptp-core --example probe` is the first thing to run against real hardware.

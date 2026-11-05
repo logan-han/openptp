@@ -232,7 +232,8 @@ export async function runSelftest(destination: string, problems: Problems): Prom
   });
 
   await run.step("local-storage", async (d) => {
-    // Culling marks live in localStorage, which a custom-scheme page may not be given.
+    // The daily update check and the viewer's info panel remember their state in localStorage,
+    // which a custom-scheme page may not be given.
     const key = "openptp.selftest";
     const value = `${Date.now()}`;
     localStorage.setItem(key, value);

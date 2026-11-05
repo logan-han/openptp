@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import type { PhotoItem } from "../../lib/types";
 import { appStore } from "../../store";
 import { cameraDetails, shot } from "../../test/fixtures";
 import { CatalogContent } from "./CatalogContent";
@@ -8,15 +9,16 @@ import { FilterBar } from "./FilterBar";
 
 const initial = appStore.getState();
 
-function loading(scanned: number, loadedOnce: boolean) {
+function loading(scanned: number, items: PhotoItem[] = [], total: number | null = null, unconfirmed: string[] = []) {
   appStore.setState({
     camera: cameraDetails(),
     catalog: {
       ...initial.catalog,
       status: "loading",
-      items: loadedOnce ? [shot("IMG_0001", "jpeg")] : [],
-      loadedOnce,
-      progress: { scanned, currentFolder: "DCIM/100MEDIA" },
+      items,
+      fileCount: items.length,
+      unconfirmed: new Set(unconfirmed),
+      progress: { scanned, total, currentFolder: "DCIM/100MEDIA" },
     },
   });
 }
@@ -28,22 +30,55 @@ afterEach(() => {
 });
 
 describe("catalogue progress", () => {
-  it("counts what the camera has listed so far, one item or many", () => {
-    loading(1, false);
+  it("counts what the camera has listed so far while nothing can be shown yet", () => {
+    loading(1);
     const { rerender } = render(<CatalogContent />);
     expect(screen.getByTestId("catalog-progress").textContent).toBe("Reading camera… 1 item, DCIM/100MEDIA");
-    loading(1204, false);
+    loading(1204);
     rerender(<CatalogContent />);
     expect(screen.getByTestId("catalog-progress").textContent).toBe("Reading camera… 1,204 items, DCIM/100MEDIA");
+    loading(400, [], 1354);
+    rerender(<CatalogContent />);
+    expect(screen.getByTestId("catalog-progress").textContent).toBe("Reading camera… 400 of 1,354, DCIM/100MEDIA");
   });
 
-  it("shows the count in the filter bar while a refresh runs", () => {
-    loading(1, true);
+  it("shows the photos read so far with a slim line instead of placeholders", () => {
+    loading(400, [shot("IMG_0002", "jpeg"), shot("IMG_0001", "pair")], 1354);
+    render(<CatalogContent />);
+    expect(screen.queryByTestId("catalog-loading")).toBeNull();
+    expect(screen.getByTestId("photo-grid")).toBeTruthy();
+    expect(screen.getByTestId("catalog-progress-text").textContent).toBe("Reading camera… 400 of 1,354");
+    const bar = screen.getByTestId("catalog-progress-line").querySelector<HTMLElement>(".catalog-progress-bar");
+    expect(bar?.style.transform).toBe(`scaleX(${400 / 1354})`);
+  });
+
+  it("says it is checking for changes while the photos shown come from what OpenPTP remembered", () => {
+    const cached = shot("IMG_0001", "jpeg");
+    loading(0, [cached], null, [cached.id]);
+    render(<CatalogContent />);
+    const line = screen.getByTestId("catalog-progress-line");
+    expect(screen.getByTestId("catalog-progress-text").textContent).toBe("Checking for changes…");
+    expect(line.hasAttribute("data-checking")).toBe(true);
+  });
+
+  it("keeps the item count out of the filter bar until the camera has been read", () => {
+    loading(1, [shot("IMG_0001", "jpeg")]);
     const { rerender } = render(<FilterBar />);
-    expect(screen.getByRole("status").textContent).toBe("Reading camera… 1 item");
-    loading(2, true);
+    expect(screen.queryByTestId("item-count")).toBeNull();
+    // The kind counts show as the photos come in.
+    expect(screen.getByTestId("kind-jpeg").textContent).toBe("JPEG1");
+    appStore.setState({ catalog: { ...appStore.getState().catalog, status: "ready", progress: null, loadedOnce: true } });
     rerender(<FilterBar />);
-    expect(screen.getByRole("status").textContent).toBe("Reading camera… 2 items");
+    expect(screen.getByTestId("item-count").textContent).toBe("1 item");
+  });
+
+  it("doesn't rule a kind out before the camera has been read to the end", () => {
+    loading(1, [shot("IMG_0001", "jpeg")]);
+    const { rerender } = render(<FilterBar />);
+    expect((screen.getByTestId("kind-video") as HTMLButtonElement).disabled).toBe(false);
+    appStore.setState({ catalog: { ...appStore.getState().catalog, status: "ready", progress: null, loadedOnce: true } });
+    rerender(<FilterBar />);
+    expect((screen.getByTestId("kind-video") as HTMLButtonElement).disabled).toBe(true);
   });
 });
 

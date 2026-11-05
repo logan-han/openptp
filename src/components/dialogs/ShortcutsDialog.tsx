@@ -18,21 +18,13 @@ const mod = (key: string) => [modKeyLabel, key];
 
 const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = [
   {
-    title: "Browsing",
+    title: "Grid",
     rows: [
       { keys: <Keys keys={["←", "→", "↑", "↓"]} />, label: "Move between photos" },
       { keys: <Keys keys={["Shift", "Arrows"]} />, label: "Extend the selection" },
       { keys: <Keys keys={mod("A")} />, label: "Select every photo shown" },
       { keys: <Keys keys={["Esc"]} />, label: "Clear the selection" },
       { keys: <Keys keys={["Space"]} />, label: "Preview (Enter works too)" },
-    ],
-  },
-  {
-    title: "Culling",
-    rows: [
-      { keys: <Keys keys={["P"]} />, label: "Pick" },
-      { keys: <Keys keys={["X"]} />, label: "Reject" },
-      { keys: <Keys keys={["U"]} />, label: "Clear the mark" },
       { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete from the camera (asks first)" },
     ],
   },
@@ -41,12 +33,12 @@ const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = 
     rows: [
       { keys: <Keys keys={["←", "→"]} />, label: "Previous and next photo" },
       { keys: <Keys keys={["Home", "End"]} />, label: "First and last photo" },
+      { keys: <Keys keys={["S"]} />, label: "Select or deselect the photo" },
       { keys: <Keys keys={["I"]} />, label: "Show or hide the photo info" },
       { keys: <Keys keys={["Z"]} />, label: "Zoom in and out (double-click works too)" },
       { keys: <Keys keys={["C"]} />, label: "Crop" },
-      { keys: <Keys keys={["P", "X", "U"]} />, label: "Pick, reject, clear the mark" },
       { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete the photo from the camera (asks first)" },
-      { keys: <Keys keys={["Esc"]} />, label: "Close the viewer (Space works too)" },
+      { keys: <Keys keys={["Esc"]} />, label: "Close the viewer, keeping the selection (Space works too)" },
     ],
   },
   {

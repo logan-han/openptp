@@ -1,6 +1,7 @@
 /*
  * Design tokens shared by every component. Photo-first: neutral greys so pictures carry the
- * colour, one warm accent for primary actions, red only for destructive actions and rejects.
+ * colour, one warm accent for primary actions, blue for the selection, red only for destructive
+ * actions.
  * Components must use these variables, never raw colours.
  */
 :root {
@@ -68,8 +69,6 @@
   --success: #3ccf7a;
   --warning: #f5b83d;
   --info: #7aa7ff;
-  --pick: #3ccf7a;
-  --reject: #ef5350;
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px #7aa7ff;
   --selection: #7aa7ff;
   --selection-soft: rgba(122, 167, 255, 0.18);
@@ -105,8 +104,6 @@
   --success: #1f9d55;
   --warning: #b7791f;
   --info: #2f6fdf;
-  --pick: #1f9d55;
-  --reject: #d93b38;
   --focus-ring: 0 0 0 2px var(--bg), 0 0 0 4px #2f6fdf;
   --selection: #2f6fdf;
   --selection-soft: rgba(47, 111, 223, 0.14);

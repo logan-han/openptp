@@ -2,14 +2,12 @@
 // bookkeeping after files leave the camera. No React, no store, no backend.
 
 import { cameraDayKey, formatLongDate, parseCameraDate, plural } from "../../lib/format";
-import type { CameraFile, Mark, PhotoItem, SortOrder, StorageSummary } from "../../lib/types";
+import type { CameraFile, PhotoItem, SortOrder, StorageSummary } from "../../lib/types";
 
 export type KindFilter = "all" | "pair" | "jpeg" | "raw" | "video";
-export type MarkFilter = "all" | "pick" | "reject" | "unmarked";
 export type ItemClass = "pair" | "jpeg" | "raw" | "video" | "other";
 
 export const KIND_FILTERS: readonly KindFilter[] = ["all", "pair", "jpeg", "raw", "video"];
-export const MARK_FILTERS: readonly MarkFilter[] = ["all", "pick", "reject", "unmarked"];
 
 export const KIND_FILTER_LABELS: Record<KindFilter, string> = {
   all: "All",
@@ -17,13 +15,6 @@ export const KIND_FILTER_LABELS: Record<KindFilter, string> = {
   jpeg: "JPEG",
   raw: "RAW",
   video: "Video",
-};
-
-export const MARK_FILTER_LABELS: Record<MarkFilter, string> = {
-  all: "All",
-  pick: "Picked",
-  reject: "Rejected",
-  unmarked: "Unmarked",
 };
 
 export function isRawFile(f: CameraFile): boolean {
@@ -40,17 +31,6 @@ export function classifyItem(item: PhotoItem): ItemClass {
 
 export function matchesKind(item: PhotoItem, filter: KindFilter): boolean {
   return filter === "all" || classifyItem(item) === filter;
-}
-
-export function matchesMark(mark: Mark | undefined, filter: MarkFilter): boolean {
-  switch (filter) {
-    case "all":
-      return true;
-    case "unmarked":
-      return mark === undefined;
-    default:
-      return mark === filter;
-  }
 }
 
 export function primaryFile(item: PhotoItem): CameraFile {
@@ -236,34 +216,16 @@ export function groupItems(
 // ---------------------------------------------------------------------------------------------
 
 export type KindCounts = Record<KindFilter, number>;
-export type MarkCounts = Record<MarkFilter, number>;
 
-/**
- * Faceted counts: each kind chip counts the items it would show under the current mark
- * filter, and each mark option counts what it would show under the current kind filter.
- */
-export function facetCounts(
-  items: readonly PhotoItem[],
-  markOf: (item: PhotoItem) => Mark | undefined,
-  kindFilter: KindFilter,
-  markFilter: MarkFilter,
-): { kinds: KindCounts; marks: MarkCounts } {
+/** What each kind chip would show. */
+export function kindCounts(items: Iterable<PhotoItem>): KindCounts {
   const kinds: KindCounts = { all: 0, pair: 0, jpeg: 0, raw: 0, video: 0 };
-  const marks: MarkCounts = { all: 0, pick: 0, reject: 0, unmarked: 0 };
   for (const item of items) {
     const cls = classifyItem(item);
-    const mark = markOf(item);
-    if (matchesMark(mark, markFilter)) {
-      kinds.all += 1;
-      if (cls !== "other") kinds[cls] += 1;
-    }
-    if (kindFilter === "all" || cls === kindFilter) {
-      marks.all += 1;
-      if (mark === undefined) marks.unmarked += 1;
-      else marks[mark] += 1;
-    }
+    kinds.all += 1;
+    if (cls !== "other") kinds[cls] += 1;
   }
-  return { kinds, marks };
+  return kinds;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -365,6 +327,29 @@ export function mergeStorageItems(
   storageIds: ReadonlySet<number>,
 ): PhotoItem[] {
   return [...existing.filter((i) => !storageIds.has(i.storageId)), ...incoming];
+}
+
+/**
+ * Add shots that streamed in while the camera is being read. A shot already shown is replaced
+ * by its new version, and a file that now belongs to an incoming shot leaves the shot it was
+ * in, so no file is ever shown twice (pairing grouped it differently, say). The grid sorts
+ * for itself, so new shots simply go at the end.
+ */
+export function mergeStreamedItems(existing: readonly PhotoItem[], incoming: readonly PhotoItem[]): PhotoItem[] {
+  if (incoming.length === 0) return existing as PhotoItem[];
+  // The latest version of each shot, in the order they came.
+  const latest = new Map<string, PhotoItem>();
+  for (const item of incoming) {
+    latest.delete(item.id);
+    latest.set(item.id, item);
+  }
+  const handles = new Set<number>();
+  for (const item of latest.values()) for (const f of item.files) handles.add(f.handle);
+  const kept = removeHandles(
+    existing.filter((i) => !latest.has(i.id)),
+    handles,
+  ).items;
+  return [...kept, ...latest.values()];
 }
 
 /** Camera storages in display order, as a rank map for sorting. */

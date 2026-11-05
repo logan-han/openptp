@@ -5,20 +5,19 @@ import type {
   CameraSummary,
   ConflictPolicy,
   CropResult,
-  Mark,
   PhotoItem,
   Settings,
   SortOrder,
   TransferMode,
   TransferOutcome,
 } from "../lib/types";
-import type { KindFilter, MarkFilter } from "./logic/items";
+import type { KindFilter } from "./logic/items";
 import type { NavDirection } from "./logic/layout";
-import type { MarkMap } from "./logic/marks";
+import type { LoadProgress } from "./logic/progress";
 import type { ClickModifiers, SelectionState } from "./logic/selection";
 import type { TransferNote } from "./logic/transfer";
 
-export type { KindFilter, MarkFilter, NavDirection, SelectionState, ClickModifiers, MarkMap };
+export type { KindFilter, LoadProgress, NavDirection, SelectionState, ClickModifiers };
 
 /** A storage id, or every media storage. */
 export type StorageScope = number | "all";
@@ -30,14 +29,33 @@ export interface ConnectError {
   auto: boolean;
 }
 
+/**
+ * A camera that went away within moments of connecting, as some cameras do while they get
+ * ready. OpenPTP connects to it again as soon as it is back, instead of reporting an error.
+ */
+export interface WaitingFor {
+  cameraId: string;
+  model: string;
+  /** Recognises the camera when it comes back on another port. */
+  serial: string | null;
+  /** Release the system's hold again, as the connect that went away did. */
+  release: boolean;
+}
+
 export type CatalogStatus = "idle" | "loading" | "ready" | "error";
 
 export interface CatalogState {
   status: CatalogStatus;
+  /** What the grid can show: the latest listing, plus the shots streaming in while a load runs. */
   items: PhotoItem[];
   fileCount: number;
   /** Live reading progress; null when not loading. */
-  progress: { scanned: number; currentFolder: string | null } | null;
+  progress: LoadProgress | null;
+  /**
+   * Shots shown from the reconnect cache that the camera hasn't confirmed yet. They can be
+   * looked at and selected, but not copied, moved, deleted or cropped until it has.
+   */
+  unconfirmed: ReadonlySet<string>;
   error: ApiError | null;
   /** Non-media storages loaded on request (shown only with showHiddenStorages). */
   loadedHidden: number[];
@@ -144,12 +162,13 @@ export interface AppState {
   suppressAutoConnect: ReadonlySet<string>;
   connectingId: string | null;
   connectError: ConnectError | null;
+  /** A camera that went away just after connecting, which OpenPTP connects to again when it's back. */
+  waitingFor: WaitingFor | null;
   camera: CameraDetails | null;
 
   catalog: CatalogState;
   storageScope: StorageScope;
   kindFilter: KindFilter;
-  markFilter: MarkFilter;
 
   selection: SelectionState;
   /** Set by the grid so keyboard navigation knows the layout. */
@@ -157,8 +176,6 @@ export interface AppState {
   gridPageRows: number;
   /** Ask the grid to scroll to and focus a tile (keyboard navigation). */
   focusRequest: FocusRequest | null;
-
-  marks: MarkMap;
 
   transfer: TransferState | null;
   deleting: boolean;
@@ -180,23 +197,26 @@ export interface AppActions {
   attachBackendEvents(): () => void;
 
   camerasChanged(cameras: CameraSummary[]): void;
-  connect(id: string, opts?: { release?: boolean; auto?: boolean }): Promise<void>;
+  /** `reconnect`: connecting again to the camera OpenPTP was waiting for. */
+  connect(id: string, opts?: { release?: boolean; auto?: boolean; reconnect?: boolean }): Promise<void>;
   connectDemo(): Promise<void>;
   /** Never connect on its own again (the self-test drives the backend and must keep the demo camera). */
   stopAutoConnect(): void;
   disconnect(): Promise<void>;
   /** The connected camera went away (event or a disconnected error). */
   cameraGone(reason?: string): void;
+  /** Stop waiting for a camera that went away just after connecting. */
+  stopWaiting(): void;
 
   loadCatalog(opts?: { hiddenStorageId?: number }): Promise<void>;
   refresh(): Promise<void>;
   setStorageScope(scope: StorageScope): void;
   setKindFilter(filter: KindFilter): void;
-  setMarkFilter(filter: MarkFilter): void;
   setSortOrder(order: SortOrder): void;
   setThumbnailSize(px: number): void;
 
   clickItem(id: string, mods: ClickModifiers): void;
+  /** Select a photo, or deselect it when it is selected (the tile's tick, S in the viewer). */
   toggleItem(id: string): void;
   selectAll(): void;
   clearSelection(): void;
@@ -205,10 +225,6 @@ export interface AppActions {
   /** Move the keyboard focus to a tile without changing the selection. */
   focusItem(id: string): void;
   setGridMetrics(columns: number, pageRows: number): void;
-
-  setMark(itemIds: string[], mark: Mark | null): void;
-  /** P / X / U: the selection, or the focused item when nothing is selected. */
-  markCurrent(mark: Mark | null): void;
 
   startTransfer(mode: TransferMode, itemIds: string[]): Promise<void>;
   cancelTransfer(): Promise<void>;
@@ -224,7 +240,9 @@ export interface AppActions {
   updateSettings(partial: Partial<Settings>): Promise<boolean>;
   pickDestination(): Promise<void>;
 
+  /** Open the viewer. A selection that only follows the focus is put aside while it is open. */
   openViewer(itemId?: string): void;
+  /** Close the viewer, leaving the grid on the photo it showed and the selection made there. */
   closeViewer(): void;
   setViewerIndex(index: number): void;
   cropSaved(itemId: string, result: CropResult): void;

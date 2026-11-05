@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
-import { DEMO_CAMERA_ID, type ApiError, type TransferEvent, type TransferOutcome } from "../types";
+import { DEMO_CAMERA_ID, type ApiError, type CatalogProgress, type TransferEvent, type TransferOutcome } from "../types";
 import { createMockBackend, parseMockSwitches, type MockSwitch } from "./mock";
 import { FOCAL_LENGTHS_35MM, INTERNAL_STORAGE_ID, LICENSE_STORAGE_ID, SD_STORAGE_ID, buildDataset, buildItems } from "./mockData";
 
@@ -180,6 +180,110 @@ describe("mock backend", () => {
     expect(sdOnly.items.every((i) => i.storageId === SD_STORAGE_ID)).toBe(true);
     const licence = await backend.loadCatalog([LICENSE_STORAGE_ID], () => undefined);
     expect(licence.items.every((i) => i.kind === "other")).toBe(true);
+  });
+
+  it("streams the shots newest first, a pair once both files are read, with each storage's object count", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const progress: CatalogProgress[] = [];
+    const catalog = await backend.loadCatalog([], (p) => progress.push(p));
+    const streamed = progress.flatMap((p) => p.newItems);
+    // Every shot once, as the answer has it, and newest first.
+    expect(streamed.map((i) => i.id).sort()).toEqual(catalog.items.map((i) => i.id).sort());
+    const dates = streamed.map((i) => i.capturedAt!);
+    expect([...dates].sort().reverse()).toEqual(dates);
+    // Pairs come whole.
+    expect(streamed.filter((i) => i.hasRaw && i.hasJpeg).every((i) => i.files.length === 2)).toBe(true);
+    expect(progress.every((p) => !p.fromCache)).toBe(true);
+    for (const id of [INTERNAL_STORAGE_ID, SD_STORAGE_ID]) {
+      const mine = progress.filter((p) => p.storageId === id);
+      expect(mine[0].total).toBeNull();
+      const total = mine.at(-1)!.total!;
+      expect(total).toBeGreaterThan(mine.flatMap((p) => p.newItems).length);
+      expect(mine.at(-1)!.scanned).toBe(total);
+      // Never more read than listed, and never fewer than before.
+      const scanned = mine.map((p) => p.scanned);
+      expect([...scanned].sort((a, b) => a - b)).toEqual(scanned);
+    }
+  });
+
+  it("leaves out of the stream what was deleted while the camera was being read", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const oldest = items.filter((i) => !i.protected).at(-1)!;
+    let deleted = false;
+    const streamed: string[] = [];
+    await backend.loadCatalog([], (p) => {
+      streamed.push(...p.newItems.map((i) => i.id));
+      if (!deleted && p.newItems.length > 0) {
+        deleted = true;
+        void backend.deleteFiles(oldest.files.map((f) => f.handle));
+      }
+    });
+    expect(streamed).not.toContain(oldest.id);
+  });
+
+  it("starts a connection's first look from what the last one listed, then sends what changed", async () => {
+    const backend = make();
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    await backend.loadCatalog([], () => undefined);
+    // Unplugged, the card is reused in the camera, then the camera comes back.
+    backend.controls.unplug();
+    backend.controls.reuseCard();
+    backend.controls.plug();
+    await backend.connectCamera(cam.id, false);
+    const progress: CatalogProgress[] = [];
+    const catalog = await backend.loadCatalog([], (p) => progress.push(p));
+    const cached = progress.filter((p) => p.fromCache);
+    // Every storage's remembered shots come first, before anything is read again.
+    expect(cached.map((p) => p.storageId)).toEqual([INTERNAL_STORAGE_ID, SD_STORAGE_ID]);
+    expect(progress.slice(0, 2)).toEqual(cached);
+    expect(cached.flatMap((p) => p.newItems)).toHaveLength(150);
+    // Only the card changed, so only its shots are read again.
+    const fresh = progress.filter((p) => !p.fromCache).flatMap((p) => p.newItems);
+    expect(fresh).toHaveLength(30);
+    expect(fresh.every((i) => i.storageId === SD_STORAGE_ID)).toBe(true);
+    expect(catalog.items).toHaveLength(150);
+    // A refresh on the same connection reads everything again.
+    const again: CatalogProgress[] = [];
+    await backend.loadCatalog([], (p) => again.push(p));
+    expect(again.some((p) => p.fromCache)).toBe(false);
+    expect(again.flatMap((p) => p.newItems)).toHaveLength(150);
+  });
+
+  it("remembers the camera from an earlier run with the cached switch", async () => {
+    const backend = make("cached");
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const progress: CatalogProgress[] = [];
+    const catalog = await backend.loadCatalog([], (p) => progress.push(p));
+    const remembered = progress.filter((p) => p.fromCache).flatMap((p) => p.newItems);
+    // The three newest shots weren't taken yet, and one since deleted was still there.
+    expect(remembered).toHaveLength(148);
+    expect(remembered.map((i) => i.baseName)).toContain("IMG_0050");
+    const fresh = progress.filter((p) => !p.fromCache).flatMap((p) => p.newItems);
+    expect(fresh.map((i) => i.baseName)).toEqual(["IMG_0220", "IMG_0219", "IMG_0218"]);
+    expect(catalog.items).toHaveLength(150);
+    expect(catalog.items.map((i) => i.baseName)).not.toContain("IMG_0050");
+  });
+
+  it("drops off just after its first connect and comes back with the dropoff switch", async () => {
+    const backend = make("dropoff");
+    const events: string[] = [];
+    await backend.onCamerasChanged((cameras) => events.push(`cameras ${cameras.length}`));
+    await backend.onCameraDisconnected((e) => events.push(`gone: ${e.reason}`));
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    await vi.waitFor(() => expect(events).toEqual(["gone: The camera was disconnected.", "cameras 0", "cameras 1"]));
+    expect(backend.controls.isConnected()).toBe(false);
+    // Once only.
+    await backend.connectCamera(cam.id, false);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(backend.controls.isConnected()).toBe(true);
   });
 
   it("is empty with the empty switch", async () => {

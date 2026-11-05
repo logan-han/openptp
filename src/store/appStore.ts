@@ -9,26 +9,17 @@ import {
   DEMO_CAMERA_ID,
   type ApiError,
   type CameraDetails,
+  type CameraSummary,
+  type CatalogProgress,
   type FileFailure,
   type PhotoItem,
   type Settings,
   type StorageSummary,
   type TransferEvent,
 } from "../lib/types";
-import { describeItems, expandHandles, mergeStorageItems, removeHandles, totalBytes } from "./logic/items";
+import { describeItems, expandHandles, mergeStorageItems, mergeStreamedItems, removeHandles, totalBytes } from "./logic/items";
 import { navigate, buildRows } from "./logic/layout";
-import {
-  applyMark,
-  browserStorage,
-  fileMarkKey,
-  forgetMarks,
-  itemMarkKeys,
-  loadMarks,
-  markScope,
-  pruneMarks,
-  saveMarks,
-  type KeyValueStorage,
-} from "./logic/marks";
+import { NO_PROGRESS, summariseProgress, type StorageProgress } from "./logic/progress";
 import {
   EMPTY_SELECTION,
   applyClick,
@@ -40,6 +31,7 @@ import {
   toggleOne,
   type SelectionState,
 } from "./logic/selection";
+import { browserStorage, forgetRetiredKeys, type KeyValueStorage } from "./logic/storage";
 import { noteFrom } from "./logic/transfer";
 import { lastUpdateCheck, rememberUpdateCheck, updateCheckDue } from "./logic/updates";
 import type {
@@ -51,6 +43,7 @@ import type {
   Toast,
   TransferState,
   UpdateState,
+  WaitingFor,
 } from "./types";
 import { mediaStorageIds, selectView, selectedVisible } from "./view";
 
@@ -76,6 +69,7 @@ const EMPTY_CATALOG: CatalogState = {
   items: [],
   fileCount: 0,
   progress: null,
+  unconfirmed: new Set(),
   error: null,
   loadedHidden: [],
   loadedOnce: false,
@@ -99,6 +93,21 @@ const SPEED_WINDOW_MS = 3000;
 const UPDATE_CHECK_DELAY_MS = 2000;
 /** Why a transfer or a delete can't start while an update installs. */
 export const UPDATING_MESSAGE = "OpenPTP is installing an update and restarts in a moment. Try again after that.";
+/**
+ * Why shots shown from the reconnect cache can't be copied, moved, deleted or cropped yet: a
+ * file handle only holds within one connection, so the camera has to confirm them first.
+ */
+export const CHECKING_MESSAGE = "OpenPTP is still checking the camera for changes. Try again in a moment.";
+
+/**
+ * A camera that goes away this soon after connecting is waited for rather than reported:
+ * some drop off the bus for a moment while they get ready (see the device notes).
+ */
+export const EARLY_DROP_MS = 3000;
+/** How long a camera that went away early may stay listed before OpenPTP tries it again, in ms. */
+const RECONNECT_LISTED_MS = 3000;
+/** Shots streaming in reach the grid at most this often, in ms. */
+const STREAM_FLUSH_MS = 80;
 
 /** `camera-disconnected` reason when the camera left the USB bus (`REASON_UNPLUGGED` in Rust). */
 export const REASON_UNPLUGGED = "unplugged";
@@ -110,13 +119,41 @@ export function disconnectReason(reason: string | undefined): string | undefined
 }
 
 export interface StoreOptions {
-  /** Where marks persist; defaults to localStorage. */
+  /** Where the daily check for updates is remembered; defaults to localStorage. */
   storage?: KeyValueStorage | null;
   /** Debounce for the thumbnail size slider, in ms. */
   settingsDebounceMs?: number;
   /** How long the daily check for updates waits after launch, in ms. */
   updateCheckDelayMs?: number;
+  /** How long a camera that went away just after connecting may stay listed before OpenPTP tries it again, in ms. */
+  reconnectListedMs?: number;
   now?: () => number;
+}
+
+/** The camera OpenPTP is waiting for, by its id or, after a move to another port, its serial. */
+function isAwaited(camera: CameraSummary, waiting: WaitingFor): boolean {
+  return camera.id === waiting.cameraId || (waiting.serial !== null && camera.serial === waiting.serial);
+}
+
+/** `ids` with the ids of `items` added (`add`) or taken out; the same set when nothing changes. */
+function withIds(ids: ReadonlySet<string>, items: readonly PhotoItem[], add: boolean): ReadonlySet<string> {
+  let next: Set<string> | null = null;
+  for (const item of items) {
+    if (ids.has(item.id) === add) continue;
+    next ??= new Set(ids);
+    if (add) next.add(item.id);
+    else next.delete(item.id);
+  }
+  return next ?? ids;
+}
+
+function countFiles(items: readonly PhotoItem[]): number {
+  return items.reduce((n, i) => n + i.files.length, 0);
+}
+
+/** A newer CatalogProgress field the backend might not send yet. */
+function streamed(p: CatalogProgress): { total: number | null; newItems: PhotoItem[]; fromCache: boolean } {
+  return { total: p.total ?? null, newItems: p.newItems ?? [], fromCache: p.fromCache === true };
 }
 
 export function isTransferRunning(t: TransferState | null): boolean {
@@ -159,7 +196,9 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
   const storage = options.storage === undefined ? browserStorage() : options.storage;
   const debounceMs = options.settingsDebounceMs ?? 400;
   const updateDelayMs = options.updateCheckDelayMs ?? UPDATE_CHECK_DELAY_MS;
+  const reconnectListedMs = options.reconnectListedMs ?? RECONNECT_LISTED_MS;
   const now = options.now ?? (() => Date.now());
+  forgetRetiredKeys(storage);
 
   let initStarted = false;
   let loadToken = 0;
@@ -172,10 +211,29 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
   /** False once the self-test has said it drives the backend itself. */
   let autoConnect = true;
   /**
-   * Handles deleted or moved since the latest catalogue load started. The camera may have
-   * listed them before they went, so they are kept out of what that load brings back.
+   * Catalogue loads in flight, each with the handles deleted or moved since it started. The
+   * camera may have listed them before they went, so they are kept out of what it brings back.
    */
-  let removedDuringLoad = new Set<number>();
+  const loads = new Map<number, Set<number>>();
+  /** The newest load that has reported on each storage: only it may change that storage's items. */
+  const storageOwner = new Map<number, number>();
+  /** The latest progress of each storage being read. */
+  const storageProgress = new Map<number, StorageProgress>();
+  /** The latest connect that worked, to tell a camera that went away straight after it. */
+  let lastConnect: { id: string; at: number; release: boolean; reconnect: boolean } | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Forget every load in flight: what they still send is ignored. */
+  const dropLoads = () => {
+    loads.clear();
+    storageOwner.clear();
+    storageProgress.clear();
+  };
+
+  const stopReconnectTimer = () => {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  };
 
   return createStore<AppState>()((set, get) => {
     /** Run a backend call; a disconnected error drops back to the connect screen. */
@@ -188,8 +246,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         throw e;
       }
     };
-
-    const persistMarks = (marks: AppState["marks"]) => saveMarks(storage, marks);
 
     /** Keep the selection inside what's visible (after filters, removals or reloads). */
     const syncSelection = (renamed?: ReadonlyMap<string, string>) => {
@@ -223,34 +279,27 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       return focus && view.indexById.has(focus) ? [focus] : [];
     };
 
+    /** Shots among `items` that the camera hasn't confirmed since they came from the reconnect cache. */
+    const unconfirmedIn = (items: readonly PhotoItem[]): boolean => {
+      const unconfirmed = get().catalog.unconfirmed;
+      return unconfirmed.size > 0 && items.some((i) => unconfirmed.has(i.id));
+    };
+
     /**
-     * Drop handles that left the camera from the grid, the selection and the marks. When the
-     * focused photo went, the focus (and a single selection) moves to the photo that took its
-     * place, so culling can carry on from the keyboard.
+     * Drop handles that left the camera from the grid and the selection. When the focused
+     * photo went, the focus (and a single selection) moves to the photo that took its place,
+     * so culling can carry on from the keyboard.
      */
     const applyRemoval = (handles: readonly number[]) => {
       if (handles.length === 0) return { removed: [] as PhotoItem[] };
-      for (const handle of handles) removedDuringLoad.add(handle);
+      for (const removedHere of loads.values()) for (const handle of handles) removedHere.add(handle);
       const state = get();
       const result = removeHandles(state.catalog.items, handles);
       if (!result.changed) return { removed: result.removed };
       const beforeView = selectView(state);
       const focusIndex = state.selection.focusId ? beforeView.indexById.get(state.selection.focusId) : undefined;
       const singleSelection = state.selection.selected.size === 1 && state.selection.focusId !== null && state.selection.selected.has(state.selection.focusId);
-      const camera = state.camera;
-      let marks = state.marks;
-      if (camera) {
-        // The marks of the files that went; the files left of a shot keep theirs.
-        const scope = markScope(camera.summary);
-        const gone = new Set(handles);
-        const keys = state.catalog.items.flatMap((i) => i.files.filter((f) => gone.has(f.handle)).map((f) => fileMarkKey(scope, f)));
-        marks = forgetMarks(marks, keys);
-      }
-      set({
-        catalog: { ...state.catalog, items: result.items, fileCount: result.items.reduce((n, i) => n + i.files.length, 0) },
-        marks,
-      });
-      if (marks !== state.marks) persistMarks(marks);
+      set({ catalog: { ...state.catalog, items: result.items, fileCount: countFiles(result.items) } });
       syncSelection(result.renamed);
       const after = get();
       const afterView = selectView(after);
@@ -258,7 +307,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const nextId = afterView.order[Math.min(focusIndex, afterView.order.length - 1)];
         const selection: SelectionState =
           singleSelection && after.selection.selected.size === 0
-            ? { selected: new Set([nextId]), anchorId: nextId, focusId: nextId }
+            ? { selected: new Set([nextId]), anchorId: nextId, focusId: nextId, followsFocus: true }
             : { ...after.selection, focusId: nextId };
         // Don't pull DOM focus into the grid from under the viewer or a dialog.
         const quiet = after.viewer !== null || after.dialog !== null;
@@ -283,7 +332,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
     /** Connect on its own only when there is no choice to make: exactly one camera is plugged in. */
     const maybeAutoConnect = (arrived: readonly string[] | "startup") => {
       const s = get();
-      if (!autoConnect || s.camera || s.connectingId || isTransferRunning(s.transfer)) return;
+      // While OpenPTP waits for a camera that went away, only that one connects by itself.
+      if (!autoConnect || s.camera || s.connectingId || s.waitingFor || isTransferRunning(s.transfer)) return;
       const present = s.cameras.filter((c) => !c.isDemo);
       if (present.length !== 1) return;
       const cam = present[0];
@@ -442,7 +492,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           // The app window reloaded while the backend kept the camera open.
           set({
             camera: existing,
-            catalog: { ...EMPTY_CATALOG, status: "loading" },
+            catalog: { ...EMPTY_CATALOG, status: "loading", progress: NO_PROGRESS },
             storageScope: defaultScope(existing.storages),
             selection: EMPTY_SELECTION,
           });
@@ -483,6 +533,14 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             ? null
             : s.connectError;
         set({ cameras, camerasLoaded: true, suppressAutoConnect: suppress, connectError });
+        // The camera that went away just after connecting is back: connect to it again, even
+        // when it isn't the only one.
+        const waiting = s.waitingFor;
+        const back = waiting ? cameras.find((c) => !before.has(c.id) && isAwaited(c, waiting)) : undefined;
+        if (waiting && back && autoConnect && !s.camera && !s.connectingId && !isTransferRunning(s.transfer)) {
+          void actions.connect(back.id, { auto: true, release: waiting.release, reconnect: true });
+          return;
+        }
         if (arrived.length) maybeAutoConnect(arrived);
       },
 
@@ -490,9 +548,12 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const s = get();
         if (s.connectingId || isTransferRunning(s.transfer)) return;
         const release = opts.release === true || s.settings.autoReleaseSystemHold;
-        set({ connectingId: id, connectError: null });
+        const waitingBefore = s.waitingFor;
+        stopReconnectTimer();
+        set({ connectingId: id, connectError: null, waitingFor: null });
         try {
           const details = await backend.connectCamera(id, release);
+          lastConnect = { id: details.summary.id, at: now(), release, reconnect: opts.reconnect === true };
           const suppress = new Set(get().suppressAutoConnect);
           suppress.delete(id);
           set({
@@ -500,10 +561,9 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             connectingId: null,
             connectError: null,
             suppressAutoConnect: suppress,
-            catalog: { ...EMPTY_CATALOG, status: "loading" },
+            catalog: { ...EMPTY_CATALOG, status: "loading", progress: NO_PROGRESS },
             storageScope: defaultScope(details.storages),
             kindFilter: "all",
-            markFilter: "all",
             selection: EMPTY_SELECTION,
             viewer: null,
             pendingDelete: null,
@@ -511,7 +571,13 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           });
           await actions.loadCatalog();
         } catch (err) {
-          set({ connectingId: null, connectError: { cameraId: id, error: asApiError(err), auto: opts.auto === true } });
+          const e = asApiError(err);
+          // Tried again too soon: the camera is still on its way back, so keep waiting for it.
+          if (opts.reconnect && waitingBefore && (e.kind === "notFound" || e.kind === "disconnected")) {
+            set({ connectingId: null, waitingFor: waitingBefore });
+            return;
+          }
+          set({ connectingId: null, connectError: { cameraId: id, error: e, auto: opts.auto === true } });
         }
       },
 
@@ -530,7 +596,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           actions.toast({ message: "Wait for the transfer to finish, or cancel it, before disconnecting." });
           return;
         }
-        loadToken += 1;
+        dropLoads();
+        lastConnect = null;
         set({
           camera: null,
           catalog: EMPTY_CATALOG,
@@ -552,7 +619,17 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       cameraGone(reason) {
         const s = get();
         if (!s.camera) return;
-        loadToken += 1;
+        const summary = s.camera.summary;
+        // Gone moments after connecting, as some cameras are while they get ready: wait for it
+        // to come back rather than report an error. Not twice in a row, though: a camera that
+        // keeps going away needs looking at.
+        const connect = lastConnect;
+        const waitingFor: WaitingFor | null =
+          connect !== null && connect.id === summary.id && !summary.isDemo && !connect.reconnect && now() - connect.at <= EARLY_DROP_MS
+            ? { cameraId: summary.id, model: summary.model, serial: summary.serial, release: connect.release }
+            : null;
+        dropLoads();
+        lastConnect = null;
         set({
           camera: null,
           catalog: EMPTY_CATALOG,
@@ -562,8 +639,28 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           focusRequest: null,
           deleting: false,
           dialog: s.dialog === "shortcuts" ? null : s.dialog,
+          waitingFor,
         });
-        actions.toast({ tone: "error", message: "Camera disconnected", description: reason });
+        if (!waitingFor) {
+          actions.toast({ tone: "error", message: "Camera disconnected", description: reason });
+          return;
+        }
+        // It usually leaves the bus and comes back, and camerasChanged connects then. One that
+        // stays listed gets one more try once it has had a moment.
+        stopReconnectTimer();
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          const state = get();
+          const waiting = state.waitingFor;
+          if (!waiting || state.camera || state.connectingId || !autoConnect) return;
+          const listed = state.cameras.find((c) => isAwaited(c, waiting));
+          if (listed) void actions.connect(listed.id, { auto: true, release: waiting.release, reconnect: true });
+        }, reconnectListedMs);
+      },
+
+      stopWaiting() {
+        stopReconnectTimer();
+        if (get().waitingFor) set({ waitingFor: null });
       },
 
       async loadCatalog(opts = {}) {
@@ -571,54 +668,120 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         if (!s.camera) return;
         const token = ++loadToken;
         const removedHere = new Set<number>();
-        removedDuringLoad = removedHere;
+        loads.set(token, removedHere);
         const session = s.camera.session;
         const hidden = opts.hiddenStorageId;
-        set({ catalog: { ...s.catalog, status: "loading", error: null, progress: { scanned: 0, currentFolder: null } } });
+        set({ catalog: { ...s.catalog, status: "loading", error: null, progress: summariseProgress(storageProgress.values()) } });
 
-        const scannedBy = new Map<number, number>();
-        let lastSet = 0;
-        const onProgress = (p: { storageId: number; scanned: number; currentFolder: string | null }) => {
-          if (token !== loadToken) return;
-          scannedBy.set(p.storageId, p.scanned);
-          const t = now();
-          if (t - lastSet < 80) return;
-          lastSet = t;
-          let scanned = 0;
-          for (const n of scannedBy.values()) scanned += n;
-          set({ catalog: { ...get().catalog, progress: { scanned, currentFolder: p.currentFolder } } });
+        /**
+         * Whether this load may change `storageId`'s items: no newer load has reported on it.
+         * The first report claims the storage, so an older load still running stops there.
+         */
+        const owns = (storageId: number): boolean => {
+          const owner = storageOwner.get(storageId);
+          if (owner !== undefined && owner > token) return false;
+          if (owner !== token) {
+            storageOwner.set(storageId, token);
+            storageProgress.delete(storageId);
+          }
+          return true;
+        };
+
+        // Shots stream in faster than the grid needs to redraw: gather them and show them at
+        // most every STREAM_FLUSH_MS, the first ones straight away.
+        const batches: { items: PhotoItem[]; fromCache: boolean }[] = [];
+        let flushTimer: ReturnType<typeof setTimeout> | null = null;
+        let lastFlush = Number.NEGATIVE_INFINITY;
+        const flush = () => {
+          if (flushTimer) clearTimeout(flushTimer);
+          flushTimer = null;
+          lastFlush = now();
+          const state = get();
+          if (!loads.has(token) || !state.camera || state.camera.session !== session) {
+            batches.length = 0;
+            return;
+          }
+          let items = state.catalog.items;
+          let unconfirmed = state.catalog.unconfirmed;
+          for (const batch of batches.splice(0)) {
+            // Photos deleted or moved since the camera listed them stay gone.
+            const incoming = removeHandles(batch.items, removedHere).items;
+            if (incoming.length === 0) continue;
+            items = mergeStreamedItems(items, incoming);
+            unconfirmed = withIds(unconfirmed, incoming, batch.fromCache);
+          }
+          const changed = items !== state.catalog.items;
+          set({
+            catalog: {
+              ...state.catalog,
+              items,
+              fileCount: changed ? countFiles(items) : state.catalog.fileCount,
+              unconfirmed,
+              progress: summariseProgress(storageProgress.values()),
+            },
+          });
+          if (changed) syncSelection();
+        };
+
+        const onProgress = (p: CatalogProgress) => {
+          if (!loads.has(token) || !owns(p.storageId)) return;
+          const { total, newItems, fromCache } = streamed(p);
+          storageProgress.set(p.storageId, { scanned: p.scanned, total, currentFolder: p.currentFolder });
+          if (newItems.length > 0) batches.push({ items: newItems, fromCache });
+          const wait = STREAM_FLUSH_MS - (now() - lastFlush);
+          if (wait <= 0) flush();
+          else flushTimer ??= setTimeout(flush, wait);
+        };
+
+        const finish = () => {
+          if (flushTimer) clearTimeout(flushTimer);
+          flushTimer = null;
+          batches.length = 0;
+          // The storages this load was reading are done; a newer load keeps its own.
+          for (const [id, owner] of storageOwner) {
+            if (owner !== token) continue;
+            storageOwner.delete(id);
+            storageProgress.delete(id);
+          }
+          return loads.delete(token);
         };
 
         try {
           const result = await guarded(() => backend.loadCatalog(hidden === undefined ? [] : [hidden], onProgress));
           const state = get();
-          if (token !== loadToken || !state.camera || state.camera.session !== session) return;
+          // Storages a newer load has started reporting on are its to fill.
+          const newer = new Set([...storageOwner].filter(([, owner]) => owner > token).map(([id]) => id));
+          if (!finish() || !state.camera || state.camera.session !== session) return;
           const storages = result.storages.length ? result.storages : state.camera.storages;
           const covered =
             hidden === undefined
               ? new Set([...mediaStorageIds(state.camera.storages), ...mediaStorageIds(storages)])
               : new Set([hidden]);
-          // Photos deleted or moved while the camera was being read stay gone.
-          const listed = removeHandles(result.items, removedHere).items;
+          for (const id of newer) covered.delete(id);
+          // The listing has the last word on what the storages hold, except that photos deleted
+          // or moved while the camera was being read stay gone.
+          const listed = removeHandles(
+            result.items.filter((i) => covered.has(i.storageId)),
+            removedHere,
+          ).items;
           const items = mergeStorageItems(state.catalog.items, listed, covered);
+          const kept = new Set(items.filter((i) => !covered.has(i.storageId)).map((i) => i.id));
+          const unconfirmed = new Set([...state.catalog.unconfirmed].filter((id) => kept.has(id)));
           const camera: CameraDetails = { ...state.camera, storages };
-          // Forget marks of files that are no longer on the storages just listed.
-          const scope = markScope(camera.summary);
-          const present = new Set(listed.flatMap((i) => itemMarkKeys(scope, i)));
-          const marks = pruneMarks(state.marks, scope, covered, present);
           let storageScope = state.storageScope;
           if (typeof storageScope === "number" && !storages.some((st) => st.id === storageScope)) {
             storageScope = defaultScope(storages);
           }
+          const stillLoading = loads.size > 0;
           set({
             camera,
             storageScope,
-            marks,
             catalog: {
-              status: "ready",
+              status: stillLoading ? "loading" : "ready",
               items,
-              fileCount: items.reduce((n, i) => n + i.files.length, 0),
-              progress: null,
+              fileCount: countFiles(items),
+              progress: stillLoading ? summariseProgress(storageProgress.values()) : null,
+              unconfirmed,
               error: null,
               loadedHidden:
                 hidden === undefined
@@ -627,12 +790,19 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
               loadedOnce: true,
             },
           });
-          if (marks !== state.marks) persistMarks(marks);
           syncSelection();
         } catch (err) {
           const e = asApiError(err);
-          if (token !== loadToken || e.kind === "disconnected" || !get().camera) return;
-          set({ catalog: { ...get().catalog, status: "error", error: e, progress: null } });
+          if (!finish() || e.kind === "disconnected" || !get().camera) return;
+          const stillLoading = loads.size > 0;
+          set({
+            catalog: {
+              ...get().catalog,
+              status: stillLoading ? "loading" : "error",
+              error: e,
+              progress: stillLoading ? summariseProgress(storageProgress.values()) : null,
+            },
+          });
         }
       },
 
@@ -670,12 +840,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       setKindFilter(filter) {
         if (get().kindFilter === filter) return;
         set({ kindFilter: filter });
-        syncSelection();
-      },
-
-      setMarkFilter(filter) {
-        if (get().markFilter === filter) return;
-        set({ markFilter: filter });
         syncSelection();
       },
 
@@ -753,23 +917,6 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         if (s.gridColumns !== columns || s.gridPageRows !== pageRows) set({ gridColumns: columns, gridPageRows: pageRows });
       },
 
-      setMark(itemIds, mark) {
-        const state = get();
-        if (!state.camera) return;
-        const view = selectView(state);
-        const keys = itemIds.flatMap((id) => view.keysById.get(id) ?? []);
-        const marks = applyMark(state.marks, keys, mark);
-        if (marks === state.marks) return;
-        set({ marks });
-        persistMarks(marks);
-        syncSelection();
-      },
-
-      markCurrent(mark) {
-        const ids = currentIds();
-        if (ids.length) actions.setMark(ids, mark);
-      },
-
       async startTransfer(mode, itemIds) {
         const s = get();
         if (!s.camera) return;
@@ -793,6 +940,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const items = resolveItems(itemIds);
         const handles = expandHandles(items);
         if (handles.length === 0) return;
+        if (unconfirmedIn(items)) {
+          actions.toast({ message: CHECKING_MESSAGE });
+          return;
+        }
         const token = ++transferToken;
         const transfer: TransferState = {
           token,
@@ -872,6 +1023,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         }
         const items = resolveItems(itemIds);
         if (items.length === 0) return;
+        if (unconfirmedIn(items)) {
+          actions.toast({ message: CHECKING_MESSAGE });
+          return;
+        }
         if (s.settings.confirmDelete) {
           set({ pendingDelete: { itemIds: items.map((i) => i.id) } });
           return;
@@ -931,14 +1086,19 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         if (!id) return;
         const index = view.indexById.get(id);
         if (index === undefined) return;
-        set({ viewer: { itemId: id, index } });
+        // A photo selected only because it was clicked (or reached with the arrow keys) to open
+        // the viewer isn't one the person chose: the viewer starts with nothing selected, so
+        // the photos selected there are exactly the ones picked out there.
+        const sel = state.selection;
+        const selection: SelectionState = sel.followsFocus ? { selected: new Set(), anchorId: sel.anchorId, focusId: sel.focusId } : sel;
+        set({ viewer: { itemId: id, index }, selection });
       },
 
       closeViewer() {
         const v = get().viewer;
         if (!v) return;
-        // Leave the grid on what the viewer was showing. A single selection follows the viewer
-        // (as in Finder's Quick Look); a larger selection is kept and only the focus moves.
+        // Leave the grid on what the viewer was showing, with the selection made there. With
+        // nothing selected, the photo shown becomes the selection, as in Finder's Quick Look.
         const state = get();
         const view = selectView(state);
         if (!view.indexById.has(v.itemId)) {
@@ -946,7 +1106,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           return;
         }
         const selection =
-          state.selection.selected.size <= 1
+          state.selection.selected.size === 0
             ? moveTo(state.selection, v.itemId, false, view.order, view.indexById)
             : { ...state.selection, focusId: v.itemId };
         set({ viewer: null, selection, focusRequest: { id: v.itemId, seq: ++focusSeq } });
@@ -1097,6 +1257,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       const items = resolveItems(itemIds);
       const handles = expandHandles(items);
       if (handles.length === 0) return;
+      if (unconfirmedIn(items)) {
+        actions.toast({ message: CHECKING_MESSAGE });
+        return;
+      }
       set({ deleting: true });
       try {
         const outcome = await guarded(() => backend.deleteFiles(handles));
@@ -1128,16 +1292,15 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       suppressAutoConnect: new Set(),
       connectingId: null,
       connectError: null,
+      waitingFor: null,
       camera: null,
       catalog: EMPTY_CATALOG,
       storageScope: "all",
       kindFilter: "all",
-      markFilter: "all",
       selection: EMPTY_SELECTION,
       gridColumns: 1,
       gridPageRows: 5,
       focusRequest: null,
-      marks: loadMarks(storage),
       transfer: null,
       deleting: false,
       pendingDelete: null,

@@ -14,11 +14,11 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 
 ## Features
 
-- **Browse** all of the camera's storage, memory cards and internal memory alike, in one fast grid.
+- **Browse** all of the camera's storage, memory cards and internal memory alike, in one fast grid. Photos show up newest first as the camera is read, so you can start on a big card straight away.
 - **Preview** photos full screen with their exposure details, DNG RAW files included.
 - **Move** photos to the computer: copy, verify, then delete from the camera. Or just **Copy**.
 - **Delete** bad shots on the camera without copying them first.
-- **Cull** with pick and reject marks as you go.
+- **Cull** as you go: flick through full screen, press S on each shot you don't want, then close the viewer and delete them together.
 - **Crop** before saving: freely, to a fixed shape such as 1:1 or 16:9, or to frame like a longer lens (35, 50, 85 or 135 mm, full-frame equivalent), worked out from the focal length each photo records.
 - **RAW+JPEG pairs** show as one shot and move together.
 - **Organise** copies into folders by date, by year then date, in the camera's own folders, or all in one folder.
@@ -35,13 +35,13 @@ Previews and crops work on JPEG, PNG and DNG files, and RAW+JPEG pairs use the J
 
 ## Screenshots
 
-Everything on the camera in one grid, with RAW+JPEG pairs, picks, a reject and a selection ready to move:
+Everything on the camera in one grid, with RAW+JPEG pairs and three photos selected:
 
-![The grid of photos on the camera, grouped by day, with three picks, one reject and three photos selected](docs/images/grid.png)
+![The grid of photos on the camera, grouped by day, with three photos selected](docs/images/grid.png)
 
-The viewer, with the exposure details and the file in the info panel:
+The viewer, with the photo selected and the exposure details and the file in the info panel:
 
-![A photo in the full-screen viewer, marked as a pick, with the info panel open](docs/images/viewer.png)
+![A photo in the full-screen viewer, selected, with the info panel open](docs/images/viewer.png)
 
 The crop editor framing a shot like a 35 mm lens:
 
@@ -141,7 +141,9 @@ More help: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 ## Using OpenPTP
 
-Connect the camera, pick it in OpenPTP, and the grid fills with everything on it. Select shots with the mouse or keyboard, then **Move**, **Copy** or **Delete**. Press Space to look closer, mark keepers and rejects as you go, and crop from the viewer. No camera to hand? Click **Try the demo camera** on the connect screen.
+Connect the camera, choose it in OpenPTP, and the grid fills with everything on it, newest first, as the camera is read. You don't have to wait for it to finish: the photos already shown can be opened, selected, copied, moved, deleted and cropped straight away. When you connect a camera again, OpenPTP shows the photos it read last time at once and checks the camera for changes; until that check is done, those photos can be looked at and selected, but not copied, moved, deleted or cropped.
+
+Select photos with the mouse or keyboard (the tick on a photo adds it to the selection), then **Move**, **Copy** or **Delete** them. To cull, press Space to open the viewer and flick through with the arrow keys: **S** (or **Select**) selects the photo shown. Select the bad shots, close the viewer, and the grid shows them selected, ready to delete together. Delete, Copy, Move and Crop in the viewer act on the photo shown. No camera to hand? Click **Try the demo camera** on the connect screen.
 
 ### Keyboard shortcuts
 
@@ -155,9 +157,6 @@ Use Cmd on macOS and Ctrl on Linux. In the grid:
 | Space or Enter | Open the viewer |
 | Cmd/Ctrl+A | Select all |
 | Esc | Clear the selection |
-| P | Mark as pick |
-| X | Mark as reject |
-| U | Clear the mark |
 | Delete or Backspace | Delete from the camera |
 | Cmd/Ctrl+R | Refresh from the camera |
 | Cmd/Ctrl+, | Settings |
@@ -169,12 +168,12 @@ In the viewer:
 |---|---|
 | Left and Right arrows | Previous and next photo |
 | Home, End | First and last photo |
+| S | Select or deselect the photo |
 | I | Show or hide photo info |
 | Z | Zoom in and out (or double-click) |
 | C | Crop |
-| P, X, U | Pick, reject, clear the mark |
-| Delete or Backspace | Delete from the camera |
-| Esc or Space | Close the viewer |
+| Delete or Backspace | Delete the photo from the camera |
+| Esc or Space | Close the viewer, keeping the selection |
 
 In the crop editor:
 

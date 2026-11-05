@@ -1,12 +1,13 @@
 /**
  * Full-screen viewer: toolbar, photo, filmstrip and info panel, plus the crop editor. The app
- * shell owns the item list, marks and confirmations; everything inside the overlay lives here.
+ * shell owns the item list, the selection and confirmations; everything inside the overlay
+ * lives here.
  */
 import {
   ChevronLeft,
   ChevronRight,
+  Circle,
   CircleCheck,
-  CircleX,
   Copy,
   Crop,
   ExternalLink,
@@ -25,8 +26,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { KeyboardEvent as ReactKeyboardEvent } from "react";
 
 import { api } from "../../lib/api";
+import { formatNumber } from "../../lib/format";
 import { isMac, revealLabel } from "../../lib/platform";
-import type { CropResult, Mark, PhotoItem } from "../../lib/types";
+import type { CropResult, PhotoItem } from "../../lib/types";
 import { isDestructiveTarget } from "../common/destructive";
 import { CropEditor } from "./CropEditor";
 import type { Size } from "./cropMath";
@@ -58,6 +60,8 @@ const NOTICE_MS = { info: 4000, error: 8000 } as const;
 
 const CROP_FORMATS_REASON = "Crop works with JPEG, DNG and PNG photos";
 const PROTECTED_REASON = "This photo is protected on the camera. Turn off protection on the camera to delete it.";
+/** A photo from what OpenPTP remembered of the camera waits for the camera to confirm it. */
+const CHECKING_REASON = "OpenPTP is still checking the camera for changes";
 const FILE_MANAGER = isMac ? "Finder" : "the file manager";
 const REVEAL_REASON = `OpenPTP only opens photos and videos in other apps, as other files from a camera could hold a program. Show this one in ${FILE_MANAGER} and open it from there if you trust it.`;
 
@@ -88,11 +92,12 @@ function Viewer({
   item,
   session,
   canDelete,
-  marks,
+  selected,
+  unconfirmed,
   settings,
   onNavigate,
   onClose,
-  onMark,
+  onToggleSelect,
   onCopy,
   onMove,
   onDelete,
@@ -123,9 +128,10 @@ function Viewer({
   const previewSize = preview.itemId === item.id ? preview.size : null;
 
   const total = items.length;
-  const mark: Mark | null = marks[item.id] ?? null;
+  const isSelected = selected.has(item.id);
+  const checking = unconfirmed?.has(item.id) ?? false;
   const previewable = isPreviewable(item);
-  const croppable = isCroppable(item) && previewStatus !== "error";
+  const croppable = isCroppable(item) && previewStatus !== "error" && !checking;
   const original = originalAction(item);
   const isOpening = opening === item.id;
   const metadata = useItemMetadata(session, item.primary, infoOpen && !cropping, previewStatus === "loaded");
@@ -240,14 +246,21 @@ function Viewer({
 
   const toggleZoom = () => stageRef.current?.toggleZoom();
 
-  const setItemMark = (next: Mark | null) => {
-    onMark(item.id, next);
-    setAnnouncement(next === "pick" ? "Marked as pick" : next === "reject" ? "Marked as reject" : "Mark cleared");
+  /** S and the Select button: add the photo to the selection, or take it out. */
+  const toggleSelect = () => {
+    onToggleSelect(item.id);
+    setAnnouncement(`${item.baseName} ${isSelected ? "deselected" : "selected"}`);
   };
 
-  const toggleMark = (next: Mark) => setItemMark(mark === next ? null : next);
+  /** The photo can't be acted on until the camera has confirmed it: say so instead. */
+  const waitForCheck = () => {
+    if (!checking) return false;
+    setNotice({ itemId: item.id, tone: "info", text: `${CHECKING_REASON}. Try again in a moment.` });
+    return true;
+  };
 
   const startCrop = () => {
+    if (waitForCheck()) return;
     if (!croppable) {
       setNotice({
         itemId: item.id,
@@ -261,6 +274,7 @@ function Viewer({
   };
 
   const requestDelete = () => {
+    if (waitForCheck()) return;
     if (item.protected) {
       setNotice({ itemId: item.id, tone: "error", text: PROTECTED_REASON });
       return;
@@ -357,14 +371,8 @@ function Viewer({
           case "c":
             startCrop();
             break;
-          case "p":
-            setItemMark("pick");
-            break;
-          case "x":
-            setItemMark("reject");
-            break;
-          case "u":
-            setItemMark(null);
+          case "s":
+            toggleSelect();
             break;
           case "z":
             toggleZoom();
@@ -453,6 +461,11 @@ function Viewer({
               Protected
             </span>
           ) : null}
+          {selected.size > 0 ? (
+            <span className="pv-title-meta pv-title-selected" data-testid="viewer-selected-count">
+              {formatNumber(selected.size)} selected
+            </span>
+          ) : null}
         </div>
 
         {cropping ? (
@@ -494,30 +507,45 @@ function Viewer({
               label="Crop"
               shortcut="C"
               disabled={!croppable}
-              disabledReason={previewStatus === "error" && isCroppable(item) ? "The preview needs to load first" : CROP_FORMATS_REASON}
+              disabledReason={
+                checking ? CHECKING_REASON : previewStatus === "error" && isCroppable(item) ? "The preview needs to load first" : CROP_FORMATS_REASON
+              }
               onClick={fromToolbar(startCrop)}
             >
               <Crop size={16} />
             </IconButton>
             <span className="pv-toolbar-sep" aria-hidden="true" />
-            <IconButton label="Pick" shortcut="P" tone="pick" pressed={mark === "pick"} onClick={fromToolbar(() => toggleMark("pick"))}>
-              <CircleCheck size={16} />
-            </IconButton>
-            <IconButton
-              label="Reject"
-              shortcut="X"
-              tone="reject"
-              pressed={mark === "reject"}
-              onClick={fromToolbar(() => toggleMark("reject"))}
+            {/* The grid's tick, for the photo shown: select the ones to act on, then close. */}
+            <button
+              type="button"
+              className="pv-select-btn pv-tip"
+              aria-label="Select"
+              aria-pressed={isSelected}
+              aria-keyshortcuts="S"
+              data-tip={isSelected ? "Selected. Press S to deselect it" : "Select this photo (S)"}
+              data-testid="viewer-select"
+              onClick={fromToolbar(toggleSelect)}
             >
-              <CircleX size={16} />
-            </IconButton>
+              {isSelected ? <CircleCheck size={16} aria-hidden="true" /> : <Circle size={16} aria-hidden="true" />}
+              Select
+            </button>
             <span className="pv-toolbar-sep" aria-hidden="true" />
-            <IconButton label="Copy to computer" onClick={fromToolbar(() => onCopy([item.id]))}>
+            <IconButton
+              label="Copy to computer"
+              disabled={checking}
+              disabledReason={CHECKING_REASON}
+              onClick={fromToolbar(() => onCopy([item.id]))}
+            >
               <Copy size={16} />
             </IconButton>
             {canDelete ? (
-              <IconButton label="Move to computer" data-destructive="" onClick={fromToolbar(() => onMove([item.id]))}>
+              <IconButton
+                label="Move to computer"
+                disabled={checking}
+                disabledReason={CHECKING_REASON}
+                data-destructive=""
+                onClick={fromToolbar(() => onMove([item.id]))}
+              >
                 <FolderInput size={16} />
               </IconButton>
             ) : null}
@@ -527,8 +555,8 @@ function Viewer({
                 shortcut="Delete"
                 keyShortcuts="Delete Backspace"
                 tone="danger"
-                disabled={item.protected}
-                disabledReason="Protected on the camera"
+                disabled={item.protected || checking}
+                disabledReason={checking ? CHECKING_REASON : "Protected on the camera"}
                 data-destructive=""
                 onClick={fromToolbar(requestDelete)}
               >
@@ -569,10 +597,10 @@ function Viewer({
                 onStatus={onStatus}
                 onZoomChange={onZoomChange}
               />
-              {mark ? (
-                <div className="pv-mark-badge" data-mark={mark}>
-                  {mark === "pick" ? <CircleCheck size={15} aria-hidden="true" /> : <CircleX size={15} aria-hidden="true" />}
-                  {mark === "pick" ? "Pick" : "Reject"}
+              {isSelected ? (
+                <div className="pv-selected-badge" data-testid="viewer-selected-badge">
+                  <CircleCheck size={15} aria-hidden="true" />
+                  Selected
                 </div>
               ) : null}
               {index > 0 ? (
@@ -611,10 +639,10 @@ function Viewer({
               ) : null}
             </div>
             {total > 1 ? (
-              <Filmstrip items={items} index={index} session={session} marks={marks} onNavigate={onNavigate} />
+              <Filmstrip items={items} index={index} session={session} selected={selected} onNavigate={onNavigate} />
             ) : null}
           </div>
-          {infoOpen ? <InfoPanel item={item} mark={mark} metadata={metadata} previewSize={previewSize} /> : null}
+          {infoOpen ? <InfoPanel item={item} metadata={metadata} previewSize={previewSize} /> : null}
         </div>
       )}
 

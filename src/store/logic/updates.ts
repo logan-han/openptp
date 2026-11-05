@@ -1,7 +1,7 @@
 // In-app updates: when OpenPTP checks by itself, and how the update's state reads to the user.
 
 import type { AvailableUpdate, UpdatesOff } from "../../lib/backend/types";
-import type { KeyValueStorage } from "./marks";
+import type { KeyValueStorage } from "./storage";
 
 /** Where OpenPTP remembers when it last checked for updates (milliseconds since 1970). */
 export const UPDATE_CHECK_KEY = "openptp.updates.lastCheck";

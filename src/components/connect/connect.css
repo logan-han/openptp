@@ -317,6 +317,12 @@
   margin-top: var(--space-5);
 }
 
+.connect-waiting {
+  display: flex;
+  justify-content: center;
+  margin-top: var(--space-4);
+}
+
 /* Short windows (down to the 600 px minimum): a smaller drawing and less air above it, so the
    camera and what to do about an error stay in view. */
 @media (max-height: 720px) {

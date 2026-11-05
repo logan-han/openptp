@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
   await waitForGrid(page);
 });
 
-test("filters by kind and mark, with counts", async ({ page }) => {
+test("filters by kind, with counts, and offers no marks besides the selection", async ({ page }) => {
   const video = page.getByTestId("kind-video");
   await expect(video).toContainText("Video3");
   await video.click();
@@ -23,13 +23,14 @@ test("filters by kind and mark, with counts", async ({ page }) => {
   await expect(page.locator('[data-testid="tile"] .badge').first()).toHaveText("DNG");
 
   await page.getByTestId("kind-all").click();
+  await expect(page.getByTestId("item-count")).toHaveText("150 items");
+  // One way to choose photos: the tick.
+  await expect(page.getByRole("group", { name: "Show marks" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: /^(Picked|Rejected|Unmarked)/ })).toHaveCount(0);
   await tile(page, "IMG_0220").click();
-  await page.keyboard.press("p");
-  await page.getByTestId("mark-pick").click();
-  await expect(page.getByTestId("item-count")).toHaveText("1 of 150");
-  await expect(page.getByTestId("tile")).toHaveCount(1);
-  await page.getByTestId("mark-unmarked").click();
-  await expect(page.getByTestId("item-count")).toHaveText("149 of 150");
+  for (const key of ["p", "x", "u"]) await page.keyboard.press(key);
+  await expect(page.locator("[data-mark]")).toHaveCount(0);
+  await expect(page.getByTestId("selection-summary")).toContainText("1 photo selected");
 });
 
 test("Shift+click selects a range in grid order, Cmd/Ctrl+click toggles", async ({ page }, testInfo) => {
@@ -58,7 +59,7 @@ test("selects a whole day from its header", async ({ page }) => {
   await expect(page.getByTestId("actionbar-hint")).toBeVisible();
 });
 
-test("keyboard: arrows move the selection, Shift extends, P/X/U mark, Esc clears", async ({ page }) => {
+test("keyboard: arrows move the selection, Shift extends, Esc clears", async ({ page }) => {
   const names = await tileNames(page);
   await tile(page, names[0]).click();
   await page.keyboard.press("ArrowRight");
@@ -67,13 +68,7 @@ test("keyboard: arrows move the selection, Shift extends, P/X/U mark, Esc clears
   await page.keyboard.press("Shift+ArrowRight");
   await page.keyboard.press("Shift+ArrowRight");
   await expect(page.getByTestId("selection-summary")).toContainText("3 photos selected");
-
-  await page.keyboard.press("p");
-  for (const n of names.slice(1, 4)) await expect(tile(page, n)).toHaveAttribute("data-mark", "pick");
-  await page.keyboard.press("x");
-  await expect(tile(page, names[2])).toHaveAttribute("data-mark", "reject");
-  await page.keyboard.press("u");
-  await expect(tile(page, names[2])).not.toHaveAttribute("data-mark", /.+/);
+  for (const n of names.slice(1, 4)) await expect(tile(page, n)).toHaveAttribute("aria-selected", "true");
 
   await page.keyboard.press("ArrowDown");
   await expect(page.getByTestId("selection-summary")).toContainText("1 photo selected");
@@ -84,16 +79,19 @@ test("keyboard: arrows move the selection, Shift extends, P/X/U mark, Esc clears
   await expect(page.getByTestId("actionbar-hint")).toBeVisible();
 });
 
-test("reject, then Delete N rejected with a confirmation", async ({ page }, testInfo) => {
+test("tick photos, then delete them with a confirmation", async ({ page }, testInfo) => {
   const names = await tileNames(page);
-  const victims = names.slice(0, 3);
-  await tile(page, victims[0]).click();
-  await tile(page, victims[2]).click({ modifiers: ["Shift"] });
-  await page.keyboard.press("x");
-  await page.keyboard.press("Escape");
-  for (const n of victims) await expect(tile(page, n)).toHaveAttribute("data-mark", "reject");
+  const victims = [names[0], names[2], names[5]];
+  // The tick on each tile adds it to the selection.
+  for (const n of victims) {
+    await tile(page, n).hover();
+    await tile(page, n).locator(".tile-check").click();
+  }
+  for (const n of victims) await expect(tile(page, n)).toHaveAttribute("aria-selected", "true");
+  await expect(tile(page, names[1])).toHaveAttribute("aria-selected", "false");
+  await expect(page.getByTestId("selection-summary")).toContainText("3 photos selected");
 
-  await page.getByRole("button", { name: "Delete 3 rejected" }).click();
+  await page.getByTestId("delete-button").click();
   const dialog = page.getByTestId("confirm-delete");
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("heading")).toHaveText(/^Delete 3 photos( \(\d+ files\))? from the camera\?$/);
@@ -104,7 +102,7 @@ test("reject, then Delete N rejected with a confirmation", async ({ page }, test
   await expect(page.getByTestId("toast").filter({ hasText: "Deleted 3 photos from the camera" })).toBeVisible();
   await expect(page.getByTestId("item-count")).toHaveText("147 items");
   for (const n of victims) await expect(tile(page, n)).toHaveCount(0);
-  await expect(page.getByRole("button", { name: /rejected$/ })).toHaveCount(0);
+  await expect(tile(page, names[1])).toBeVisible();
 });
 
 test("cancelling the confirmation keeps the photos", async ({ page }) => {

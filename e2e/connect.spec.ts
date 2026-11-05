@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-import { LINUX_USER_AGENT, MAC_USER_AGENT, mock, open, snap, tile, tileNames, waitForGrid } from "./helpers";
+import { LINUX_USER_AGENT, MAC_USER_AGENT, mock, open, snap, tile, waitForGrid, waitForTiles } from "./helpers";
 
 test.describe("connecting", () => {
   test("auto-connects to the only camera and shows the catalogue grouped by day", async ({ page }, testInfo) => {
@@ -19,11 +19,16 @@ test.describe("connecting", () => {
     await snap(page, testInfo, "main-grid");
   });
 
-  test("shows the catalogue loading with progress", async ({ page }, testInfo) => {
+  test("shows the photos as the camera is read, with how far it has got", async ({ page }, testInfo) => {
     await open(page, "slow");
-    await expect(page.getByTestId("catalog-loading")).toBeVisible();
-    await expect(page.getByTestId("catalog-progress")).toContainText(/Reading camera… [\d,]+ items?, DCIM\/10\dMEDIA/);
+    await waitForTiles(page);
+    const line = page.getByTestId("catalog-progress-text");
+    await expect(line).toHaveText(/^Reading camera… [\d,]+ of [\d,]+$/);
+    // No placeholders once there are photos to show.
+    await expect(page.getByTestId("catalog-loading")).toHaveCount(0);
     await snap(page, testInfo, "catalogue-loading");
+    // Newest first, so what is shown stays put as older photos arrive.
+    await expect(page.getByTestId("tile").first()).toHaveAttribute("data-name", "IMG_0220");
   });
 
   test("exclusive access: release the camera and connect", async ({ page }, testInfo) => {
@@ -117,51 +122,49 @@ test.describe("connecting", () => {
     );
   });
 
-  test("an unplugged camera goes back to the connect screen and keeps its marks", async ({ page }) => {
+  test("an unplugged camera goes back to the connect screen, and connects again when it's back", async ({ page }) => {
     await open(page);
     await waitForGrid(page);
-    await tile(page, "IMG_0219").click();
-    await page.keyboard.press("x");
-    await expect(tile(page, "IMG_0219")).toHaveAttribute("data-mark", "reject");
-
+    // Past the moments after connecting, when a camera that goes away is waited for instead.
+    await page.waitForTimeout(3_000);
     await mock(page, "unplug");
     const toast = page.getByTestId("toast").filter({ hasText: "Camera disconnected" });
     await expect(toast).toBeVisible();
     await expect(toast).toContainText("The camera was unplugged.");
     await expect(page.getByTestId("connect-screen")).toBeVisible();
+    await expect(page.getByTestId("waiting-for-camera")).toHaveCount(0);
 
     await mock(page, "plug");
     await waitForGrid(page);
-    await expect(tile(page, "IMG_0219")).toHaveAttribute("data-mark", "reject");
+    await expect(tile(page, "IMG_0219")).toBeVisible();
   });
 
-  test("a card reused with numbering reset doesn't inherit the old card's rejects", async ({ page }) => {
-    // The mock camera's SD card, storage 0x00010001.
-    const sdCard = page.getByTestId("storage-65537");
-    await open(page);
-    await waitForGrid(page);
-    await sdCard.click();
-    const names = (await tileNames(page)).slice(0, 3);
-    await tile(page, names[0]).click();
-    await tile(page, names[2]).click({ modifiers: ["Shift"] });
-    await page.keyboard.press("x");
-    await page.keyboard.press("Escape");
-    for (const name of names) await expect(tile(page, name)).toHaveAttribute("data-mark", "reject");
-    await expect(page.getByRole("button", { name: "Delete 3 rejected" })).toBeVisible();
+  test("a camera that drops off straight after connecting is waited for, then connected again", async ({ page }, testInfo) => {
+    // As some cameras do while they get ready: gone 150 ms after the first connect, back 2 s later.
+    await open(page, "dropoff");
+    const waiting = page.getByTestId("waiting-for-camera");
+    await expect(waiting).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Waiting for the camera…" })).toBeVisible();
+    await expect(page.getByTestId("connect-screen")).toContainText("Example Camera X1 disconnected straight after connecting");
+    await expect(page.getByTestId("no-camera")).toHaveCount(0);
+    await snap(page, testInfo, "connect-waiting");
 
-    // Formatted in the camera and shot again: the same names, other photos.
+    await waitForGrid(page);
+    await expect(page.getByTestId("camera-name")).toHaveText("Example Camera X1");
+    await expect(page.getByTestId("item-count")).toHaveText("150 items");
+    await expect(page.getByTestId("toast").filter({ hasText: "Camera disconnected" })).toHaveCount(0);
+  });
+
+  test("waiting for a camera that went away can be stopped", async ({ page }) => {
+    await open(page);
+    await expect(page.getByTestId("camera-name")).toHaveText("Example Camera X1");
     await mock(page, "unplug");
-    await expect(page.getByTestId("connect-screen")).toBeVisible();
-    await mock(page, "reuseCard");
+    await page.getByRole("button", { name: "Stop waiting" }).click();
+    await expect(page.getByRole("heading", { name: "Plug in your camera" })).toBeVisible();
+    await expect(page.getByTestId("no-camera")).toBeVisible();
+    // It connects by itself when plugged in again, as any only camera does.
     await mock(page, "plug");
     await waitForGrid(page);
-    await sdCard.click();
-    for (const name of names) {
-      await expect(tile(page, name)).toBeVisible();
-      await expect(tile(page, name)).not.toHaveAttribute("data-mark", /.+/);
-    }
-    await expect(page.getByRole("button", { name: /rejected$/ })).toHaveCount(0);
-    await expect(page.getByTestId("mark-reject")).toContainText("0");
   });
 
   test("a camera with nothing on it says so", async ({ page }) => {

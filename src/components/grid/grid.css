@@ -137,16 +137,6 @@
   opacity: 1;
 }
 
-.tile[data-mark="reject"] .thumb-img {
-  opacity: 0.32;
-}
-
-.tile[data-mark="reject"] .tile-name {
-  color: var(--text-faint);
-  text-decoration: line-through;
-  text-decoration-color: var(--reject);
-}
-
 .thumb-fallback {
   display: flex;
   flex-direction: column;
@@ -182,26 +172,6 @@
   border-color: var(--selection);
   background: var(--selection);
   color: var(--bg);
-}
-
-.tile-mark {
-  position: absolute;
-  top: var(--space-1);
-  right: var(--space-1);
-  display: grid;
-  place-items: center;
-  width: 18px;
-  height: 18px;
-  border-radius: 50%;
-  color: var(--bg);
-}
-
-.tile-mark.is-pick {
-  background: var(--pick);
-}
-
-.tile-mark.is-reject {
-  background: var(--reject);
 }
 
 .tile-lock {

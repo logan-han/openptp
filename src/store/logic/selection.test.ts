@@ -140,3 +140,30 @@ describe("bulk changes", () => {
     expect(same).toBe(next);
   });
 });
+
+describe("a selection that only follows the focus", () => {
+  it("comes from a plain click or an arrow key", () => {
+    expect(applyClick(EMPTY_SELECTION, "b", plain, order, index).followsFocus).toBe(true);
+    expect(moveTo(EMPTY_SELECTION, "c", false, order, index).followsFocus).toBe(true);
+  });
+
+  it("stops once photos are chosen", () => {
+    const clicked = applyClick(EMPTY_SELECTION, "b", plain, order, index);
+    expect(applyClick(clicked, "d", cmd, order, index).followsFocus).toBeUndefined();
+    expect(applyClick(clicked, "d", shift, order, index).followsFocus).toBeUndefined();
+    expect(toggleOne(clicked, "b").followsFocus).toBeUndefined();
+    expect(toggleOne(EMPTY_SELECTION, "b").followsFocus).toBeUndefined();
+    expect(moveTo(clicked, "c", true, order, index).followsFocus).toBeUndefined();
+    expect(selectAll(clicked, order).followsFocus).toBeUndefined();
+    expect(setMany(clicked, ["e"], true).followsFocus).toBeUndefined();
+    expect(clearSelection(clicked).followsFocus).toBeUndefined();
+  });
+
+  it("still follows the focus when its photo gets a new id", () => {
+    const clicked = applyClick(EMPTY_SELECTION, "b", plain, order, index);
+    const renamed = pruneSelection(clicked, (id) => id === "b2", new Map([["b", "b2"]]));
+    expect(ids(renamed)).toEqual(["b2"]);
+    expect(renamed.followsFocus).toBe(true);
+    expect(pruneSelection(clicked, () => false).followsFocus).toBeUndefined();
+  });
+});

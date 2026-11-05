@@ -90,18 +90,6 @@ export function handleShortcut(e: KeyboardEvent): void {
         a.clearSelection();
       }
       return;
-    case "p":
-      e.preventDefault();
-      a.markCurrent("pick");
-      return;
-    case "x":
-      e.preventDefault();
-      a.markCurrent("reject");
-      return;
-    case "u":
-      e.preventDefault();
-      a.markCurrent(null);
-      return;
     case "Delete":
     case "Backspace":
       e.preventDefault();

@@ -121,6 +121,11 @@
   color: var(--warning);
 }
 
+.pv-title-selected {
+  color: var(--selection);
+  font-weight: 600;
+}
+
 .pv-topbar-hint {
   margin: 0;
   color: var(--text-faint);
@@ -186,14 +191,39 @@
   color: var(--text);
 }
 
-.pv-icon-btn--pick[aria-pressed="true"],
-.pv-icon-btn--pick[aria-pressed="true"]:hover:not(:disabled) {
-  color: var(--pick);
+/* Select: the grid's blue tick for the photo shown. Labelled, so its state reads at a glance. */
+.pv-select-btn {
+  position: relative;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: var(--control-height);
+  padding: 0 var(--space-3) 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-dim);
+  font-size: var(--text-md);
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
 }
 
-.pv-icon-btn--reject[aria-pressed="true"],
-.pv-icon-btn--reject[aria-pressed="true"]:hover:not(:disabled) {
-  color: var(--reject);
+.pv-select-btn:hover {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.pv-select-btn[aria-pressed="true"],
+.pv-select-btn[aria-pressed="true"]:hover {
+  border-color: var(--selection);
+  background: var(--selection);
+  color: var(--bg);
 }
 
 .pv-icon-btn--danger:hover:not(:disabled) {
@@ -568,7 +598,8 @@
   }
 }
 
-.pv-mark-badge {
+/* Top left, where the grid's tile shows its tick. */
+.pv-selected-badge {
   position: absolute;
   top: var(--space-4);
   left: var(--space-4);
@@ -578,18 +609,12 @@
   gap: var(--space-1);
   padding: var(--space-1) var(--space-3) var(--space-1) var(--space-2);
   border-radius: 999px;
-  color: var(--viewer-bg);
+  background: var(--selection);
+  /* As on the grid's tick, so it reads in both themes. */
+  color: var(--bg);
   font-size: var(--text-sm);
   font-weight: 700;
   pointer-events: none;
-}
-
-.pv-mark-badge[data-mark="pick"] {
-  background: var(--pick);
-}
-
-.pv-mark-badge[data-mark="reject"] {
-  background: var(--reject);
 }
 
 .pv-notice {
@@ -696,25 +721,21 @@
   -webkit-user-drag: none;
 }
 
-.pv-strip-thumb[data-mark]::after {
-  content: "";
+.pv-strip-thumb[data-selected] {
+  opacity: 0.9;
+}
+
+.pv-strip-check {
   position: absolute;
-  right: 0;
-  bottom: 0;
-  left: 0;
-  height: 3px;
-}
-
-.pv-strip-thumb[data-mark="pick"]::after {
-  background: var(--pick);
-}
-
-.pv-strip-thumb[data-mark="reject"]::after {
-  background: var(--reject);
-}
-
-.pv-strip-thumb[data-mark="reject"] img {
-  opacity: 0.5;
+  top: 3px;
+  left: 3px;
+  display: grid;
+  place-items: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--selection);
+  color: var(--bg);
 }
 
 .pv-strip-placeholder {
@@ -836,16 +857,6 @@
   align-items: center;
   gap: var(--space-1);
   color: var(--warning);
-}
-
-.pv-mark-text[data-mark="pick"] {
-  color: var(--pick);
-  font-weight: 600;
-}
-
-.pv-mark-text[data-mark="reject"] {
-  color: var(--reject);
-  font-weight: 600;
 }
 
 .pv-files {

@@ -5,10 +5,16 @@ export async function open(page: Page, mock?: string): Promise<void> {
   await page.goto(mock ? `/?mock=${mock}` : "/");
 }
 
-/** Wait until the main screen shows photos. */
-export async function waitForGrid(page: Page): Promise<void> {
+/** Wait until the main screen shows photos, which it does while the camera is still being read. */
+export async function waitForTiles(page: Page): Promise<void> {
   await expect(page.getByTestId("photo-grid")).toBeVisible();
   await expect(page.getByTestId("tile").first()).toBeVisible();
+}
+
+/** Wait until the main screen shows photos and the camera has been read to the end. */
+export async function waitForGrid(page: Page): Promise<void> {
+  await waitForTiles(page);
+  await expect(page.getByTestId("catalog-progress-line")).toHaveCount(0, { timeout: 20_000 });
 }
 
 export function tile(page: Page, name: string): Locator {

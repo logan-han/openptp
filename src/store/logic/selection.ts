@@ -6,6 +6,12 @@ export interface SelectionState {
   anchorId: string | null;
   /** The keyboard focus (roving tab stop). */
   focusId: string | null;
+  /**
+   * The selection is only the photo a plain click or an arrow key moved to, as in Finder,
+   * rather than photos chosen one by one. The viewer starts without it, so selecting photos
+   * there never takes along the one that was clicked to open it.
+   */
+  followsFocus?: boolean;
 }
 
 export const EMPTY_SELECTION: SelectionState = { selected: new Set(), anchorId: null, focusId: null };
@@ -57,7 +63,7 @@ export function applyClick(
     else selected.add(id);
     return { selected, anchorId: id, focusId: id };
   }
-  return { selected: new Set([id]), anchorId: id, focusId: id };
+  return { selected: new Set([id]), anchorId: id, focusId: id, followsFocus: true };
 }
 
 /** Toggle one item (the tile checkbox), leaving the rest of the selection alone. */
@@ -86,7 +92,7 @@ export function moveTo(
           : targetId;
     return { selected: new Set(rangeIds(order, indexById, anchor, targetId)), anchorId: anchor, focusId: targetId };
   }
-  return { selected: new Set([targetId]), anchorId: targetId, focusId: targetId };
+  return { selected: new Set([targetId]), anchorId: targetId, focusId: targetId, followsFocus: true };
 }
 
 export function selectAll(state: SelectionState, order: readonly string[]): SelectionState {
@@ -97,7 +103,7 @@ export function selectAll(state: SelectionState, order: readonly string[]): Sele
 
 export function clearSelection(state: SelectionState): SelectionState {
   if (state.selected.size === 0) return state;
-  return { ...state, selected: new Set() };
+  return { selected: new Set(), anchorId: state.anchorId, focusId: state.focusId };
 }
 
 /** Add or remove a block of ids (select-all-for-the-day). */
@@ -135,5 +141,6 @@ export function pruneSelection(
   const anchorId = follow(state.anchorId);
   const focusId = follow(state.focusId);
   if (!changed && anchorId === state.anchorId && focusId === state.focusId) return state;
-  return { selected, anchorId, focusId };
+  // The photo the focus moved to is still the only one when its id changed.
+  return state.followsFocus && selected.size === 1 ? { selected, anchorId, focusId, followsFocus: true } : { selected, anchorId, focusId };
 }

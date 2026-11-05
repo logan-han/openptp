@@ -10,15 +10,17 @@ import "./connect.css";
 export const SLOW_LINK_WARNING = "Slow USB connection. Use a data cable plugged straight into the computer.";
 
 export function ConnectScreen() {
-  const { cameras, camerasLoaded, connectingId, connectError } = useAppShallow((s) => ({
+  const { cameras, camerasLoaded, connectingId, connectError, waitingFor } = useAppShallow((s) => ({
     cameras: s.cameras,
     camerasLoaded: s.camerasLoaded,
     connectingId: s.connectingId,
     connectError: s.connectError,
+    waitingFor: s.waitingFor,
   }));
   const sorted = [...cameras].sort((a, b) => a.model.localeCompare(b.model) || a.id.localeCompare(b.id));
   const connectingName =
     connectingId === DEMO_CAMERA_ID ? "the demo camera" : (cameras.find((c) => c.id === connectingId)?.model ?? null);
+  const waiting = waitingFor !== null && !connectingName;
 
   let heading = "Plug in your camera";
   let lede = "OpenPTP finds it as soon as it's connected over USB.";
@@ -28,6 +30,9 @@ export function ConnectScreen() {
   } else if (connectingName) {
     heading = `Connecting to ${connectingName}…`;
     lede = "Reading what the camera can do.";
+  } else if (waitingFor) {
+    heading = "Waiting for the camera…";
+    lede = `${waitingFor.model} disconnected straight after connecting, as some cameras do while they get ready. OpenPTP connects again as soon as it's back.`;
   } else if (connectError && sorted.some((c) => c.id === connectError.cameraId)) {
     const failed = sorted.find((c) => c.id === connectError.cameraId)!;
     heading = `Couldn't connect to ${failed.model}`;
@@ -37,7 +42,7 @@ export function ConnectScreen() {
     lede = "Connect to see what's on it.";
   }
 
-  const illustration = connectingId ? "connecting" : sorted.length ? "found" : "idle";
+  const illustration = connectingId || waiting ? "connecting" : sorted.length ? "found" : "idle";
 
   return (
     <div className="connect-screen" data-testid="connect-screen">
@@ -75,6 +80,14 @@ export function ConnectScreen() {
           </h1>
           {lede ? <p className="connect-lede">{lede}</p> : null}
 
+          {waiting && waitingFor ? (
+            <div className="connect-waiting" data-testid="waiting-for-camera" data-camera={waitingFor.cameraId}>
+              <button type="button" className="btn" onClick={actions.stopWaiting}>
+                Stop waiting
+              </button>
+            </div>
+          ) : null}
+
           {sorted.length > 0 ? (
             <ul className="camera-list" aria-label="Cameras">
               {sorted.map((c) => (
@@ -87,7 +100,7 @@ export function ConnectScreen() {
                 />
               ))}
             </ul>
-          ) : camerasLoaded ? (
+          ) : camerasLoaded && !waiting ? (
             <NoCameraHelp />
           ) : null}
 

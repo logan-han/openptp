@@ -20,13 +20,13 @@ test("cameras that can't delete over USB disable Move and Delete and explain why
   await del.click({ force: true });
   await expect(page.getByTestId("confirm-delete")).toHaveCount(0);
 
-  await page.keyboard.press("x");
-  await tile(page, names[1]).click();
-  await page.keyboard.press("p");
+  // The viewer leaves out what the camera can't do, and keeps Copy and Select.
+  await tile(page, names[1]).dblclick();
+  const viewer = page.getByRole("dialog", { name: "Photo viewer" });
+  await expect(viewer.getByRole("button", { name: "Copy to computer" })).toBeVisible();
+  await expect(viewer.getByRole("button", { name: "Select", exact: true })).toBeVisible();
+  await expect(viewer.getByRole("button", { name: /^(Move to computer|Delete from camera)/ })).toHaveCount(0);
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("button", { name: /rejected$/ })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Copy 1 picked" })).toBeVisible();
-  await expect(page.getByRole("button", { name: /^Move \d+ picked$/ })).toHaveCount(0);
 
   await tile(page, names[1]).click();
   await page.keyboard.press("Delete");
@@ -146,13 +146,16 @@ test("? shows the keyboard shortcuts", async ({ page }, testInfo) => {
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText("Extend the selection");
   await expect(dialog).toContainText("Delete from the camera (asks first)");
+  await expect(dialog).toContainText("Select or deselect the photo");
   await expect(dialog).toContainText("Close the viewer");
   await expect(dialog).toContainText("Swap portrait and landscape");
+  await expect(dialog).not.toContainText(/\b(Pick|Reject|mark)\b/);
   await snap(page, testInfo, "shortcuts");
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   // Shortcuts are back once the overlay closes.
   await tile(page, (await tileNames(page))[0]).click();
-  await page.keyboard.press("x");
-  await expect(page.getByTestId("mark-reject")).toContainText("1");
+  await page.keyboard.press("Delete");
+  await expect(page.getByTestId("confirm-delete")).toBeVisible();
+  await page.keyboard.press("Escape");
 });
