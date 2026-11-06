@@ -1,7 +1,7 @@
 {
   "name": "openptp",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Move, cull and crop photos straight off any PTP/MTP camera over USB, on macOS and Linux",
   "scripts": {
