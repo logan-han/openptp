@@ -2,37 +2,6 @@ import { expect, test, type Page } from "@playwright/test";
 
 import { open, primaryModifier, snap, tile, tileNames, waitForGrid } from "./helpers";
 
-test("cameras that can't delete over USB disable Move and Delete and explain why", async ({ page }, testInfo) => {
-  await open(page, "nodelete");
-  await waitForGrid(page);
-  const names = await tileNames(page);
-  await tile(page, names[0]).click();
-  const move = page.getByTestId("move-button");
-  const del = page.getByTestId("delete-button");
-  await expect(move).toHaveAttribute("aria-disabled", "true");
-  await expect(del).toHaveAttribute("aria-disabled", "true");
-  await expect(move).toHaveAttribute("title", /can't delete files over USB/);
-  await expect(del).toHaveAttribute("title", /can't delete files over USB/);
-  await expect(page.getByRole("button", { name: "Copy", exact: true })).toBeEnabled();
-  await snap(page, testInfo, "no-delete");
-
-  // aria-disabled keeps the explanation reachable; clicking it does nothing.
-  await del.click({ force: true });
-  await expect(page.getByTestId("confirm-delete")).toHaveCount(0);
-
-  // The viewer leaves out what the camera can't do, and keeps Copy and Select.
-  await tile(page, names[1]).dblclick();
-  const viewer = page.getByRole("dialog", { name: "Photo viewer" });
-  await expect(viewer.getByRole("button", { name: "Copy to computer" })).toBeVisible();
-  await expect(viewer.getByRole("button", { name: "Select", exact: true })).toBeVisible();
-  await expect(viewer.getByRole("button", { name: /^(Move to computer|Delete from camera)/ })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await tile(page, names[1]).click();
-  await page.keyboard.press("Delete");
-  await expect(page.getByTestId("toast").filter({ hasText: "This camera can't delete files over USB." })).toBeVisible();
-});
-
 test("settings save and apply", async ({ page }, testInfo) => {
   await open(page);
   await waitForGrid(page);

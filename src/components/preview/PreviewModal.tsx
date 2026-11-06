@@ -29,6 +29,7 @@ import { api } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
 import { isMac, revealLabel } from "../../lib/platform";
 import type { CropResult, PhotoItem } from "../../lib/types";
+import { COPY_ONLY_DELETE_HINT } from "../common/copyOnly";
 import { isDestructiveTarget } from "../common/destructive";
 import { CropEditor } from "./CropEditor";
 import type { Size } from "./cropMath";
@@ -347,8 +348,9 @@ function Viewer({
         break;
       case "Delete":
       case "Backspace":
+        // A camera that only allows copying deletes nothing: say where to delete instead.
         if (canDelete) requestDelete();
-        else handled = false;
+        else setNotice({ itemId: item.id, tone: "info", text: COPY_ONLY_DELETE_HINT });
         break;
       default:
         switch (e.key.toLowerCase()) {

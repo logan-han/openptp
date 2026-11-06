@@ -6,7 +6,8 @@
 - [Camera in use by another app (Linux)](#camera-in-use-by-another-app-linux)
 - [Camera stuck or not responding](#camera-stuck-or-not-responding)
 - [Camera disconnects straight after connecting](#camera-disconnects-straight-after-connecting)
-- [Can't delete over USB](#cant-delete-over-usb)
+- [Copy only cameras](#copy-only-cameras)
+- [A photo isn't deleted](#a-photo-isnt-deleted)
 - [Reading the camera takes a while](#reading-the-camera-takes-a-while)
 - [Slow transfers](#slow-transfers)
 - [Logs and the read-only probe](#logs-and-the-read-only-probe)
@@ -103,19 +104,22 @@ Some cameras drop off USB for a moment just after they are plugged in or a compu
 
 If the camera doesn't come back, unplug it, check the cable and the camera's USB mode, and plug it in again. If it keeps dropping off after it has come back, OpenPTP says the camera was disconnected: see [Camera stuck or not responding](#camera-stuck-or-not-responding).
 
-## Can't delete over USB
+## Copy only cameras
 
-OpenPTP reads the list of operations each camera supports when it connects. Some cameras and firmware versions don't allow deleting over USB at all; the GR III in MTP mode, for example, doesn't offer it. On those cameras **Move** and **Delete** are greyed out (hover over them to see why) and **Copy** leaves the originals on the camera.
+Some cameras only allow copying over USB: their firmware doesn't let a computer delete or move photos, whichever app you use. OpenPTP reads the list of operations each camera supports when it connects, and when deleting isn't among them it shows **Copy only** next to the camera's name. You can browse, preview, copy and crop as usual, but OpenPTP doesn't offer Move, Delete or **Delete the original from the camera after saving**. A short note explains this the first time you connect the camera, and clicking **Copy only** shows it again.
 
-- Delete the photos on the camera after copying them.
-- If the camera has a USB connection setting, try the other mode (MTP or PTP).
-- Check for a firmware update for the camera.
+- Copy what you want to keep, then delete the photos, or format the card, in the camera itself.
+- If the camera has a USB connection setting, the other mode (MTP or PTP) may allow deleting.
+- A firmware update for the camera may change what it allows.
 
-Deleting can also fail for single photos:
+## A photo isn't deleted
+
+On a camera that allows deleting, a delete can still fail for single photos:
 
 - **Protected photos** (the camera's protect flag, shown as a lock on the tile) are copied but not deleted, and the transfer summary says so. Remove the protection on the camera first.
 - **A locked SD card** (the write-protect switch on the card) can't be changed. Slide the switch to unlock it.
 - **A photo that changed on the camera** since OpenPTP listed it isn't deleted: right before each delete, OpenPTP checks with the camera that the file is still the one it listed. Press Refresh and try again.
+- **A camera that turns down a delete** even though it said it could: OpenPTP keeps the photo, says the camera doesn't allow deleting files over USB, and doesn't ask it to delete the rest either. Delete them in the camera itself.
 
 ## Reading the camera takes a while
 

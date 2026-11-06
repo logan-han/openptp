@@ -179,6 +179,11 @@ export interface AppState {
   viewer: ViewerState | null;
   dialog: DialogName | null;
   toasts: Toast[];
+  /**
+   * The note that the camera only allows copying over USB is showing: once per camera when it
+   * connects, and again from the "Copy only" badge or the Delete key.
+   */
+  copyOnlyNote: boolean;
 
   update: UpdateState;
 
@@ -225,6 +230,7 @@ export interface AppActions {
   cancelTransfer(): Promise<void>;
   dismissTransfer(): void;
 
+  /** Ask before deleting, or delete. On a camera that only allows copying, show the copy-only note instead. */
   requestDelete(itemIds: string[]): void;
   /** Delete / Backspace: the selection, or the focused item. */
   deleteCurrent(): void;
@@ -244,6 +250,10 @@ export interface AppActions {
 
   openDialog(name: DialogName): void;
   closeDialog(): void;
+  /** Show the note that the camera only allows copying (only for such a camera). */
+  showCopyOnlyNote(): void;
+  /** Close the copy-only note and don't show it by itself for this camera again. */
+  dismissCopyOnlyNote(): void;
   toast(toast: NewToast): number;
   dismissToast(id: number): void;
   revealPath(path: string): Promise<void>;

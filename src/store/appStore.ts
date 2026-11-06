@@ -17,6 +17,7 @@ import {
   type StorageSummary,
   type TransferEvent,
 } from "../lib/types";
+import { copyOnlyCameraKey, copyOnlyNoteDismissed, rememberCopyOnlyNoteDismissed } from "./logic/copyOnly";
 import { describeItems, expandHandles, mergeStorageItems, mergeStreamedItems, removeHandles, totalBytes } from "./logic/items";
 import { navigate, buildRows } from "./logic/layout";
 import { NO_PROGRESS, summariseProgress, type StorageProgress } from "./logic/progress";
@@ -208,6 +209,15 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
   /** The latest connect that worked, to tell a camera that went away straight after it. */
   let lastConnect: { id: string; at: number; release: boolean; reconnect: boolean } | null = null;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Cameras whose copy-only note was dismissed since launch, for when storage can't keep it. */
+  const copyOnlyDismissed = new Set<string>();
+
+  /** A camera that only allows copying gets its note when it connects, until it's dismissed for that camera. */
+  const copyOnlyNoteDue = (details: CameraDetails): boolean => {
+    if (details.capabilities.canDelete) return false;
+    const key = copyOnlyCameraKey(details.summary);
+    return !copyOnlyDismissed.has(key) && !copyOnlyNoteDismissed(storage, key);
+  };
 
   /** Forget every load in flight: what they still send is ignored. */
   const dropLoads = () => {
@@ -475,6 +485,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             catalog: { ...EMPTY_CATALOG, status: "loading", progress: NO_PROGRESS },
             storageScope: defaultScope(existing.storages),
             selection: EMPTY_SELECTION,
+            copyOnlyNote: copyOnlyNoteDue(existing),
           });
           await actions.loadCatalog();
           return;
@@ -548,6 +559,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             viewer: null,
             pendingDelete: null,
             focusRequest: null,
+            copyOnlyNote: copyOnlyNoteDue(details),
           });
           await actions.loadCatalog();
         } catch (err) {
@@ -588,6 +600,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           connectError: null,
           suppressAutoConnect: new Set([...s.suppressAutoConnect, ...s.cameras.map((c) => c.id), s.camera.summary.id]),
           dialog: s.dialog === "shortcuts" ? null : s.dialog,
+          copyOnlyNote: false,
         });
         try {
           await backend.disconnectCamera();
@@ -620,6 +633,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           deleting: false,
           dialog: s.dialog === "shortcuts" ? null : s.dialog,
           waitingFor,
+          copyOnlyNote: false,
         });
         if (!waitingFor) {
           actions.toast({ tone: "error", message: "Camera disconnected", description: reason });
@@ -904,7 +918,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         }
         if (s.deleting) return;
         if (mode === "move" && !s.camera.capabilities.canDelete) {
-          actions.toast({ message: "This camera can't delete files over USB, so photos can only be copied." });
+          // A camera that only allows copying isn't offered Move: explain that instead.
+          actions.showCopyOnlyNote();
           return;
         }
         if (!s.settings.destinationDir) {
@@ -983,7 +998,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const s = get();
         if (!s.camera) return;
         if (!s.camera.capabilities.canDelete) {
-          actions.toast({ message: "This camera can't delete files over USB." });
+          // Nothing to refuse: a camera that only allows copying never deletes over USB.
+          actions.showCopyOnlyNote();
           return;
         }
         if (s.deleting || isTransferRunning(s.transfer)) return;
@@ -1114,6 +1130,22 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
 
       closeDialog() {
         set({ dialog: null });
+      },
+
+      showCopyOnlyNote() {
+        const s = get();
+        if (!s.camera || s.camera.capabilities.canDelete || s.copyOnlyNote) return;
+        set({ copyOnlyNote: true });
+      },
+
+      dismissCopyOnlyNote() {
+        const s = get();
+        if (!s.copyOnlyNote) return;
+        set({ copyOnlyNote: false });
+        if (!s.camera) return;
+        const key = copyOnlyCameraKey(s.camera.summary);
+        copyOnlyDismissed.add(key);
+        rememberCopyOnlyNoteDismissed(storage, key);
       },
 
       toast(t: NewToast) {
@@ -1269,6 +1301,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       viewer: null,
       dialog: null,
       toasts: [],
+      copyOnlyNote: false,
       update: EMPTY_UPDATE,
       actions,
     };

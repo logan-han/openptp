@@ -7,6 +7,7 @@ import { INTERNAL_STORAGE_ID, SD_STORAGE_ID } from "../lib/backend/mockData";
 import { DEMO_CAMERA_ID, type Catalog, type CatalogProgress, type FileFailure } from "../lib/types";
 import { memoryStorage } from "../test/fixtures";
 import { EARLY_DROP_MS, createAppStore, disconnectReason, failureSummary, type StoreOptions } from "./appStore";
+import { COPY_ONLY_DISMISSED_KEY } from "./logic/copyOnly";
 import { summariseTransfer } from "./logic/transfer";
 import type { AppState } from "./types";
 import { selectView } from "./view";
@@ -581,12 +582,14 @@ describe("transfers", () => {
     expect(state().catalog.items.some((i) => i.id === prot.id)).toBe(true);
   });
 
-  it("refuses to start a second job or a move without DeleteObject", async () => {
+  it("explains instead of moving on a camera that only allows copying", async () => {
     const { state, a } = await connected(["nodelete"]);
+    a().dismissCopyOnlyNote();
     const [x] = view(state()).visible;
     await a().startTransfer("move", [x.id]);
     expect(state().transfer).toBeNull();
-    expect(state().toasts.at(-1)?.message).toContain("can't delete");
+    expect(state().copyOnlyNote).toBe(true);
+    expect(state().toasts).toEqual([]);
   });
 
   it("cancels", async () => {
@@ -697,6 +700,139 @@ describe("deleting", () => {
     await vi.waitFor(() => expect(state().toasts.at(-1)?.tone).toBe("error"));
     expect(state().toasts.at(-1)?.description).toBe(`${prot.files[0].filename} is protected on the camera.`);
     expect(state().catalog.items.some((i) => i.id === prot.id)).toBe(true);
+  });
+});
+
+describe("a camera that only allows copying", () => {
+  const dismissed = (storage: ReturnType<typeof memoryStorage>) => JSON.parse(storage.data.get(COPY_ONLY_DISMISSED_KEY) ?? "[]") as string[];
+
+  it("explains itself when it connects, until the note is dismissed for that camera", async () => {
+    const storage = memoryStorage();
+    const first = await connected(["nodelete"], storage);
+    expect(first.state().copyOnlyNote).toBe(true);
+    first.a().dismissCopyOnlyNote();
+    expect(first.state().copyOnlyNote).toBe(false);
+    expect(dismissed(storage)).toEqual(["sn:0128763"]);
+
+    // The badge brings it back on request, and dismissing it again changes nothing stored.
+    first.a().showCopyOnlyNote();
+    expect(first.state().copyOnlyNote).toBe(true);
+    first.a().dismissCopyOnlyNote();
+    expect(dismissed(storage)).toEqual(["sn:0128763"]);
+
+    // A later launch remembers.
+    const later = await connected(["nodelete"], storage);
+    expect(later.state().camera?.capabilities.canDelete).toBe(false);
+    expect(later.state().copyOnlyNote).toBe(false);
+    // Another computer, or cleared storage, explains it again.
+    expect((await connected(["nodelete"], memoryStorage())).state().copyOnlyNote).toBe(true);
+  });
+
+  it("explains itself after the window reloads with the camera still connected, unless dismissed", async () => {
+    const storage = memoryStorage();
+    const { backend } = await connected(["nodelete"], storage);
+    const reloaded = withBackend(backend, storage);
+    await reloaded.a().init();
+    await vi.waitFor(() => expect(reloaded.state().catalog.status).toBe("ready"));
+    expect(reloaded.state().copyOnlyNote).toBe(true);
+    reloaded.a().dismissCopyOnlyNote();
+    const again = withBackend(backend, storage);
+    await again.a().init();
+    await vi.waitFor(() => expect(again.state().catalog.status).toBe("ready"));
+    expect(again.state().copyOnlyNote).toBe(false);
+  });
+
+  it("remembers each camera on its own, by serial or by model when it has none", async () => {
+    const storage = memoryStorage();
+    const { state, a, backend } = await connected(["nodelete"], storage);
+    const main = state().camera!.summary.id;
+    a().dismissCopyOnlyNote();
+    await a().disconnect();
+    backend.controls.plug("other");
+    await vi.waitFor(() => expect(state().cameras).toHaveLength(2));
+    const other = state().cameras.find((c) => c.id !== main)!;
+    expect(other.serial).toBeNull();
+    await a().connect(other.id);
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().copyOnlyNote).toBe(true);
+    a().dismissCopyOnlyNote();
+    expect(dismissed(storage)).toEqual(["sn:0128763", "model:Camera (1d6b:0104)"]);
+    await a().disconnect();
+    await a().connect(main);
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().copyOnlyNote).toBe(false);
+  });
+
+  it("keeps a dismissal until OpenPTP quits when storage refuses", async () => {
+    const refusing = {
+      getItem: (): string | null => {
+        throw new Error("SecurityError");
+      },
+      setItem: () => {
+        throw new Error("QuotaExceededError");
+      },
+    };
+    const { state, a } = await connected(["nodelete"], refusing as unknown as ReturnType<typeof memoryStorage>);
+    expect(state().copyOnlyNote).toBe(true);
+    a().dismissCopyOnlyNote();
+    const id = state().camera!.summary.id;
+    await a().disconnect();
+    await a().connect(id);
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().copyOnlyNote).toBe(false);
+  });
+
+  it("never shows the note for a camera that can delete", async () => {
+    const { state, a } = await connected();
+    expect(state().copyOnlyNote).toBe(false);
+    a().showCopyOnlyNote();
+    a().requestDelete([view(state()).visible[0].id]);
+    expect(state().copyOnlyNote).toBe(false);
+    expect(state().pendingDelete).not.toBeNull();
+  });
+
+  it("brings the note back for Delete, without asking, deleting or complaining", async () => {
+    const { state, a, backend } = await connected(["nodelete"]);
+    a().dismissCopyOnlyNote();
+    await a().updateSettings({ confirmDelete: false });
+    const files = backend.controls.fileNames().length;
+    const [x] = view(state()).visible;
+    a().clickItem(x.id, { toggle: false, range: false });
+    a().deleteCurrent();
+    expect(state().copyOnlyNote).toBe(true);
+    a().dismissCopyOnlyNote();
+    a().requestDelete([x.id]);
+    expect(state().copyOnlyNote).toBe(true);
+    await settle();
+    expect(state().pendingDelete).toBeNull();
+    expect(state().deleting).toBe(false);
+    expect(state().toasts).toEqual([]);
+    expect(backend.controls.fileNames()).toHaveLength(files);
+  });
+
+  it("copies like any camera", async () => {
+    const { state, a, backend } = await connected(["nodelete"]);
+    const items = view(state()).visible.filter((i) => !i.protected).slice(0, 2);
+    await a().startTransfer(
+      "copy",
+      items.map((i) => i.id),
+    );
+    await vi.waitFor(() => expect(state().transfer?.status).toBe("finished"));
+    expect(state().transfer?.outcome).toMatchObject({ copied: state().transfer!.fileCount, failed: 0, notDeleted: 0 });
+    expect(state().catalog.items.filter((i) => items.some((c) => c.id === i.id))).toHaveLength(2);
+    expect(backend.controls.savedPaths()).toHaveLength(state().transfer!.fileCount);
+  });
+
+  it("closes the note when the camera goes", async () => {
+    const { state, backend, later } = await connected(["nodelete"]);
+    expect(state().copyOnlyNote).toBe(true);
+    later(EARLY_DROP_MS + 1);
+    backend.controls.unplug();
+    expect(state().camera).toBeNull();
+    expect(state().copyOnlyNote).toBe(false);
+    // With no camera there's nothing to explain.
+    state().actions.showCopyOnlyNote();
+    expect(state().copyOnlyNote).toBe(false);
   });
 });
 

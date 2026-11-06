@@ -17,6 +17,7 @@ import type { StorageSummary } from "../../lib/types";
 import { actions, isTransferRunning, useAppShallow } from "../../store";
 import { Segmented, type SegmentOption } from "../common/controls";
 import { SLOW_LINK_WARNING } from "../connect/ConnectScreen";
+import { CopyOnlyBadge } from "./CopyOnly";
 
 /** "USB 2.0 (480 Mbit/s)" -> "USB 2.0" */
 function shortUsb(speed: string): string {
@@ -40,9 +41,10 @@ export function TitleBar() {
   if (!camera) return null;
   const { summary, firmware, batteryPercent } = camera;
   const lowBattery = batteryPercent !== null && batteryPercent < 15;
+  const copyOnly = !camera.capabilities.canDelete;
   return (
     <header className="titlebar" data-tauri-drag-region data-testid="titlebar">
-      <div className="titlebar-camera" data-tauri-drag-region>
+      <div className={`titlebar-camera${copyOnly ? " is-copy-only" : ""}`} data-tauri-drag-region>
         <span className="titlebar-name" data-tauri-drag-region data-testid="camera-name">
           {summary.model}
         </span>
@@ -51,6 +53,7 @@ export function TitleBar() {
             Demo
           </span>
         ) : null}
+        {copyOnly ? <CopyOnlyBadge /> : null}
         <span className="titlebar-meta" data-tauri-drag-region>
           {firmware ? (
             <span className="meta-firmware" data-tauri-drag-region title="Firmware version">

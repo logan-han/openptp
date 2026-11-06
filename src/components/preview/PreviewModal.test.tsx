@@ -293,14 +293,24 @@ describe("PreviewModal", () => {
     expect(props.onDelete).toHaveBeenCalledTimes(3);
   });
 
-  it("hides Move and Delete when the camera can't delete", () => {
+  it("offers Copy, Select and Crop but not Move or Delete on a camera that only allows copying", () => {
     const { props } = renderViewer({ canDelete: false });
     expect(screen.queryByRole("button", { name: "Move to computer" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Delete from camera" })).toBeNull();
-    expect(screen.getByRole("button", { name: "Copy to computer" })).toBeTruthy();
+    for (const name of ["Copy to computer", "Select", "Crop"]) expect(screen.getByRole("button", { name })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Copy to computer" }));
+    expect(props.onCopy).toHaveBeenCalledWith([props.items[1].id]);
+    expect(screen.queryByRole("status")).toBeNull();
+
+    // Delete says where to delete instead, as information rather than an error.
     press("Delete");
     press("Backspace");
     expect(props.onDelete).not.toHaveBeenCalled();
+    expect(props.onClose).not.toHaveBeenCalled();
+    const notice = screen.getByRole("status");
+    expect(notice.textContent).toBe("This camera only allows copying. Delete photos in the camera itself.");
+    expect(notice.closest("[data-tone]")?.getAttribute("data-tone")).toBe("info");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("explains instead of deleting a protected photo", () => {

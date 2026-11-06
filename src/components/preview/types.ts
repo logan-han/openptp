@@ -13,7 +13,11 @@ export interface PreviewModalProps {
   index: number;
   /** CameraDetails.session, for media URLs. */
   session: number;
-  /** Camera supports DeleteObject. When false, hide Delete/Move-style actions. */
+  /**
+   * Camera supports DeleteObject. When false (a camera that only allows copying), Move, Delete
+   * and the crop editor's "delete the original" aren't offered, and the Delete key only says
+   * where to delete instead.
+   */
   canDelete: boolean;
   /** Ids of the selected photos: the grid's selection, which the viewer adds to and takes from. */
   selected: ReadonlySet<string>;

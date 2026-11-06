@@ -408,6 +408,41 @@ describe("mock backend", () => {
     expect((await rejection(noDelete.deleteFiles([1]))).kind).toBe("unsupported");
   });
 
+  it("is a camera that only allows copying with the nodelete switch, as its DeviceInfo and log say", async () => {
+    const backend = make("nodelete");
+    const [cam] = await backend.listCameras();
+    const details = await backend.connectCamera(cam.id, false);
+    expect(details.capabilities).toMatchObject({ canDelete: false, canPartialRead: true, canThumbnail: true });
+    const diagnostics = await backend.diagnostics();
+    expect(diagnostics.camera?.capabilities.canDelete).toBe(false);
+    // As the real log words it (PtpCamera::open).
+    expect(diagnostics.recentLog.join("\n")).toContain(
+      `camera connected id=${cam.id} model=Example Camera X1 firmware=1.11 can_delete=false can_partial_read=true`,
+    );
+    expect(diagnostics.recentLog.join("\n")).toContain(`DeviceInfo: ${details.capabilities.supportedOperations.length} operations`);
+    // The demo camera still deletes.
+    await backend.disconnectCamera();
+    expect((await backend.connectCamera(DEMO_CAMERA_ID, false)).capabilities.canDelete).toBe(true);
+
+    const fresh = make();
+    const [normal] = await fresh.listCameras();
+    await fresh.connectCamera(normal.id, false);
+    expect((await fresh.diagnostics()).recentLog.join("\n")).toContain("can_delete=true");
+  });
+
+  it("copies from a camera that only allows copying, leaving everything on it", async () => {
+    const backend = make("nodelete");
+    const [cam] = await backend.listCameras();
+    await backend.connectCamera(cam.id, false);
+    const { items } = await backend.loadCatalog([], () => undefined);
+    const before = backend.controls.fileNames().length;
+    const handles = items.filter((i) => !i.protected).slice(0, 3).flatMap((i) => i.files.map((f) => f.handle));
+    const { outcome } = await runTransfer(backend, { handles, mode: "copy", destinationDir: "/tmp/x", layout: "flat", conflict: "rename" });
+    expect(outcome).toMatchObject({ copied: handles.length, moved: 0, notDeleted: 0, failed: 0, removedHandles: [] });
+    expect(backend.controls.fileNames()).toHaveLength(before);
+    expect(backend.controls.savedPaths()).toHaveLength(handles.length);
+  });
+
   it("serves distinct SVG scenes, taller for portraits, cached per handle, broken when there's no thumbnail", async () => {
     const backend = make();
     const [cam] = await backend.listCameras();

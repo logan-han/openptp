@@ -7,10 +7,12 @@ import { describeItems, fileCount, totalBytes } from "../../store/logic/items";
 import { actions, isTransferRunning, useAppShallow, useView } from "../../store";
 import { destructiveButton } from "../common/destructive";
 
-export const NO_DELETE_REASON = "This camera can't delete files over USB, so photos can only be copied.";
 const BUSY_REASON = "Wait for the current transfer or delete to finish.";
 
-/** Bottom bar: what's selected, where it goes, and what to do with it. */
+/**
+ * Bottom bar: what's selected, where it goes, and what to do with it. A camera that only allows
+ * copying gets Copy alone: Move and Delete aren't offered at all (the title bar says why).
+ */
 export function ActionBar() {
   const view = useView();
   const { selected, canDelete, busy, destinationDir, layout } = useAppShallow((s) => ({
@@ -29,8 +31,8 @@ export function ActionBar() {
   const ids = (items: readonly { id: string }[]) => items.map((i) => i.id);
   const blocked = busy ? BUSY_REASON : null;
   const copyTitle = blocked ?? "Copy to the folder and keep them on the camera";
-  const moveTitle = !canDelete ? NO_DELETE_REASON : (blocked ?? "Copy to the folder, check each file, then delete it from the camera");
-  const deleteTitle = !canDelete ? NO_DELETE_REASON : (blocked ?? "Delete from the camera");
+  const moveTitle = blocked ?? "Copy to the folder, check each file, then delete it from the camera";
+  const deleteTitle = blocked ?? "Delete from the camera";
 
   let info;
   let buttons;
@@ -58,34 +60,38 @@ export function ActionBar() {
           <Copy size={14} aria-hidden />
           Copy
         </button>
-        <button
-          type="button"
-          className={`btn${canDelete ? " btn-primary" : ""}`}
-          aria-disabled={!canDelete || blocked !== null}
-          title={moveTitle}
-          data-testid="move-button"
-          {...destructiveButton}
-          onClick={() => {
-            if (canDelete && !blocked) void actions.startTransfer("move", ids(selectedItems));
-          }}
-        >
-          <FolderInput size={14} aria-hidden />
-          Move
-        </button>
-        <button
-          type="button"
-          className="btn btn-danger-quiet"
-          aria-disabled={!canDelete || blocked !== null}
-          title={deleteTitle}
-          data-testid="delete-button"
-          {...destructiveButton}
-          onClick={() => {
-            if (canDelete && !blocked) actions.requestDelete(ids(selectedItems));
-          }}
-        >
-          <Trash2 size={14} aria-hidden />
-          Delete
-        </button>
+        {canDelete ? (
+          <>
+            <button
+              type="button"
+              className="btn btn-primary"
+              aria-disabled={blocked !== null}
+              title={moveTitle}
+              data-testid="move-button"
+              {...destructiveButton}
+              onClick={() => {
+                if (!blocked) void actions.startTransfer("move", ids(selectedItems));
+              }}
+            >
+              <FolderInput size={14} aria-hidden />
+              Move
+            </button>
+            <button
+              type="button"
+              className="btn btn-danger-quiet"
+              aria-disabled={blocked !== null}
+              title={deleteTitle}
+              data-testid="delete-button"
+              {...destructiveButton}
+              onClick={() => {
+                if (!blocked) actions.requestDelete(ids(selectedItems));
+              }}
+            >
+              <Trash2 size={14} aria-hidden />
+              Delete
+            </button>
+          </>
+        ) : null}
         <button type="button" className="btn btn-ghost" title="Clear the selection (Esc)" onClick={actions.clearSelection}>
           <X size={14} aria-hidden />
           Clear

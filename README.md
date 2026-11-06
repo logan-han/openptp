@@ -27,7 +27,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 
 ## Compatibility
 
-OpenPTP should work with any camera that has a USB Still Image (PTP) or MTP interface. It checks what each camera supports when it connects: on a camera that can't delete over USB, for example, Move and Delete are turned off and OpenPTP says why.
+OpenPTP should work with any camera that has a USB Still Image (PTP) or MTP interface. It checks what each camera supports when it connects. Some cameras only allow copying over USB, whichever app you use: OpenPTP detects this and shows **Copy only**, and you delete or format in the camera itself (see [Using OpenPTP](#using-openptp)).
 
 It was developed against the Ricoh GR IV and handles that camera's documented USB quirks (see the [device notes](docs/ARCHITECTURE.md#device-notes-ricoh-gr-iv)). It hasn't been verified on real hardware yet, the GR IV included. Reports for any camera are welcome, whether it works or not: [open an issue](https://github.com/logan-han/openptp/issues) with the camera's model, firmware and USB mode, plus the [probe output](docs/TROUBLESHOOTING.md#logs-and-the-read-only-probe) if something went wrong.
 
@@ -145,6 +145,8 @@ Connect the camera, choose it in OpenPTP, and the grid fills with everything on 
 
 Select photos with the mouse or keyboard (the tick on a photo adds it to the selection), then **Move**, **Copy** or **Delete** them. To cull, press Space to open the viewer and flick through with the arrow keys: **S** (or **Select**) selects the photo shown. Select the bad shots, close the viewer, and the grid shows them selected, ready to delete together. Delete, Copy, Move and Crop in the viewer act on the photo shown. No camera to hand? Click **Try the demo camera** on the connect screen.
 
+Some cameras only allow copying over USB. For those, the title bar shows **Copy only** and OpenPTP offers **Copy** without Move or Delete. A short note explains this the first time the camera connects, and clicking **Copy only** shows it again. Copy what you want to keep, then delete or format in the camera itself.
+
 ### Keyboard shortcuts
 
 Use Cmd on macOS and Ctrl on Linux. In the grid:
@@ -195,7 +197,7 @@ OpenPTP deletes a photo from the camera only once it's safely on your computer:
 3. It renames the file into place. Existing files are never overwritten unless you choose **Replace it** under **When a file is already there** in Settings.
 4. Only then does it delete the camera's copy.
 
-If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected files and cameras that can't delete over USB keep their photos; OpenPTP says so. OpenPTP only ever deletes files from the camera, never folders. Cropping never changes the original, and **Delete the original from the camera after saving** deletes only after the crop is saved.
+If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected photos stay on the camera, and so does any photo the camera turns down deleting; OpenPTP says so. OpenPTP only ever deletes files from the camera, never folders. Cropping never changes the original, and **Delete the original from the camera after saving** deletes only after the crop is saved.
 
 ## Privacy
 
@@ -203,7 +205,7 @@ OpenPTP has no accounts, telemetry or analytics. Its only network requests are a
 
 ## Troubleshooting and development
 
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, slow transfers, logs and bug reports.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, Copy only cameras, slow transfers, logs and bug reports.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing and the demo camera.
 - [docs/RELEASING.md](docs/RELEASING.md): making a release, the in-app updates and the Homebrew tap.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works, how it talks to cameras, and device notes for the cameras it was developed against.

@@ -31,23 +31,38 @@
   white-space: nowrap;
 }
 
+/* Shortened only when the name and its badges don't fit by themselves. */
 .titlebar-name {
-  flex: none;
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   font-size: var(--text-md);
   font-weight: 600;
   text-overflow: ellipsis;
 }
 
+/* Takes the room the name leaves. What doesn't fit wraps onto a second line that is cut off, so
+   an item drops out whole, last first, instead of being cut in half. */
 .titlebar-meta {
   display: flex;
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
   align-items: center;
-  gap: var(--space-3);
+  gap: 0 var(--space-3);
+  height: 1.4em;
   min-width: 0;
   overflow: hidden;
   color: var(--text-dim);
   font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+/* An invisible first item, so the first real one can drop out too. Its text keeps the row's
+   baseline on the text whatever is shown. */
+.titlebar-meta::before {
+  content: "\200b";
+  margin-right: calc(-1 * var(--space-3));
 }
 
 .meta-item {
@@ -72,6 +87,106 @@
   font-size: var(--text-xs);
   font-weight: 600;
   line-height: 18px;
+}
+
+/* "Copy only" and its note: how this camera works, not a problem, so neutral rather than a
+   warning colour. The note hangs below the badge, over the filter bar and the top of the grid,
+   which stays usable underneath. */
+.copy-only {
+  position: relative;
+  flex: none;
+}
+
+.copy-only-badge {
+  display: inline-block;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev-2);
+  color: var(--text-dim);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 16px;
+  transition:
+    background-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease);
+}
+
+.copy-only-badge:hover,
+.copy-only-badge[aria-expanded="true"] {
+  background: var(--bg-hover);
+  color: var(--text);
+}
+
+.copy-only-note {
+  position: absolute;
+  top: calc(100% + var(--space-3));
+  left: calc(-1 * var(--space-3));
+  z-index: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  width: 340px;
+  padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--text-md);
+  font-weight: 400;
+  white-space: normal;
+  animation: copy-only-in var(--dur) var(--ease);
+}
+
+/* The point up to the badge. */
+.copy-only-note::before {
+  content: "";
+  position: absolute;
+  top: -6px;
+  left: calc(var(--space-3) + 14px);
+  width: 10px;
+  height: 10px;
+  border-top: 1px solid var(--border-strong);
+  border-left: 1px solid var(--border-strong);
+  background: var(--bg-elev);
+  transform: rotate(45deg);
+}
+
+.copy-only-note-icon {
+  flex: none;
+  margin-top: var(--space-half);
+  color: var(--info);
+}
+
+.copy-only-note-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.copy-only-note-title {
+  font-weight: 600;
+}
+
+.copy-only-note-text {
+  color: var(--text-dim);
+  font-size: var(--text-sm);
+}
+
+.copy-only-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: var(--space-2);
+}
+
+@keyframes copy-only-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
 }
 
 .titlebar-storage {
@@ -196,6 +311,21 @@
 
   /* The selection summary needs the room more than the folder layout does. */
   .destination-layout {
+    display: none;
+  }
+}
+
+/* The "Copy only" badge takes room from the extras: below about 1,390 px a typical name leaves
+   too little for all of them, so the firmware goes first, then the USB label, keeping the battery
+   and the USB speed (and its slow-link warning) at the default window size. */
+@media (max-width: 1390px) {
+  .titlebar-camera.is-copy-only .meta-firmware {
+    display: none;
+  }
+}
+
+@media (max-width: 1216px) {
+  .titlebar-camera.is-copy-only .meta-usb-text {
     display: none;
   }
 }

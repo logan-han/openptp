@@ -72,7 +72,7 @@ OpenPTP has a built-in demo camera, "OpenPTP Demo Camera". It's a `MockCamera` (
 | `/?mock=exclusive` | Another app holds the camera until OpenPTP releases it |
 | `/?mock=permission` | Linux permission error |
 | `/?mock=empty` | A camera with no photos |
-| `/?mock=nodelete` | A camera that can't delete over USB |
+| `/?mock=nodelete` | A camera that only allows copying over USB: it shows as Copy only |
 | `/?mock=nocamera` | No camera connected |
 | `/?mock=slow` | Every request about ten times slower |
 | `/?mock=slowlink` | A camera on a USB 1.1 link (the slow-connection warning) |

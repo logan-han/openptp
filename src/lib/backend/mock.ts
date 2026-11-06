@@ -37,7 +37,7 @@ import {
   type MockStorage,
 } from "./mockData";
 import { prng, sceneSvg, svgDataUrl } from "./mockScene";
-import { createMockUpdater, type MockUpdates } from "./mockUpdater";
+import { MOCK_APP_VERSION, createMockUpdater, type MockUpdates } from "./mockUpdater";
 import type { Backend, OpenedOriginal, Unlisten } from "./types";
 
 /**
@@ -59,7 +59,8 @@ import type { Backend, OpenedOriginal, Unlisten } from "./types";
  * Behaviour switches via URL query parameters, combinable with commas (`?mock=nodelete,slow`):
  * `exclusive` (the system holds the camera: connecting without releaseSystemHold fails with
  * exclusiveAccess until it has been released once, as with macOS's ptpcamerad),
- * `permission`, `nocamera`, `empty`, `nodelete` (no DeleteObject), `slow` (10x latency),
+ * `permission`, `nocamera`, `empty`, `nodelete` (a camera that only allows copying: DeviceInfo
+ * leaves out DeleteObject, so the app shows Copy only), `slow` (10x latency),
  * `big` (about 3,000 items), `slowlink` (USB 1.1 link), `cached` (OpenPTP saved the camera's
  * listings on an earlier connection and nothing has changed since, so the first look comes from
  * them) and `dropoff` (the camera drops off the bus 150 ms after its first connect and comes
@@ -1110,8 +1111,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
         return t.toISOString().replace("Z", "");
       };
       const cam = connected && (connected.summary.isDemo || plugged.has(connected.id)) ? details() : null;
+      const mainCaps = capabilities(mainSummary);
       return {
-        appVersion: "0.1.0 (in-browser mock)",
+        appVersion: `${MOCK_APP_VERSION} (in-browser mock)`,
         os: platform === "macos" ? "macOS 26.1" : platform === "linux" ? "Linux (Fedora 43)" : "Unknown OS",
         arch: platform === "macos" ? "aarch64" : "x86_64",
         logPath:
@@ -1119,9 +1121,10 @@ export function createMockBackend(options: MockOptions): MockBackend {
         cacheDir: platform === "macos" ? `${homeFor(platform)}/Library/Caches/life.han.openptp` : `${homeFor(platform)}/.cache/life.han.openptp`,
         camera: cam,
         recentLog: [
-          `${stamp(95)} INFO  openptp: OpenPTP 0.1.0 starting (mock backend)`,
+          `${stamp(95)} INFO  openptp: OpenPTP ${MOCK_APP_VERSION} starting (mock backend)`,
           `${stamp(94)} INFO  openptp_core::camera::discovery: found ${hex4(MAIN_SUMMARY.vendorId)}:${hex4(MAIN_SUMMARY.productId)} "${MAIN_SUMMARY.model}" at ${MAIN_ID}`,
-          `${stamp(93)} DEBUG openptp_core::camera::ptp: OpenSession ok, DeviceInfo: 19 operations, vendor extension "microsoft.com: 1.0"`,
+          `${stamp(93)} DEBUG openptp_core::camera::ptp: OpenSession ok, DeviceInfo: ${mainCaps.supportedOperations.length} operations, vendor extension "microsoft.com: 1.0"`,
+          `${stamp(93)} INFO  openptp_core::camera::ptp: camera connected id=${MAIN_ID} model=${MAIN_SUMMARY.model} firmware=1.11 can_delete=${mainCaps.canDelete} can_partial_read=${mainCaps.canPartialRead} elapsed_ms=412`,
           `${stamp(92)} DEBUG openptp_core::camera::ptp: storage 0x00080001 Internal memory, 0x00010001 SD card, 0x00020001 Software License (not media)`,
           `${stamp(90)} INFO  openptp_core::catalog: catalogue ready in 1.04 s`,
           ...(cam ? [`${stamp(2)} DEBUG openptp_core::media: thumbnail cache hit rate 0.82`] : [`${stamp(2)} INFO  openptp: no camera connected`]),

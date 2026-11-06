@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { appStore } from "../../store";
 import { DEFAULT_SETTINGS } from "../../store/appStore";
 import { cameraDetails, shot } from "../../test/fixtures";
-import { ActionBar, NO_DELETE_REASON } from "./ActionBar";
+import { ActionBar } from "./ActionBar";
 
 const initial = appStore.getState();
 const pair = shot("IMG_0001", "pair", "2026-11-04T10:00:00");
@@ -39,17 +39,20 @@ describe("ActionBar", () => {
     expect(screen.getByTestId("selection-summary").textContent).toBe("1 photo selected · 10 MB");
   });
 
-  it("disables Move and Delete with the reason when the camera can't delete", () => {
+  it("offers Copy alone on a camera that only allows copying", () => {
     const cam = cameraDetails();
     setup({
       camera: { ...cam, capabilities: { ...cam.capabilities, canDelete: false } },
       selection: { selected: new Set([jpeg.id]), anchorId: jpeg.id, focusId: jpeg.id },
     });
-    for (const id of ["move-button", "delete-button"]) {
-      const b = screen.getByTestId(id);
-      expect(b.getAttribute("aria-disabled")).toBe("true");
-      expect(b.getAttribute("title")).toBe(NO_DELETE_REASON);
-    }
+    expect(screen.queryByTestId("move-button")).toBeNull();
+    expect(screen.queryByTestId("delete-button")).toBeNull();
+    const copy = screen.getByRole("button", { name: /^Copy/ });
+    expect(copy.className).toContain("btn-primary");
+    expect(copy.getAttribute("aria-disabled")).toBe("false");
+    expect(screen.getByRole("button", { name: /^Clear/ })).toBeTruthy();
+    // Nothing on the bar says the camera can't do something: the title bar explains it once.
+    expect(screen.getByTestId("actionbar").textContent).not.toMatch(/can't|delete/i);
   });
 
   it("offers nothing but a hint when nothing is selected", () => {

@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 
 import { isMac, modKeyLabel } from "../../lib/platform";
-import { actions } from "../../store";
+import { actions, useApp } from "../../store";
 import { Dialog } from "../common/Dialog";
 
 function Keys({ keys }: { keys: string[] }) {
@@ -16,7 +16,14 @@ function Keys({ keys }: { keys: string[] }) {
 
 const mod = (key: string) => [modKeyLabel, key];
 
-const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = [
+interface ShortcutRow {
+  keys: ReactNode;
+  label: string;
+  /** Deletes from the camera: left out for a camera that only allows copying. */
+  deletes?: boolean;
+}
+
+const GROUPS: { title: string; rows: ShortcutRow[] }[] = [
   {
     title: "Grid",
     rows: [
@@ -25,7 +32,7 @@ const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = 
       { keys: <Keys keys={mod("A")} />, label: "Select every photo shown" },
       { keys: <Keys keys={["Esc"]} />, label: "Clear the selection" },
       { keys: <Keys keys={["Space"]} />, label: "Preview (Enter works too)" },
-      { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete from the camera (asks first)" },
+      { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete from the camera (asks first)", deletes: true },
     ],
   },
   {
@@ -37,7 +44,7 @@ const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = 
       { keys: <Keys keys={["I"]} />, label: "Show or hide the photo info" },
       { keys: <Keys keys={["Z"]} />, label: "Zoom in and out (double-click works too)" },
       { keys: <Keys keys={["C"]} />, label: "Crop" },
-      { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete the photo from the camera (asks first)" },
+      { keys: <Keys keys={[isMac ? "⌫" : "Delete"]} />, label: "Delete the photo from the camera (asks first)", deletes: true },
       { keys: <Keys keys={["Esc"]} />, label: "Close the viewer, keeping the selection (Space works too)" },
     ],
   },
@@ -63,6 +70,8 @@ const GROUPS: { title: string; rows: { keys: ReactNode; label: string }[] }[] = 
 ];
 
 export function ShortcutsDialog() {
+  // With no camera connected, every shortcut is listed.
+  const canDelete = useApp((s) => s.camera?.capabilities.canDelete ?? true);
   return (
     <Dialog title="Keyboard shortcuts" onClose={actions.closeDialog} testId="shortcuts-dialog" focusPanel>
       <div className="shortcuts">
@@ -70,7 +79,7 @@ export function ShortcutsDialog() {
           <section key={g.title} className="shortcuts-group">
             <h3 className="shortcuts-title">{g.title}</h3>
             <dl>
-              {g.rows.map((r) => (
+              {g.rows.filter((r) => canDelete || !r.deletes).map((r) => (
                 <div key={r.label} className="shortcut-row">
                   <dt>{r.keys}</dt>
                   <dd>{r.label}</dd>

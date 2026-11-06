@@ -85,13 +85,18 @@ export function handleShortcut(e: KeyboardEvent): void {
       a.openViewer();
       return;
     case "Escape":
-      if (state.selection.selected.size > 0) {
+      // The copy-only note closes first, as a popover would.
+      if (state.copyOnlyNote) {
+        e.preventDefault();
+        a.dismissCopyOnlyNote();
+      } else if (state.selection.selected.size > 0) {
         e.preventDefault();
         a.clearSelection();
       }
       return;
     case "Delete":
     case "Backspace":
+      // On a camera that only allows copying, this brings up the copy-only note instead.
       e.preventDefault();
       a.deleteCurrent();
       return;
