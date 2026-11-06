@@ -90,7 +90,7 @@ Desktop file managers mount cameras automatically: GNOME Files and other GTK des
 
 ## Camera stuck or not responding
 
-PTP cameras handle one request at a time. If an app was stopped half way through reading from the camera (for example `ptpcamerad` being killed mid-scan, or a crash), the camera can be left part way through sending a file, and every answer after that arrives one step late. Not every camera accepts a reset over USB (the GR IV refuses it), so:
+PTP cameras handle one request at a time. If an app was stopped half way through reading from the camera (for example `ptpcamerad` being killed mid-scan, or a crash), the camera can be left part way through sending a file, and every answer after that arrives one step late. Not every camera accepts a reset over USB (some refuse it), so:
 
 1. **OpenPTP recovers automatically.** When it opens the camera it clears out anything left over from an earlier request. If the camera still doesn't answer, OpenPTP asks it to reset and, as a last resort, resets the USB connection.
 2. **If OpenPTP still reports the camera isn't responding**, disconnect in OpenPTP, unplug the cable, switch the camera off and on again, and plug it back in.

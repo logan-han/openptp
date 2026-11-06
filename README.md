@@ -29,7 +29,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 
 OpenPTP should work with any camera that has a USB Still Image (PTP) or MTP interface. It checks what each camera supports when it connects. Some cameras only allow copying over USB, whichever app you use: OpenPTP detects this and shows **Copy only**, and you delete or format in the camera itself (see [Using OpenPTP](#using-openptp)).
 
-It was developed against the Ricoh GR IV and handles that camera's documented USB quirks (see the [device notes](docs/ARCHITECTURE.md#device-notes-ricoh-gr-iv)). It hasn't been verified on real hardware yet, the GR IV included. Reports for any camera are welcome, whether it works or not: [open an issue](https://github.com/logan-han/openptp/issues) with the camera's model, firmware and USB mode, plus the [probe output](docs/TROUBLESHOOTING.md#logs-and-the-read-only-probe) if something went wrong.
+It was developed against the Ricoh GR IV and handles that camera's documented USB quirks (see the [device notes](docs/ARCHITECTURE.md#device-notes-ricoh-gr-iv)). On a real GR IV (firmware 1.20), browsing, previews and copying work; that camera only allows copying over USB, so it shows Copy only. Reports for any camera are welcome, whether it works or not: [open an issue](https://github.com/logan-han/openptp/issues) with the camera's model, firmware and USB mode, plus the [probe output](docs/TROUBLESHOOTING.md#logs-and-the-read-only-probe) if something went wrong.
 
 Previews and crops work on JPEG, PNG and DNG files, and RAW+JPEG pairs use the JPEG. Other RAW formats (such as CR3, NEF and ARW) and HEIF show only a thumbnail.
 
