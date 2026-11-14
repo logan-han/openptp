@@ -33,7 +33,7 @@ export function matchesKind(item: PhotoItem, filter: KindFilter): boolean {
   return filter === "all" || classifyItem(item) === filter;
 }
 
-export function primaryFile(item: PhotoItem): CameraFile {
+function primaryFile(item: PhotoItem): CameraFile | undefined {
   return item.files.find((f) => f.handle === item.primary) ?? item.files[0];
 }
 

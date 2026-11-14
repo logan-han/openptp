@@ -1,12 +1,12 @@
 import { Check, Lock } from "lucide-react";
 import { memo, type CSSProperties } from "react";
 
-import { api } from "../../lib/api";
 import { formatCameraDateTime } from "../../lib/format";
 import { hasPrimaryModifier } from "../../lib/platform";
 import type { PhotoItem } from "../../lib/types";
 import { actions } from "../../store";
-import { classifyItem, itemBadge, itemDate, primaryFile } from "../../store/logic/items";
+import { classifyItem, itemBadge, itemDate } from "../../store/logic/items";
+import { thumbnailSrc } from "../preview/media";
 import { Thumbnail, type FormatKind } from "./Thumbnail";
 
 function formatKind(item: PhotoItem): FormatKind {
@@ -31,8 +31,7 @@ interface TileProps {
 }
 
 export const Tile = memo(function Tile({ item, session, selected, tabbable, wellSize, height, compact, priority }: TileProps) {
-  const primary = primaryFile(item);
-  const url = api.thumbnailUrl(session, item.primary, `${primary.size}-${primary.filename}`);
+  const url = thumbnailSrc(session, item);
   const badge = itemBadge(item);
   const label = [item.baseName, badge, formatCameraDateTime(itemDate(item), "no date"), item.protected ? "protected" : null]
     .filter(Boolean)
