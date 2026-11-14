@@ -30,6 +30,14 @@ pub type ChunkSink<'a> = &'a mut (dyn FnMut(&[u8]) -> CoreResult<()> + Send);
 /// handle now.
 pub const CHANGED_ON_CAMERA: &str =
     "This file has changed on the camera since OpenPTP listed it. Refresh and try again.";
+/// Why a call failed: the camera has gone (unplugged, switched off or no longer listed).
+pub(crate) const DISCONNECTED: &str = "The camera was disconnected.";
+/// Why a file was left alone: the camera protects it.
+pub(crate) const WRITE_PROTECTED: &str = "This file is protected on the camera.";
+/// Why nothing is deleted: the camera can't delete over USB.
+pub(crate) const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
+/// Why a delete was refused: PTP DeleteObject on a folder can remove everything in it.
+pub(crate) const ONLY_FILES: &str = "Only files can be deleted, not folders.";
 
 /// Where [`Camera::list_storage`] reports what it finds while it runs.
 #[async_trait]

@@ -5,15 +5,14 @@ use mtp_rs::ptp::{OperationCode, PtpError, ResponseCode, UsbError};
 
 use crate::error::{CoreError, ErrorKind};
 
-pub(crate) const DISCONNECTED: &str = "The camera was disconnected.";
+pub(crate) use crate::camera::{CANT_DELETE, DISCONNECTED, WRITE_PROTECTED};
+
 pub(crate) const NOT_RESPONDING: &str =
     "The camera isn't responding. Switch it off and on again, or unplug and reconnect it.";
 pub(crate) const PERMISSION_DENIED: &str = "Your user isn't allowed to access the camera over USB.";
 pub(crate) const TIMED_OUT: &str = "The camera didn't respond in time.";
 pub(crate) const BUSY: &str = "The camera is busy. Try again in a moment.";
-pub(crate) const WRITE_PROTECTED: &str = "This file is protected on the camera.";
 pub(crate) const FILE_GONE: &str = "The file is no longer on the camera.";
-pub(crate) const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
 const CAMERA_CANCELLED: &str = "The camera cancelled the transfer.";
 const SESSION_CLOSED: &str = "The camera closed the connection. Connect to it again.";
 const LINK_FAILED: &str = "Communication with the camera failed.";

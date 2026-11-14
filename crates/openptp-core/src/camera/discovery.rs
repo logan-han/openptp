@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 
 use crate::camera::mock::{MockCamera, MockOptions};
 use crate::camera::ptp::PtpCamera;
-use crate::camera::{Camera, OpenOptions};
+use crate::camera::{Camera, OpenOptions, DISCONNECTED};
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::{CameraSummary, DEMO_CAMERA_ID};
 
@@ -147,7 +147,7 @@ pub(crate) fn find_same_camera(
 /// The listed camera with `id`.
 fn find_camera(cameras: &[CameraSummary], id: &str) -> CoreResult<CameraSummary> {
     cameras.iter().find(|c| c.id == id).cloned().ok_or_else(|| {
-        CoreError::new(ErrorKind::NotFound, "The camera was disconnected.")
+        CoreError::new(ErrorKind::NotFound, DISCONNECTED)
             .with_detail(format!("No USB camera with id {id} is connected"))
     })
 }

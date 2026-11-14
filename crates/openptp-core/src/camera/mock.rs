@@ -38,7 +38,10 @@ use async_trait::async_trait;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use crate::cache::{Fingerprint, SavedListing};
-use crate::camera::{changed_on_camera, changed_since_listed, Camera, ChunkSink, ListRequest};
+use crate::camera::{
+    changed_on_camera, changed_since_listed, Camera, ChunkSink, ListRequest, CANT_DELETE,
+    ONLY_FILES, WRITE_PROTECTED,
+};
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::{
@@ -313,7 +316,7 @@ impl MockCamera {
             OPEN => Ok(()),
             DISCONNECTED => Err(CoreError::new(
                 ErrorKind::Disconnected,
-                "The camera was disconnected.",
+                crate::camera::DISCONNECTED,
             )
             .with_detail("The mock camera simulated a disconnect")),
             _ => Err(CoreError::not_connected()),
@@ -658,23 +661,17 @@ impl Camera for MockCamera {
     async fn delete(&self, file: &CameraFile) -> CoreResult<()> {
         self.ensure_connected()?;
         if !self.opts.can_delete {
-            return Err(CoreError::unsupported(
-                "This camera doesn't allow deleting files over USB.",
-            )
-            .with_detail("DeleteObject (0x100B) is not in the camera's supported operations"));
+            return Err(CoreError::unsupported(CANT_DELETE)
+                .with_detail("DeleteObject (0x100B) is not in the camera's supported operations"));
         }
         let handle = file.handle;
         let _bus = self.transaction(self.opts.latency).await?;
         let object = self.object(handle)?;
         if object.is_folder {
-            return Err(
-                CoreError::invalid_input("Only files can be deleted, not folders.").with_detail(
-                    format!(
-                        "Object 0x{handle:08X} ({}) is a folder",
-                        object.relative.display()
-                    ),
-                ),
-            );
+            return Err(CoreError::invalid_input(ONLY_FILES).with_detail(format!(
+                "Object 0x{handle:08X} ({}) is a folder",
+                object.relative.display()
+            )));
         }
         // What the camera holds under the handle now must still be the catalogue's file.
         let path = object.path.clone();
@@ -875,11 +872,8 @@ fn read_failed(object: &Object, err: io::Error) -> CoreError {
 }
 
 fn write_protected(object: &Object, reason: &str) -> CoreError {
-    CoreError::new(
-        ErrorKind::WriteProtected,
-        "This file is protected on the camera.",
-    )
-    .with_detail(format!("{}: {reason}", object.relative.display()))
+    CoreError::new(ErrorKind::WriteProtected, WRITE_PROTECTED)
+        .with_detail(format!("{}: {reason}", object.relative.display()))
 }
 
 #[cfg(test)]

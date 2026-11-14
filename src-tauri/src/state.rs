@@ -340,10 +340,7 @@ impl AppState {
         }
         let (conn, files) = self.link.lookup(&handles).await?;
         if !conn.details.capabilities.can_delete {
-            return Err(CoreError::unsupported(
-                "This camera doesn't allow deleting files over USB.",
-            )
-            .with_detail("DeleteObject (0x100B) isn't among the camera's supported operations"));
+            return Err(transfer::camera_cant_delete());
         }
         let outcome = transfer::delete_files(conn.camera.as_ref(), &self.media, &files).await;
         info!(

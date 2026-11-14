@@ -51,7 +51,7 @@ use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
 
 use crate::cache::fsutil::{self, blocking, ChunkWriter, LocalOp, TempPath};
-use crate::camera::Camera;
+use crate::camera::{Camera, CANT_DELETE, DISCONNECTED, WRITE_PROTECTED};
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::media::{self, MediaService};
@@ -68,9 +68,6 @@ pub type EmitFn = Arc<dyn Fn(TransferEvent) + Send + Sync>;
 /// `Progress` events are at least this far apart (about ten a second).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 
-const DISCONNECTED: &str = "The camera was disconnected.";
-const CANT_DELETE: &str = "This camera doesn't allow deleting files over USB.";
-const PROTECTED: &str = "This file is protected on the camera.";
 const KEPT_PROTECTED: &str = "Copied, and kept on the camera because it's protected there.";
 const KEPT_NO_SIZE: &str = "Copied, but kept on the camera: the camera didn't report this file's size, so OpenPTP couldn't check that the copy is complete.";
 /// A Copy's note for a file whose end couldn't be confirmed. It names no file, so the summary
@@ -234,6 +231,13 @@ pub async fn delete_files(
     outcome
 }
 
+/// Why nothing is deleted from a camera that can't delete over USB: a Delete fails with it,
+/// and a Move copies each file and keeps it on the camera with it as the reason.
+pub fn camera_cant_delete() -> CoreError {
+    CoreError::unsupported(CANT_DELETE)
+        .with_detail("DeleteObject (0x100B) isn't among the camera's supported operations")
+}
+
 /// `file` failed with `err`: its kind, message and detail.
 fn failure(file: &CameraFile, err: &CoreError) -> FileFailure {
     FileFailure {
@@ -288,7 +292,7 @@ fn copy_note(end: &EndCheck, passed_differing: bool, saved_as: &str) -> Option<S
 
 /// Why a protected file isn't deleted: the catalogue says so, so the camera isn't asked.
 fn protected(file: &CameraFile) -> CoreError {
-    CoreError::new(ErrorKind::WriteProtected, PROTECTED).with_detail(format!(
+    CoreError::new(ErrorKind::WriteProtected, WRITE_PROTECTED).with_detail(format!(
         "{} is protected on the camera (ProtectionStatus), so OpenPTP didn't ask the camera to delete it",
         file.filename
     ))
@@ -484,9 +488,7 @@ impl Job {
         match self.cam.details().await {
             Ok(details) if !details.capabilities.can_delete => {
                 info!("the camera can't delete over USB; moving becomes copying");
-                self.no_deletes = Some(CoreError::unsupported(CANT_DELETE).with_detail(
-                    "DeleteObject (0x100B) isn't among the camera's supported operations",
-                ));
+                self.no_deletes = Some(camera_cant_delete());
             }
             Ok(_) => {}
             Err(err) if err.is_disconnect() || err.kind == ErrorKind::NotConnected => {
@@ -977,5 +979,19 @@ mod tests {
         for note in [COPY_NOT_CHECKED, KEPT_NO_SIZE, renamed.as_str()] {
             assert!(!note.contains('\u{2014}'), "{note}");
         }
+    }
+
+    #[test]
+    fn the_error_for_a_camera_that_cant_delete() {
+        assert_eq!(
+            camera_cant_delete(),
+            CoreError {
+                kind: ErrorKind::Unsupported,
+                message: "This camera doesn't allow deleting files over USB.".into(),
+                detail: Some(
+                    "DeleteObject (0x100B) isn't among the camera's supported operations".into()
+                ),
+            }
+        );
     }
 }

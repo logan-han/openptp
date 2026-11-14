@@ -59,6 +59,7 @@ use crate::cache::{Fingerprint, SavedListing};
 use crate::camera::discovery::{self, run_blocking};
 use crate::camera::{
     changed_on_camera, changed_since_listed, release, Camera, ChunkSink, ListRequest, OpenOptions,
+    ONLY_FILES,
 };
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
@@ -651,7 +652,7 @@ impl Camera for PtpCamera {
 
 /// OpenPTP deletes files only.
 fn not_a_file(handle: u32, what: &str) -> CoreError {
-    CoreError::invalid_input("Only files can be deleted, not folders.").with_detail(format!(
+    CoreError::invalid_input(ONLY_FILES).with_detail(format!(
         "Object {handle:#010x} {what}, so it wasn't deleted"
     ))
 }
