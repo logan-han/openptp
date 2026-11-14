@@ -5,6 +5,7 @@ import { asApiError } from "../lib/errors";
 import { formatNumber, plural } from "../lib/format";
 import { baseName, dirName, shortenPath } from "../lib/paths";
 import { revealLabel } from "../lib/platform";
+import { DEFAULT_SETTINGS, THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN } from "../lib/settings";
 import {
   DEMO_CAMERA_ID,
   type ApiError,
@@ -47,23 +48,6 @@ import type {
   WaitingFor,
 } from "./types";
 import { mediaStorageIds, selectView, selectedVisible } from "./view";
-
-/** Settings::default() before the real ones load (the destination is filled in by the backend). */
-export const DEFAULT_SETTINGS: Settings = {
-  destinationDir: "",
-  folderLayout: "byDate",
-  conflictPolicy: "skipIdentical",
-  pairRawJpeg: true,
-  confirmDelete: true,
-  cropQuality: 92,
-  cropSuffix: "_crop",
-  showHiddenStorages: false,
-  thumbnailSize: 168,
-  sortOrder: "newestFirst",
-  theme: "system",
-  autoReleaseSystemHold: false,
-  cacheLimitMb: 2048,
-};
 
 const EMPTY_CATALOG: CatalogState = {
   status: "idle",
@@ -837,7 +821,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       },
 
       setThumbnailSize(px) {
-        const size = Math.min(400, Math.max(96, Math.round(px)));
+        const size = Math.min(THUMBNAIL_SIZE_MAX, Math.max(THUMBNAIL_SIZE_MIN, Math.round(px)));
         const s = get();
         if (s.settings.thumbnailSize === size) return;
         set({ settings: { ...s.settings, thumbnailSize: size } });

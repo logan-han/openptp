@@ -5,6 +5,7 @@ import { api } from "../../lib/api";
 import { asApiError } from "../../lib/errors";
 import { FOLDER_LAYOUT_LABELS, exampleDestination, shortenPath } from "../../lib/paths";
 import { isLinux, isMac } from "../../lib/platform";
+import { CROP_QUALITY_MAX, CROP_QUALITY_MIN, DEFAULT_SETTINGS, MIN_CACHE_LIMIT_MB } from "../../lib/settings";
 import type { ConflictPolicy, FolderLayout, Settings, Theme } from "../../lib/types";
 import { actions, useApp } from "../../store";
 import { Dialog } from "../common/Dialog";
@@ -38,8 +39,6 @@ const THEMES: { value: Theme; label: string }[] = [
   { value: "light", label: "Light" },
 ];
 
-/** Settings::cache_limit_mb is a whole number of MB from 256 (MIN_CACHE_LIMIT_MB in settings.rs). */
-export const MIN_CACHE_LIMIT_MB = 256;
 /** 1 TB: a sane ceiling, and far inside the numbers JSON carries exactly. */
 export const MAX_CACHE_LIMIT_MB = 1_048_576;
 
@@ -52,7 +51,7 @@ function todayKey(): string {
 export function settingsProblems(s: Settings): Partial<Record<keyof Settings, string>> {
   const p: Partial<Record<keyof Settings, string>> = {};
   if (!s.destinationDir.trim()) p.destinationDir = "Choose a folder.";
-  if (!Number.isInteger(s.cropQuality) || s.cropQuality < 1 || s.cropQuality > 100) p.cropQuality = "Use a quality from 1 to 100.";
+  if (!Number.isInteger(s.cropQuality) || s.cropQuality < CROP_QUALITY_MIN || s.cropQuality > CROP_QUALITY_MAX) p.cropQuality = "Use a quality from 1 to 100.";
   if (!s.cropSuffix.trim()) p.cropSuffix = "The suffix can't be empty.";
   else if (/[/\\]/.test(s.cropSuffix)) p.cropSuffix = "The suffix can't contain slashes.";
   if (!Number.isFinite(s.cacheLimitMb) || s.cacheLimitMb < MIN_CACHE_LIMIT_MB) p.cacheLimitMb = "Keep at least 256 MB.";
@@ -235,9 +234,9 @@ export function SettingsDialog() {
             <div className="settings-inline">
               <input
                 type="range"
-                min={1}
-                max={100}
-                value={Number.isFinite(draft.cropQuality) ? draft.cropQuality : 92}
+                min={CROP_QUALITY_MIN}
+                max={CROP_QUALITY_MAX}
+                value={Number.isFinite(draft.cropQuality) ? draft.cropQuality : DEFAULT_SETTINGS.cropQuality}
                 aria-label="JPEG quality"
                 onChange={(e) => set("cropQuality", Number(e.target.value))}
               />
@@ -245,8 +244,8 @@ export function SettingsDialog() {
                 id={ids.quality}
                 className="field-input settings-number"
                 type="number"
-                min={1}
-                max={100}
+                min={CROP_QUALITY_MIN}
+                max={CROP_QUALITY_MAX}
                 value={Number.isFinite(draft.cropQuality) ? draft.cropQuality : ""}
                 onChange={(e) => set("cropQuality", e.target.value === "" ? Number.NaN : Number(e.target.value))}
               />
@@ -258,7 +257,7 @@ export function SettingsDialog() {
             error={problems.cropSuffix}
             hint={
               <>
-                Crops are saved as <span className="mono">IMG_1234{draft.cropSuffix.trim() || "_crop"}.jpg</span>
+                Crops are saved as <span className="mono">IMG_1234{draft.cropSuffix.trim() || DEFAULT_SETTINGS.cropSuffix}.jpg</span>
               </>
             }
           >

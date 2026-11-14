@@ -19,6 +19,7 @@ import type { CSSProperties, KeyboardEvent as ReactKeyboardEvent, PointerEvent a
 
 import { api } from "../../lib/api";
 import { shortenPath } from "../../lib/paths";
+import { CROP_QUALITY_MAX, CROP_QUALITY_MIN, DEFAULT_SETTINGS } from "../../lib/settings";
 import type { ApiError, CropRequest, CropResult, NormRect, PhotoItem, Settings } from "../../lib/types";
 import {
   HANDLES,
@@ -86,7 +87,9 @@ const ARROWS: Record<string, [number, number]> = {
 };
 
 function clampQuality(value: number): number {
-  return Number.isFinite(value) ? Math.min(100, Math.max(1, Math.round(value))) : 92;
+  return Number.isFinite(value)
+    ? Math.min(CROP_QUALITY_MAX, Math.max(CROP_QUALITY_MIN, Math.round(value)))
+    : DEFAULT_SETTINGS.cropQuality;
 }
 
 function splitPath(path: string): { parent: string; name: string } {
@@ -642,8 +645,8 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
               id={`${ids}-quality`}
               className="pv-range"
               type="range"
-              min={1}
-              max={100}
+              min={CROP_QUALITY_MIN}
+              max={CROP_QUALITY_MAX}
               step={1}
               value={quality}
               disabled={saving}

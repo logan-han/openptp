@@ -1,8 +1,8 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
+import { DEFAULT_SETTINGS } from "../../lib/settings";
 import { appStore } from "../../store";
-import { DEFAULT_SETTINGS } from "../../store/appStore";
 import { cameraDetails, shot } from "../../test/fixtures";
 import { ActionBar } from "./ActionBar";
 

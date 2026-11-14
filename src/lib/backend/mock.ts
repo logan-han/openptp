@@ -3,6 +3,14 @@ import { opensInDefaultApp } from "../fileTypes";
 import { joinPath, layoutSubfolder } from "../paths";
 import { detectPlatform, type Platform } from "../platform";
 import {
+  CROP_QUALITY_MAX,
+  CROP_QUALITY_MIN,
+  DEFAULT_SETTINGS,
+  MIN_CACHE_LIMIT_MB,
+  THUMBNAIL_SIZE_MAX,
+  THUMBNAIL_SIZE_MIN,
+} from "../settings";
+import {
   DEMO_CAMERA_ID,
   type ApiError,
   type CameraDetails,
@@ -241,21 +249,7 @@ const BASE_OPERATIONS = [
 
 /** Settings::default() from crates/openptp-core/src/settings.rs. */
 export function defaultMockSettings(platform: Platform): Settings {
-  return {
-    destinationDir: `${homeFor(platform)}/Pictures/OpenPTP`,
-    folderLayout: "byDate",
-    conflictPolicy: "skipIdentical",
-    pairRawJpeg: true,
-    confirmDelete: true,
-    cropQuality: 92,
-    cropSuffix: "_crop",
-    showHiddenStorages: false,
-    thumbnailSize: 168,
-    sortOrder: "newestFirst",
-    theme: "system",
-    autoReleaseSystemHold: false,
-    cacheLimitMb: 2048,
-  };
+  return { ...DEFAULT_SETTINGS, destinationDir: `${homeFor(platform)}/Pictures/OpenPTP` };
 }
 
 function homeFor(platform: Platform): string {
@@ -291,10 +285,10 @@ function clampSettings(s: Settings, fallback: Settings): Settings {
   return {
     ...s,
     destinationDir: s.destinationDir.trim() || fallback.destinationDir,
-    cropQuality: clamp(s.cropQuality, 1, 100),
+    cropQuality: clamp(s.cropQuality, CROP_QUALITY_MIN, CROP_QUALITY_MAX),
     cropSuffix: s.cropSuffix.trim() || fallback.cropSuffix,
-    thumbnailSize: clamp(s.thumbnailSize, 96, 400),
-    cacheLimitMb: Math.max(256, s.cacheLimitMb),
+    thumbnailSize: clamp(s.thumbnailSize, THUMBNAIL_SIZE_MIN, THUMBNAIL_SIZE_MAX),
+    cacheLimitMb: Math.max(MIN_CACHE_LIMIT_MB, s.cacheLimitMb),
   };
 }
 

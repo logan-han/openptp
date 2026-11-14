@@ -1,6 +1,7 @@
 import { Image as ImageIcon } from "lucide-react";
 
 import { formatNumber } from "../../lib/format";
+import { THUMBNAIL_SIZE_MAX, THUMBNAIL_SIZE_MIN } from "../../lib/settings";
 import type { SortOrder } from "../../lib/types";
 import { KIND_FILTERS, KIND_FILTER_LABELS } from "../../store/logic/items";
 import { actions, useAppShallow, useView } from "../../store";
@@ -54,8 +55,8 @@ export function FilterBar() {
         <ImageIcon size={12} aria-hidden />
         <input
           type="range"
-          min={96}
-          max={400}
+          min={THUMBNAIL_SIZE_MIN}
+          max={THUMBNAIL_SIZE_MAX}
           step={4}
           value={thumbnailSize}
           aria-label="Thumbnail size"
