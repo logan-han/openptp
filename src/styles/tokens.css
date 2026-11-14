@@ -31,7 +31,6 @@
 
   --control-height-sm: 24px;
   --control-height: 28px;
-  --control-height-lg: 34px;
 
   /* Stacking: the full-screen viewer sits under the transfer panel and toasts so progress
      and results stay visible while it is open. Dialogs use the browser's top layer. */

@@ -78,12 +78,6 @@ pub(crate) struct Release {
     pub other_holder: Option<String>,
 }
 
-/// Best effort: name of the process holding any camera with these ids, e.g.
-/// "ptpcamerad (pid 523)". See [`exclusive_owner_of`].
-pub fn exclusive_owner(vendor_id: u16, product_id: u16) -> Option<String> {
-    exclusive_owner_of(&ReleaseTarget::for_model(vendor_id, product_id, None))
-}
-
 /// Best effort: name of the process holding the camera, e.g. "ptpcamerad (pid 523)". macOS
 /// reads `UsbExclusiveOwner` via `ioreg`; Linux looks for processes with its device node
 /// open, else the usual gvfs/KIO suspects.
@@ -98,12 +92,7 @@ pub fn exclusive_owner_of(target: &ReleaseTarget) -> Option<String> {
 }
 
 /// Free `target` from whatever system service holds it. Never needs root, never stops
-/// another user's processes or another app. Reports what it did.
-pub fn release_camera(target: &ReleaseTarget) -> ReleaseReport {
-    release(target).report
-}
-
-/// [`release_camera`], with the holder OpenPTP left alone.
+/// another user's processes or another app. Reports what it did and the holder it left alone.
 pub(crate) fn release(target: &ReleaseTarget) -> Release {
     let uid = current_uid();
     let release = if cfg!(target_os = "macos") {
