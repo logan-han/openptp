@@ -242,7 +242,7 @@ async fn connect(link: &CameraLink, camera: Arc<dyn Camera>) -> CameraDetails {
 }
 
 async fn load_all(link: &CameraLink) -> Catalog {
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: true,
     };
     link.load_catalog(&[], scope, &|_: CatalogProgress| {})
@@ -368,7 +368,7 @@ async fn the_catalogue_becomes_the_file_index() {
     assert_eq!(err.message, UNKNOWN_FILES);
 
     let progress = Mutex::new(Vec::new());
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: true,
     };
     let catalog = link
@@ -414,7 +414,7 @@ async fn the_catalogue_becomes_the_file_index() {
     );
 
     // Unpaired, a storage of its own.
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: false,
     };
     let card_only = link
@@ -466,7 +466,7 @@ async fn files_deleted_while_the_camera_is_read_stay_gone() {
     // A refresh reads the files, then IMG_0002 is deleted (as delete_files does it) before
     // the refresh answers.
     held.armed.store(true, Ordering::SeqCst);
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: true,
     };
     let refresh = link.load_catalog(&[INTERNAL], scope, &|_: CatalogProgress| {});
@@ -803,7 +803,7 @@ async fn streamed_items_can_be_used_before_the_catalogue_is_done() {
     let streamed = Streamed::default();
     let record = Arc::clone(&streamed);
     let progress = move |p: CatalogProgress| record.lock().unwrap().push(p);
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: true,
     };
     let load = link.load_catalog(&[INTERNAL], scope, &progress);
@@ -896,7 +896,7 @@ async fn a_reconnect_streams_the_saved_listing_at_once() {
     let link = CameraLink::saving_listings(events, cache);
     let root = dir.path().join("camera");
     connect(&link, mock(&root)).await;
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: true,
     };
     let fresh = Streamed::default();
@@ -958,7 +958,7 @@ async fn a_refresh_reads_the_camera_even_when_a_saved_listing_matches() {
     let link = CameraLink::saving_listings(events, cache);
     let root = dir.path().join("camera");
     connect(&link, mock(&root)).await;
-    let scope = CatalogScope {
+    let scope = CatalogOptions {
         pair_raw_jpeg: true,
     };
     let load = |link: CameraLink| async move {

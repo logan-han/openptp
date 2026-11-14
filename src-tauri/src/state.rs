@@ -17,8 +17,8 @@ use openptp_core::camera::discovery::{self, HotplugHandle};
 use openptp_core::camera::{OpenOptions, ProgressFn};
 use openptp_core::media::MediaService;
 use openptp_core::model::{
-    CameraDetails, CameraFile, CameraSummary, Catalog, CropRequest, CropResult, DeleteOutcome,
-    Diagnostics, ItemMetadata, TransferRequest, DEMO_CAMERA_ID,
+    CameraDetails, CameraFile, CameraSummary, Catalog, CatalogOptions, CropRequest, CropResult,
+    DeleteOutcome, Diagnostics, ItemMetadata, TransferRequest, DEMO_CAMERA_ID,
 };
 use openptp_core::settings::Settings;
 use openptp_core::transfer::{self, EmitFn};
@@ -28,7 +28,7 @@ use tracing::{debug, info, warn};
 use crate::events::EventSink;
 use crate::{logging, system};
 
-pub use link::{CameraLink, CatalogScope, Connected, CAMERA_SETTLE, UNKNOWN_FILES};
+pub use link::{CameraLink, Connected, CAMERA_SETTLE, UNKNOWN_FILES};
 
 /// Startup prune: cached thumbnails, previews and originals untouched for this long go.
 pub const CACHE_MAX_AGE_DAYS: u64 = 30;
@@ -245,10 +245,10 @@ impl AppState {
         storage_ids: &[u32],
         progress: ProgressFn<'_>,
     ) -> CoreResult<Catalog> {
-        let scope = CatalogScope {
+        let opts = CatalogOptions {
             pair_raw_jpeg: self.settings().pair_raw_jpeg,
         };
-        self.link.load_catalog(storage_ids, scope, progress).await
+        self.link.load_catalog(storage_ids, opts, progress).await
     }
 
     pub async fn item_metadata(&self, handle: u32) -> CoreResult<ItemMetadata> {

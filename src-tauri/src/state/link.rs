@@ -104,12 +104,6 @@ impl std::fmt::Debug for Connected {
     }
 }
 
-/// How a catalogue groups files (from the settings).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CatalogScope {
-    pub pair_raw_jpeg: bool,
-}
-
 struct Job {
     session: u64,
     cancel: CancelToken,
@@ -382,7 +376,7 @@ impl CameraLink {
     pub async fn load_catalog(
         &self,
         storage_ids: &[u32],
-        scope: CatalogScope,
+        opts: CatalogOptions,
         progress: ProgressFn<'_>,
     ) -> CoreResult<Catalog> {
         let _catalogue = self.inner.catalogue.lock().await;
@@ -404,9 +398,6 @@ impl CameraLink {
         let mut details = conn.camera.details().await?;
         details.session = conn.session;
         let storages = select_storages(&details.storages, storage_ids)?;
-        let opts = CatalogOptions {
-            pair_raw_jpeg: scope.pair_raw_jpeg,
-        };
         let streamer = Streamer {
             link: self,
             session: conn.session,

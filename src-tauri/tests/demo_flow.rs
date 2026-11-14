@@ -9,17 +9,16 @@ use openptp_core::camera::discovery;
 use openptp_core::camera::OpenOptions;
 use openptp_core::imaging::THUMB_MAX_EDGE;
 use openptp_core::model::{
-    CatalogProgress, ConflictPolicy, CropRequest, FileFormat, FolderLayout, ItemKind, NormRect,
-    PhotoItem, TransferEvent, TransferMode, TransferOutcome, TransferRequest, DEMO_CAMERA_ID,
+    CatalogOptions, CatalogProgress, ConflictPolicy, CropRequest, FileFormat, FolderLayout,
+    ItemKind, NormRect, PhotoItem, TransferEvent, TransferMode, TransferOutcome, TransferRequest,
+    DEMO_CAMERA_ID,
 };
 use openptp_core::settings::Settings;
 use openptp_core::transfer::EmitFn;
 use openptp_core::ErrorKind;
 use openptp_lib::events::{AppEvent, EventSink};
 use openptp_lib::protocol;
-use openptp_lib::state::{
-    AppPaths, AppState, CameraLink, CatalogScope, MediaError, MediaKind, UNKNOWN_FILES,
-};
+use openptp_lib::state::{AppPaths, AppState, CameraLink, MediaError, MediaKind, UNKNOWN_FILES};
 use tauri::http::{Method, StatusCode, Uri};
 
 type Events = Arc<Mutex<Vec<AppEvent>>>;
@@ -108,7 +107,7 @@ async fn demo_camera_through_the_connection() {
     assert_eq!(details.storages.len(), 2);
     assert!(details.capabilities.can_delete);
 
-    let paired = CatalogScope {
+    let paired = CatalogOptions {
         pair_raw_jpeg: true,
     };
     let updates = Mutex::new(0_u32);
@@ -142,7 +141,7 @@ async fn demo_camera_through_the_connection() {
         .unwrap();
     assert_eq!(file.filename, movie.filename);
 
-    let unpaired = CatalogScope {
+    let unpaired = CatalogOptions {
         pair_raw_jpeg: false,
     };
     let flat = link
