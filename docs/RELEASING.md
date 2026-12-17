@@ -74,7 +74,7 @@ The workflow only passes these to the build when `APPLE_CERTIFICATE` is set.
 
 5. **The workflow runs** (Actions tab, "Release"):
    - **Draft release** checks that the tag and the three versions agree, that the updater key is set and that `CHANGELOG.md` has notes for the version. It creates a draft release named "OpenPTP 0.2.0" (the notes, then install instructions from `.github/release-notes.md`) and attaches the udev rule. Run again for the same version, it reuses the draft.
-   - **Build** runs on three runners: macOS (universal, `--target universal-apple-darwin`), Linux x86_64 on Ubuntu 22.04 (so the bundles need only glibc 2.35) and Linux aarch64 on Ubuntu 24.04. Each uploads its bundles and their `.sig` files to the draft and adds its platforms to the draft's `latest.json`.
+   - **Build** runs on three runners: macOS (universal, `--target universal-apple-darwin`), Linux x86_64 in an Ubuntu 22.04 container on Ubuntu 24.04 (so the bundles need only glibc 2.35) and Linux aarch64 on Ubuntu 24.04. Each uploads its bundles and their `.sig` files to the draft and adds its platforms to the draft's `latest.json`.
    - **Check the draft** downloads everything and runs [`scripts/check-release.py`](../scripts/check-release.py): every file above is there under its usual name, and `latest.json` has this version, its notes and the entries `darwin-aarch64`, `darwin-x86_64`, `linux-x86_64` and `linux-aarch64` with their `-app`, `-appimage`, `-deb` and `-rpm` variants. Each entry must point at the right file of this release and carry a signature that names this version and verifies against the public key in `tauri.conf.json`.
 6. **Look over the draft** on the Releases page. To read its `latest.json`:
 
@@ -124,4 +124,4 @@ If the private key leaks, make a new pair, put the new public key in `tauri.conf
 
 ## Runner images
 
-GitHub retires the Ubuntu 22.04 runners on 17 April 2027. Before then, move the x86_64 release build to `ubuntu-24.04` with an `ubuntu:22.04` container (to keep the older glibc), or accept glibc 2.39 as the minimum.
+The x86_64 release build runs in an `ubuntu:22.04` container on `ubuntu-24.04`: GitHub retires its Ubuntu 22.04 runners on 17 April 2027, and the container keeps the bundles' minimum glibc at 2.35. Ubuntu 22.04 leaves standard support on 1 June 2027, and from then the image gets no updates, including the WebKitGTK that the AppImage bundles from it. Before then, either keep it or build on Ubuntu 24.04 and accept glibc 2.39 as the minimum.
