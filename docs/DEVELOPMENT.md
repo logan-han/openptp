@@ -4,7 +4,7 @@ OpenPTP is a Tauri 2 app: a Rust core (`crates/openptp-core`), a thin Tauri shel
 
 ## Prerequisites
 
-- **Rust 1.90 or newer**, from [rustup](https://rustup.rs). If `cargo` isn't found in a non-interactive shell, run `export PATH="$HOME/.cargo/bin:$PATH"`.
+- **Rust 1.94 or newer**, from [rustup](https://rustup.rs). If `cargo` isn't found in a non-interactive shell, run `export PATH="$HOME/.cargo/bin:$PATH"`.
 - **Node.js 22.22 or newer** (24 LTS recommended).
 - **pnpm 11**: `npm install -g pnpm@11`, `brew install pnpm`, or see [pnpm.io/installation](https://pnpm.io/installation).
 - **macOS**: Xcode Command Line Tools (`xcode-select --install`).

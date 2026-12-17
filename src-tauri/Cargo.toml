@@ -12,12 +12,12 @@ name = "openptp_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2.7", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 openptp-core = { path = "../crates/openptp-core" }
-tauri = { version = "2.12", features = [] }
-tauri-plugin-dialog = "2.8"
+tauri = { version = "2.13", features = [] }
+tauri-plugin-dialog = "2.9"
 tauri-plugin-opener = "2.7"
 # In-app updates from GitHub Releases, and the restart that follows one. Keep each at the same
 # minor version as its JavaScript package (@tauri-apps/plugin-updater, @tauri-apps/plugin-process).
