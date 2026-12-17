@@ -157,12 +157,10 @@ jobs:
             runner: macos-latest
             rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
             args: --target universal-apple-darwin --bundles app,dmg
-          # Built in an Ubuntu 22.04 container, whose older glibc (2.35) keeps the x86_64
-          # bundles working on older distros. Ubuntu 22.04 leaves standard support on 1 June 2027
-          # and the image gets no updates after that; it's here for the glibc floor.
+          # Both Linux entries build on Ubuntu 24.04: the bundles need its glibc (2.39) or newer,
+          # and the AppImages carry its WebKitGTK. A newer runner raises that minimum (README.md).
           - name: Linux x86_64
             runner: ubuntu-24.04
-            container: ubuntu:22.04
             rust-targets: ""
             args: --bundles deb,rpm,appimage
           - name: Linux aarch64
@@ -170,23 +168,11 @@ jobs:
             rust-targets: ""
             args: --bundles deb,rpm,appimage
     runs-on: ${{ matrix.runner }}
-    # Empty for the entries without one, which run straight on the runner.
-    container: ${{ matrix.container }}
     timeout-minutes: 60
     env:
       # linuxdeploy is itself an AppImage; extract it instead of needing FUSE on the runner.
       APPIMAGE_EXTRACT_AND_RUN: 1
     steps:
-      # The container starts bare: without git, checkout downloads the files with no .git, and
-      # git and the Rust installer need CA certificates.
-      - name: Install git in the container
-        if: matrix.container
-        env:
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates git
-
       - uses: actions/checkout@v7
 
       - if: runner.os == 'Linux'

@@ -5,15 +5,9 @@ runs:
   steps:
     - name: Install packages
       shell: bash
-      env:
-        DEBIAN_FRONTEND: noninteractive
       run: |
-        # A container job runs as root, with no sudo.
-        as_root() {
-          if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi
-        }
-        as_root apt-get update
-        as_root apt-get install -y --no-install-recommends \
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends \
           build-essential \
           curl \
           file \

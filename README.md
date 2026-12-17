@@ -101,7 +101,7 @@ Camera access usually works straight away: SteamOS's systemd gives the person si
 | Fedora, openSUSE and other RPM distros | `openptp-<version>-1.x86_64.rpm` or `.aarch64.rpm` | `sudo dnf install ./openptp-<version>-1.x86_64.rpm` |
 | Any other Linux | `openptp_<version>_amd64.AppImage` or `_aarch64.AppImage` | `chmod +x` it and run it, then [add the udev rule](packaging/linux/README.md) |
 
-The .deb and .rpm packages install the udev rule that lets OpenPTP open cameras without root. The x86_64 builds run on distros from 2022 on (glibc 2.35, such as Ubuntu 22.04 and Debian 12). The aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
+The .deb and .rpm packages install the udev rule that lets OpenPTP open cameras without root. The x86_64 and aarch64 builds need glibc 2.39 (Ubuntu 24.04, Debian 13, Fedora 40 or newer).
 
 On Linux the package and the command are called `openptp` (it shows as OpenPTP in your app menu), so `sudo apt remove openptp` or `sudo dnf remove openptp` uninstalls it.
 
