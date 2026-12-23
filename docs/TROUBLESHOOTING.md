@@ -175,4 +175,4 @@ Open an issue at [github.com/logan-han/openptp/issues](https://github.com/logan-
 - The log file, or the latest lines from the diagnostics view
 - For camera problems, the probe output
 
-OpenPTP hasn't been verified on real hardware yet, so a report that it works with your camera helps too: open an issue with the camera model, firmware version and USB mode.
+A report that OpenPTP works with your camera helps too: open an issue with the camera model, firmware version and USB mode.
