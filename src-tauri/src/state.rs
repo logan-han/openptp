@@ -25,6 +25,7 @@ use openptp_core::transfer::{self, EmitFn};
 use openptp_core::{editing, CoreError, CoreResult};
 use tracing::{debug, info, warn};
 
+use crate::awake::KeepAwake;
 use crate::events::EventSink;
 use crate::{logging, system};
 
@@ -294,7 +295,8 @@ impl AppState {
     // -----------------------------------------------------------------------------------------
 
     /// Start copying or moving files in the background and return the job id at once. Events
-    /// go to `emit` and end with `Finished`; moved files leave the file index afterwards.
+    /// go to `emit` and end with `Finished`; moved files leave the file index afterwards. Fails
+    /// with `DiskFull` when the disk hasn't the room, unless the request says to start anyway.
     pub async fn start_transfer(
         &self,
         mut request: TransferRequest,
@@ -306,6 +308,9 @@ impl AppState {
         }
         destination(&request.destination_dir)?;
         let (conn, files) = self.link.lookup(&request.handles).await?;
+        if !request.ignore_free_space {
+            transfer::check_room(&files, &request).await?;
+        }
         let media = Arc::clone(&self.media);
         let link = self.link.clone();
         let session = conn.session;
@@ -313,6 +318,7 @@ impl AppState {
         let job_id = self
             .link
             .spawn_job(session, move |job_id, cancel| async move {
+                let _awake = KeepAwake::start("Copying photos from the camera").await;
                 let outcome = job::run(camera, media, files, request, job_id, cancel, emit).await;
                 link.forget_files(session, &outcome.removed_handles).await;
             });

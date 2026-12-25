@@ -138,17 +138,26 @@ function FinishedTransfer({ transfer }: { transfer: TransferState }) {
 
 function FailedTransfer({ transfer }: { transfer: TransferState }) {
   const error = transfer.error;
+  const move = transfer.mode === "move";
   return (
     <div className="transfer-body" role="alert">
       <div className="transfer-head">
         <XCircle size={16} className="transfer-icon tone-error" aria-hidden />
-        <span className="transfer-title">{transfer.mode === "move" ? "Couldn't start the move" : "Couldn't start the copy"}</span>
+        <span className="transfer-title">{move ? "Couldn't start the move" : "Couldn't start the copy"}</span>
         <button type="button" className="icon-btn transfer-close" aria-label="Dismiss" title="Dismiss" onClick={actions.dismissTransfer}>
           <X size={14} />
         </button>
       </div>
       {error ? <p className="transfer-error">{error.message}</p> : null}
       {error?.detail ? <pre className="code-block transfer-error-detail">{error.detail}</pre> : null}
+      {error?.kind === "diskFull" ? (
+        // The room left is an estimate: the system may free some up as it runs out.
+        <div className="transfer-actions">
+          <button type="button" className="btn" data-testid="transfer-anyway" onClick={() => void actions.transferAnyway()}>
+            {move ? "Move anyway" : "Copy anyway"}
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

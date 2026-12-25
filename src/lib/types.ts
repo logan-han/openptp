@@ -14,6 +14,7 @@ export type ErrorKind =
   | "timeout"
   | "protocol"
   | "io"
+  | "diskFull"
   | "invalidInput"
   | "image"
   | "internal";
@@ -205,6 +206,8 @@ export interface TransferRequest {
   destinationDir: string;
   layout: FolderLayout;
   conflict: ConflictPolicy;
+  /** Start even when the disk doesn't seem to have room; without it that rejects with "diskFull". */
+  ignoreFreeSpace: boolean;
 }
 
 export type FileStatus = "copied" | "moved" | "skipped" | "copiedNotDeleted" | "failed";

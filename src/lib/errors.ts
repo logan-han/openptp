@@ -13,6 +13,7 @@ const KINDS: ReadonlySet<string> = new Set<ErrorKind>([
   "timeout",
   "protocol",
   "io",
+  "diskFull",
   "invalidInput",
   "image",
   "internal",

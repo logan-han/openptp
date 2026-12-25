@@ -29,8 +29,10 @@ pub enum ErrorKind {
     Timeout,
     /// The camera answered with a PTP error response.
     Protocol,
-    /// Local filesystem error (disk full, permissions, ...).
+    /// Local filesystem error (permissions, a folder that's gone, ...).
     Io,
+    /// The disk a file should go to has no room for it.
+    DiskFull,
     /// Bad arguments from the caller.
     InvalidInput,
     /// Image decode/encode failure.

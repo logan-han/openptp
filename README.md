@@ -193,11 +193,13 @@ In the crop editor:
 OpenPTP deletes a photo from the camera only once it's safely on your computer:
 
 1. It copies the file to a hidden temporary file (`.<name>.openptp-part`) in the destination folder.
-2. It flushes the data to disk (fsync) and checks the size matches the camera's.
+2. It flushes the data to disk (fsync), checks the size matches the camera's, then reads the file back from the disk and checks that it's exactly what the camera sent.
 3. It renames the file into place. Existing files are never overwritten unless you choose **Replace it** under **When a file is already there** in Settings.
 4. Only then does it delete the camera's copy.
 
 If any step fails or you cancel, the photo stays on the camera and the temporary file is removed. If the same file is already in the destination, Copy skips it and Move checks it matches before deleting from the camera. Protected photos stay on the camera, and so does any photo the camera turns down deleting; OpenPTP says so. OpenPTP only ever deletes files from the camera, never folders. Cropping never changes the original, and **Delete the original from the camera after saving** deletes only after the crop is saved.
+
+Before a transfer starts, OpenPTP checks that the disk has room for it. While one runs, it keeps the computer from going to sleep by itself.
 
 ## Privacy
 
@@ -205,7 +207,7 @@ OpenPTP has no accounts, telemetry or analytics. Its only network requests are a
 
 ## Troubleshooting and development
 
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, Copy only cameras, slow transfers, logs and bug reports.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, Copy only cameras, full disks, slow transfers, logs and bug reports.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing and the demo camera.
 - [docs/RELEASING.md](docs/RELEASING.md): making a release, the in-app updates and the Homebrew tap.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works, how it talks to cameras, and device notes for the cameras it was developed against.

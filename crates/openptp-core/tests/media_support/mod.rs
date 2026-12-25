@@ -333,6 +333,7 @@ pub fn request(
         destination_dir: destination.to_string_lossy().into_owned(),
         layout,
         conflict,
+        ignore_free_space: false,
     }
 }
 

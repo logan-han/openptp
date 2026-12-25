@@ -889,7 +889,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         if (s.gridColumns !== columns || s.gridPageRows !== pageRows) set({ gridColumns: columns, gridPageRows: pageRows });
       },
 
-      async startTransfer(mode, itemIds) {
+      async startTransfer(mode, itemIds, opts = {}) {
         const s = get();
         if (!s.camera) return;
         if (isTransferRunning(s.transfer)) {
@@ -919,6 +919,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           jobId: null,
           mode,
           status: "starting",
+          itemIds: items.map((i) => i.id),
           itemCount: items.length,
           fileCount: handles.length,
           bytesTotal: totalBytes(items),
@@ -944,6 +945,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
                 destinationDir: s.settings.destinationDir,
                 layout: s.settings.folderLayout,
                 conflict: s.settings.conflictPolicy,
+                ignoreFreeSpace: opts.ignoreFreeSpace === true,
               },
               (e) => handleTransferEvent(token, e),
             ),
@@ -957,6 +959,12 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           if (!t || t.token !== token) return;
           set({ transfer: { ...t, status: "failed", error: asApiError(err) } });
         }
+      },
+
+      async transferAnyway() {
+        const t = get().transfer;
+        if (t?.status !== "failed" || t.error?.kind !== "diskFull") return;
+        await actions.startTransfer(t.mode, t.itemIds, { ignoreFreeSpace: true });
       },
 
       async cancelTransfer() {

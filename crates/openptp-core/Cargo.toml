@@ -22,9 +22,12 @@ fast_image_resize = { version = "6", features = ["image"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
 dirs = "6"
 filetime = "0.2"
+# Checksums, to check a copy against what the camera sent before a delete.
+sha2 = "0.11"
 
 [target.'cfg(unix)'.dependencies]
-# getuid(), so releasing a camera only ever stops this user's processes.
+# getuid(), so releasing a camera only ever stops this user's processes; free space on a disk; and
+# dropping a saved file from memory, so checking it reads the disk.
 libc = "0.2"
 
 [dev-dependencies]

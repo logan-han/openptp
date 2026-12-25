@@ -1,4 +1,5 @@
 import { apiError } from "../errors";
+import { formatBytes } from "../format";
 import { opensInDefaultApp } from "../fileTypes";
 import { joinPath, layoutSubfolder } from "../paths";
 import { detectPlatform, type Platform } from "../platform";
@@ -71,8 +72,8 @@ import type { Backend, OpenedOriginal, Unlisten } from "./types";
  * leaves out DeleteObject, so the app shows Copy only), `slow` (10x latency),
  * `big` (about 3,000 items), `slowlink` (USB 1.1 link), `cached` (OpenPTP saved the camera's
  * listings on an earlier connection and nothing has changed since, so the first look comes from
- * them) and `dropoff` (the camera drops off the bus 150 ms after its first connect and comes
- * back 2 s later). In-app updates
+ * them), `dropoff` (the camera drops off the bus 150 ms after its first connect and comes
+ * back 2 s later) and `diskfull` (the computer's disk has 60 MB left). In-app updates
  * (src/lib/backend/mockUpdater.ts) find nothing newer unless `update` (a newer version),
  * `updateerror` (checking fails), `installerror` (a newer version that fails to install) or
  * `flatpak` (no in-app updates). In dev builds `window.__openptpMock` (see {@link MockControls})
@@ -90,6 +91,7 @@ export type MockSwitch =
   | "slowlink"
   | "cached"
   | "dropoff"
+  | "diskfull"
   | "update"
   | "updateerror"
   | "installerror"
@@ -106,6 +108,7 @@ const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
   "slowlink",
   "cached",
   "dropoff",
+  "diskfull",
   "update",
   "updateerror",
   "installerror",
@@ -312,10 +315,14 @@ const MB = 1_000_000;
 const CHUNK_BYTES = 4 * MB;
 const CHUNK_MS = 100;
 
+/** What the computer's disk has left with the `diskfull` switch. */
+const LITTLE_ROOM = 60 * MB;
+
 const BROKEN_IMAGE = "data:image/png;base64,iVBORw0KGgo=";
 /** The Rust side's wording, so the UI shows the same sentences against the mock. */
 const CANT_DELETE = "This camera doesn't allow deleting files over USB.";
 const DISCONNECTED = "The camera was disconnected.";
+const DISK_FULL = "The destination disk is full.";
 
 /**
  * The permission error the core gives on Linux: the explanation as the message
@@ -428,6 +435,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
   let dropOffArmed = switches.has("dropoff");
 
   const disk = new Map<string, number>();
+  let diskFree = switches.has("diskfull") ? LITTLE_ROOM : Number.POSITIVE_INFINITY;
   const saved: string[] = [];
   const revealed: string[] = [];
   const jobs = new Map<string, { cancelled: boolean }>();
@@ -553,6 +561,22 @@ export function createMockBackend(options: MockOptions): MockBackend {
     }
   };
 
+  /** transfer::check_room for the fake disk: a file the folder already has needs no room. */
+  const checkRoom = (files: readonly CameraFile[], req: TransferRequest) => {
+    const needed = files
+      .filter((f) => {
+        const target = joinPath(req.destinationDir, layoutSubfolder(req.layout, dayOf(f), f.folder), sanitiseName(f.filename));
+        return !(req.conflict === "skipIdentical" && req.mode === "copy" && disk.get(target) === f.size);
+      })
+      .reduce((n, f) => n + f.size, 0);
+    if (needed <= diskFree) return;
+    throw apiError(
+      "diskFull",
+      `There isn't enough room on the disk: this needs ${formatBytes(needed)}, and ${formatBytes(diskFree)} is free. Free some up, or choose another folder.`,
+      `${req.destinationDir}: ${needed} bytes needed, ${diskFree} free`,
+    );
+  };
+
   const dayOf = (file: CameraFile) => (file.capturedAt ?? file.modifiedAt ?? "2026-11-04").slice(0, 10);
 
   const runTransfer = async (jobId: string, files: CameraFile[], req: TransferRequest, emit: (e: TransferEvent) => void) => {
@@ -625,6 +649,12 @@ export function createMockBackend(options: MockOptions): MockBackend {
         done(file, "skipped", target, "Already in the destination folder.");
         continue;
       }
+      if (file.size > diskFree) {
+        outcome.failed += 1;
+        bytesDone += file.size;
+        problem(file, "failed", null, apiError("diskFull", DISK_FULL, `${dir}: the file is ${file.size} bytes and ${diskFree} are free`));
+        continue;
+      }
       // Download (or, for an identical file before a move, read back to verify) in chunks.
       let fileDone = 0;
       let failed: ApiError | null = null;
@@ -672,6 +702,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         break;
       }
       disk.set(target, file.size);
+      diskFree -= file.size;
       saved.push(target);
       outcome.savedPaths.push(target);
       outcome.bytesTransferred += file.size;
@@ -995,6 +1026,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         if (!hit) throw apiError("notFound", "Some of those files aren't on the camera any more. Refresh and try again.", `Unknown handle ${handle}`);
         files.push(hit.file);
       }
+      if (!request.ignoreFreeSpace) checkRoom(files, request);
       const jobId = `job-${++jobCounter}`;
       jobs.set(jobId, { cancelled: false });
       void runTransfer(jobId, files, request, onEvent);

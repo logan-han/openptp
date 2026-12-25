@@ -573,6 +573,26 @@ describe("transfers", () => {
     expect(state().transfer).toBeNull();
   });
 
+  it("says so when the disk lacks room, and copies what fits when told to go ahead", async () => {
+    const { state, a } = await connected(["diskfull"]);
+    const small = view(state()).visible.filter((i) => i.files.length === 1 && i.hasJpeg);
+    const ids = small.slice(0, 12).map((i) => i.id);
+    await a().startTransfer("copy", ids);
+    expect(state().transfer).toMatchObject({ status: "failed", error: { kind: "diskFull" } });
+    expect(state().transfer?.error?.message).toMatch(/^There isn't enough room on the disk: this needs [\d.]+ MB, and 60 MB is free\./);
+
+    await a().transferAnyway();
+    await vi.waitFor(() => expect(state().transfer?.status).toBe("finished"));
+    const outcome = state().transfer!.outcome!;
+    expect(outcome.copied).toBeGreaterThan(0);
+    expect(outcome.failed).toBeGreaterThan(0);
+    expect(outcome.copied + outcome.failed).toBe(12);
+    expect(summariseTransfer(outcome, "~/Pictures/OpenPTP").details).toEqual([`${outcome.failed} files failed, because the disk is full`]);
+    // Only a transfer held back for want of room starts this way.
+    await a().transferAnyway();
+    expect(state().transfer?.outcome).toBe(outcome);
+  });
+
   it("keeps protected items after a move and lists why", async () => {
     const { state, a } = await connected();
     const prot = view(state()).visible.find((i) => i.protected)!;

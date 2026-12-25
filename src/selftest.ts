@@ -457,6 +457,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
       destinationDir: dir,
       layout: "flat",
       conflict: "rename",
+      ignoreFreeSpace: false,
     });
     Object.assign(d, summary(outcome), { events: counts });
     check(outcome.copied === files.length, `copied ${outcome.copied} of ${files.length} files`);
@@ -476,7 +477,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     const dir = `${ctx.destination}/large/${"a".repeat(200)}/${"b".repeat(200)}`;
     let finishedBytes = 0;
     const { outcome } = await transfer(
-      { handles: files.map((f) => f.handle), mode: "copy", destinationDir: dir, layout: "flat", conflict: "rename" },
+      { handles: files.map((f) => f.handle), mode: "copy", destinationDir: dir, layout: "flat", conflict: "rename", ignoreFreeSpace: false },
       (e) => {
         if (e.type === "finished") finishedBytes = JSON.stringify(e).length;
       },
@@ -503,6 +504,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
       destinationDir: `${ctx.destination}/move`,
       layout: "flat",
       conflict: "rename",
+      ignoreFreeSpace: false,
     });
     Object.assign(d, summary(outcome));
     check(outcome.moved === handles.length, `moved ${outcome.moved} of ${handles.length} files`);
@@ -630,7 +632,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     const dir = `${ctx.destination}/cancelled`;
     let cancelled = false;
     const { outcome, counts } = await transfer(
-      { handles: files.map((f) => f.handle), mode: "copy", destinationDir: dir, layout: "flat", conflict: "rename" },
+      { handles: files.map((f) => f.handle), mode: "copy", destinationDir: dir, layout: "flat", conflict: "rename", ignoreFreeSpace: false },
       (e) => {
         if (e.type === "fileDone" && !cancelled) {
           cancelled = true;

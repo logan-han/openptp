@@ -66,6 +66,21 @@ test("copy keeps the photos, and a second copy skips them", async ({ page }) => 
   await expect(page.getByTestId("transfer-panel")).toContainText("already in ~/Pictures/OpenPTP");
 });
 
+test("a disk without enough room is found out before anything is copied", async ({ page }) => {
+  await open(page, "diskfull");
+  await waitForGrid(page);
+  await page.getByTestId("group-header").first().getByRole("checkbox").check();
+  await page.getByTestId("copy-button").click();
+  const panel = page.getByTestId("transfer-panel");
+  await expect(panel).toContainText("Couldn't start the copy");
+  await expect(panel).toContainText(/this needs [\d.]+ (MB|GB), and 60 MB is free/);
+  expect(await mockState<string[]>(page, "savedPaths")).toEqual([]);
+
+  await page.getByTestId("transfer-anyway").click();
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to ~\/Pictures\/OpenPTP$/, { timeout: 20_000 });
+  await expect(panel).toContainText(/\d+ files failed, because the disk is full/);
+});
+
 test("cancel stops the transfer", async ({ page }) => {
   await page.getByTestId("group-header").first().getByRole("checkbox").check();
   await page.getByRole("button", { name: "Copy", exact: true }).click();

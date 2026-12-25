@@ -53,6 +53,7 @@ export function ActionBar() {
           className={`btn${canDelete ? "" : " btn-primary"}`}
           aria-disabled={blocked !== null}
           title={copyTitle}
+          data-testid="copy-button"
           onClick={() => {
             if (!blocked) void actions.startTransfer("copy", ids(selectedItems));
           }}

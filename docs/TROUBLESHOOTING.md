@@ -9,6 +9,8 @@
 - [Copy only cameras](#copy-only-cameras)
 - [A photo isn't deleted](#a-photo-isnt-deleted)
 - [Reading the camera takes a while](#reading-the-camera-takes-a-while)
+- [Not enough room on the disk](#not-enough-room-on-the-disk)
+- [A copy didn't match](#a-copy-didnt-match)
 - [Slow transfers](#slow-transfers)
 - [Logs and the read-only probe](#logs-and-the-read-only-probe)
 - [Reporting a bug](#reporting-a-bug)
@@ -126,6 +128,18 @@ On a camera that allows deleting, a delete can still fail for single photos:
 A camera answers one request at a time and describes each file separately, so reading a card with thousands of photos takes a while: about 18 seconds for 1,354 files on one camera. You don't have to wait. Photos show up newest first as they're read, with a line over the grid saying how far OpenPTP has got ("Reading camera… 400 of 1,354"), and you can open, select, copy, move, delete and crop them straight away.
 
 OpenPTP remembers what it read. When you connect a camera again and its internal memory or a card lists exactly the same files and free space as last time, those photos show at once, without being read again. If anything there has changed, such as a photo taken or deleted since, OpenPTP reads it again, newest first. **Refresh** always reads the whole camera again.
+
+## Not enough room on the disk
+
+Before a transfer starts, OpenPTP works out how much room it needs, leaving out photos that are already in the folder, and says so when the disk has less. Free some room, or click the folder at the bottom of the window to choose another one.
+
+**Copy anyway** or **Move anyway** starts regardless. That can be right on macOS, which clears out files it can fetch or make again when a disk fills up. If the disk does run out, the photos that didn't fit stay on the camera, and the summary says how many.
+
+## A copy didn't match
+
+When you move photos, OpenPTP reads each copy back from the disk before it deletes the original. "The copy didn't match the photo when OpenPTP read it back from the disk" means the disk returned something other than what the camera sent. The copy is thrown away and the photo stays on the camera.
+
+That points to the disk, its cable or its enclosure rather than the camera. Copy to another disk, and check that one with Disk Utility on macOS or `smartctl` on Linux before you trust it with anything else.
 
 ## Slow transfers
 

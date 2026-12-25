@@ -34,7 +34,7 @@ crates/openptp-core/src/
   cache.rs            on-disk cache (thumbs, previews, metadata, originals, saved listings)
   media.rs            MediaService: thumbnail/preview/original/metadata pipelines
   naming.rs           destination folders, filename sanitising, conflict resolution
-  transfer.rs         copy/move jobs, delete
+  transfer.rs         copy/move jobs, delete, whether the disk has room (transfer/room.rs)
   editing.rs          crop-and-save orchestration
   settings.rs         Settings (JSON in the app config dir)
   demo.rs             generated demo photos
@@ -45,6 +45,7 @@ src-tauri/src/
   state.rs            AppState: settings, media cache and the logic behind each command
   state/link.rs       CameraLink: the connection, session numbers, file index, jobs, hotplug
   state/job.rs        runs one transfer to the end, even if it panics
+  awake.rs            keeps the computer from sleeping by itself while a transfer runs
   events.rs           cameras-changed, camera-disconnected
   logging.rs          daily log files in the app log folder, panic hook
   system.rs           OS description for diagnostics
@@ -82,6 +83,8 @@ e2e/                  Playwright tests against the mock backend
 - **Selection**: the one way to choose photos (the tick on a tile, Cmd/Ctrl-click, Shift-click, the arrow keys, S in the viewer). A selection that only follows the focus (a plain click or an arrow key, as in Finder) is put aside while the viewer is open, so the viewer starts with nothing selected; when it closes, the grid keeps what was selected there, or selects the photo shown when nothing was. Earlier versions kept pick and reject marks in localStorage (`openptp.marks.v1`, `openptp.marks.v2`); the store deletes those keys when it starts.
 - **Copy only**: a camera whose `capabilities.canDelete` is false only allows copying over USB, as some cameras' firmware chooses. The UI doesn't offer what deletes: no Move or Delete in the action bar or the viewer, no Delete shortcut and no "delete the original" when cropping. Copy, preview and crop work as usual. The title bar shows "Copy only" next to the camera's name, and a note explains it when the camera connects until **Got it** or Esc dismisses it for that camera. The badge opens the note again, and so does Delete in the grid; the viewer answers Delete with a short notice. Dismissed cameras are kept in localStorage (`openptp.copyOnly.dismissed`, a JSON array of the 50 most recent keys: `sn:<serial>`, or `model:<model>` for a camera without a serial), read and written in try/catch, and in memory for the session when storage refuses. The backend's own `unsupported` errors (`Camera::delete`, a Move's deletes) stay for a camera that turns down a delete it said it supported.
 - **A camera that goes away straight after connecting**: within 3 s of a connect, the UI shows "Waiting for the camera…" instead of an error and connects to it again when it comes back (by id, or by serial on another port), once per episode. One that never left the camera list gets one more try after 3 s.
+- **Room on the disk**: `start_transfer` rejects with `diskFull` before anything starts when the destination's disk has less free space than the job would use (`transfer::check_room`; files already imported need none). It is an estimate, so the UI offers to start anyway, which sends the same request with `ignoreFreeSpace`. A file that doesn't fit during a job fails with `diskFull` too, and from then on a file bigger than what is left fails without being downloaded.
+- **Staying awake**: a transfer holds off idle sleep for as long as it runs (`awake.rs`): a power assertion on macOS, a systemd-logind inhibitor lock on Linux. Without one the transfer still runs.
 - **Failures**: `FileFailure` carries `kind`, `message` and `detail` like `CoreError`. `TransferOutcome.failures` explains every `failed` and every `copiedNotDeleted` file.
 - **Media URLs**: `openptp://localhost/<session>/thumb/<handle>?v=<cache buster>` and `.../preview/...` (`http://openptp.localhost/...` on webviews that need it). Session numbers start from the Unix time in milliseconds and go up on every connect, so URLs never repeat across connects or launches and the webview never shows a stale image. `v` (the UI uses `<size>-<filename>`) is opaque: it is never parsed or validated, and the viewer appends `~retryN` to force a fresh request.
   - 200 `image/jpeg` with `Cache-Control: max-age=31536000, immutable`.
@@ -128,10 +131,10 @@ The camera OpenPTP was developed against, from libgphoto2 PRs #1305/#1306 and li
 
 ## Data safety rules
 
-1. Delete from the camera only after the local copy is complete, fsynced, size-verified and renamed into place.
+1. Delete from the camera only after the local copy is complete, fsynced, size-verified, read back from the disk with the SHA-256 of what the camera sent, and renamed into place. Right after a write the system would answer that read from memory, so `fsutil::read_back` drops the file from memory first (`msync(MS_INVALIDATE)` on macOS, where `F_NOCACHE` alone still reads cached pages, and `posix_fadvise(POSIX_FADV_DONTNEED)` on Linux). When the folder already has the same file, that one is read back instead, since it is what stays. Copies aren't read back: the camera still has the original.
 2. Write `.<name>.openptp-part` then rename; clean up temp files on failure or cancel.
 3. Never overwrite unless the user picked Overwrite.
-4. Crop never touches the original unless "delete original" was chosen, and only after the crop is on disk.
+4. Crop never touches the original unless "delete original" was chosen, and only after the crop is on disk and has been read back intact.
 5. Read-only diagnostics (`examples/probe.rs`) never write to the camera.
 6. Delete files only. PTP DeleteObject on a folder can remove everything in it, and handle 0xFFFFFFFF means every object, so `PtpCamera::delete` refuses both with `InvalidInput`. It refuses the folders a listing found without asking, and asks GetObjectInfo about every other handle right before the delete (rule 12).
 7. A cached original from an earlier connection is never the source of a Copy, a Move or a crop that deletes. PTP handles only hold within a session, and a card formatted in the camera with numbering reset (or another card) can give a new photo the old handle, name and size. `MediaService` counts only originals downloaded and size-checked during the current connection, and unchanged since (`connection_original`, `fresh_original`); the app starts a new connection there on every connect (`AppState::connect`). Cache entry names also carry a hash of the file's parent, folder and times, so such a photo gets its own thumbnail, preview and metadata.

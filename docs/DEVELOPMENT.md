@@ -79,6 +79,7 @@ OpenPTP has a built-in demo camera, "OpenPTP Demo Camera". It's a `MockCamera` (
 | `/?mock=big` | About 3,000 photos |
 | `/?mock=cached` | OpenPTP saved the camera's listings on an earlier connection and nothing has changed since: the photos show at once, without being read again |
 | `/?mock=dropoff` | The camera drops off USB 150 ms after its first connect and comes back 2 s later ("Waiting for the camera…") |
+| `/?mock=diskfull` | A computer with 60 MB of disk left: bigger transfers are held back, and run out of room when started anyway |
 | `/?mock=update` | A newer version: the update prompt, then its download, install and restart |
 | `/?mock=updateerror` | Checking for updates fails (quiet at launch, explained in Settings) |
 | `/?mock=installerror` | A newer version that fails to install |

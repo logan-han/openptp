@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use tracing::{debug, info};
 
-use crate::cache::fsutil::{self, blocking, LocalOp};
+use crate::cache::fsutil::{self, blocking, Checksum, LocalOp};
 use crate::camera::Camera;
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
@@ -35,7 +35,8 @@ use crate::naming;
 ///
 /// A crop that deletes the originals is cut from a copy downloaded during this connection
 /// (`MediaService::fresh_original`), never from one cached in an earlier session, which can
-/// be another photo that had the same handle.
+/// be another photo that had the same handle. The saved crop is also read back from the disk
+/// first, and is an error when the disk gives back something else.
 pub async fn crop_and_save(
     cam: Arc<dyn Camera>,
     media: Arc<MediaService>,
@@ -90,7 +91,8 @@ pub async fn crop_and_save(
     let (width, height) = (cropped.width, cropped.height);
     let path = {
         let (dir, name) = (dir.clone(), name.clone());
-        blocking(move || write_new_file(&dir, &name, &cropped.jpeg, mtime)).await?
+        let read_back = !req.delete_handles.is_empty();
+        blocking(move || write_new_file(&dir, &name, &cropped.jpeg, mtime, read_back)).await?
     }
     .map_err(|(op, path, err)| fsutil::local_error(op, &path, &err))?;
     info!(source = %source.filename, path = %path.display(), width, height, "saved a crop");
@@ -138,12 +140,14 @@ fn output_name(source: &CameraFile, requested: Option<&str>, suffix: &str) -> St
 type WriteFailure = (LocalOp, PathBuf, io::Error);
 
 /// Write `bytes` as a new file in `dir` named `name`, or "name-1", "name-2"... when taken.
-/// Returns the final path once the file and its folder entry are on disk.
+/// Returns the final path once the file and its folder entry are on disk. With `read_back`, the
+/// disk must also give back exactly `bytes` before the file gets its name.
 fn write_new_file(
     dir: &Path,
     name: &str,
     bytes: &[u8],
     mtime: Option<SystemTime>,
+    read_back: bool,
 ) -> Result<PathBuf, WriteFailure> {
     fs::create_dir_all(dir).map_err(|err| (LocalOp::CreateFolder, dir.to_path_buf(), err))?;
     let failed = |err| (LocalOp::Write, dir.to_path_buf(), err);
@@ -158,6 +162,14 @@ fn write_new_file(
             "{on_disk} bytes on disk after writing {}",
             bytes.len()
         ))));
+    }
+    if read_back {
+        let on_disk = fsutil::read_back(part.path(), &CancelToken::new()).map_err(failed)?;
+        if on_disk != Some(Checksum::of(bytes)) {
+            return Err(failed(io::Error::other(
+                "the disk gave back something else than was written",
+            )));
+        }
     }
     for n in 0..naming::max_candidates() {
         let candidate = dir.join(naming::numbered_filename(name, n));
@@ -286,8 +298,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         fs::write(dir.join("A.jpg"), b"keep me").unwrap();
-        let first = write_new_file(dir, "A.jpg", b"one", None).unwrap();
-        let second = write_new_file(dir, "A.jpg", b"two", None).unwrap();
+        let first = write_new_file(dir, "A.jpg", b"one", None, false).unwrap();
+        let second = write_new_file(dir, "A.jpg", b"two", None, true).unwrap();
         assert_eq!(first, dir.join("A-1.jpg"));
         assert_eq!(second, dir.join("A-2.jpg"));
         assert_eq!(fs::read(dir.join("A.jpg")).unwrap(), b"keep me");

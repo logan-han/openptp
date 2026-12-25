@@ -109,7 +109,7 @@ export function summariseTransfer(outcome: TransferOutcome, destination: string,
       `${plural(outcome.notDeleted, "file")} copied but not deleted from the camera${keptBecause(outcome)}`,
     );
   }
-  if (outcome.failed > 0) details.push(`${plural(outcome.failed, "file")} failed`);
+  if (outcome.failed > 0) details.push(`${plural(outcome.failed, "file")} failed${failedBecause(outcome)}`);
   if (outcome.cancelled) {
     const handled = done + outcome.skipped + outcome.failed + (outcome.mode === "move" ? outcome.notDeleted : 0);
     const left = fileCount !== null ? Math.max(0, fileCount - handled) : 0;
@@ -153,6 +153,11 @@ function listNames(names: readonly string[], shown = 3): string {
   if (names.length <= 1) return names[0] ?? "";
   if (names.length <= shown) return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
   return `${names.slice(0, shown).join(", ")} and ${formatNumber(names.length - shown)} more`;
+}
+
+/** Why files failed, when it was the same for all of them and the summary can say it in a few words. */
+function failedBecause(outcome: TransferOutcome): string {
+  return outcome.failures.filter((f) => f.kind === "diskFull").length === outcome.failed ? ", because the disk is full" : "";
 }
 
 /**

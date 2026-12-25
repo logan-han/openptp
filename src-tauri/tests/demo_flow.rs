@@ -271,6 +271,7 @@ async fn demo_camera_end_to_end() {
             destination_dir: pictures.join("copied").to_string_lossy().into_owned(),
             layout: FolderLayout::Flat,
             conflict: ConflictPolicy::SkipIdentical,
+            ignore_free_space: false,
         },
     )
     .await;
@@ -296,6 +297,7 @@ async fn demo_camera_end_to_end() {
             destination_dir: pictures.join("moved").to_string_lossy().into_owned(),
             layout: FolderLayout::ByDate,
             conflict: ConflictPolicy::SkipIdentical,
+            ignore_free_space: false,
         },
     )
     .await;
@@ -539,6 +541,7 @@ async fn each_connection_copies_only_the_originals_it_downloaded() {
             destination_dir: pictures.to_string_lossy().into_owned(),
             layout: FolderLayout::Flat,
             conflict: ConflictPolicy::SkipIdentical,
+            ignore_free_space: false,
         },
     )
     .await;

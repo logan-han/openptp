@@ -1,7 +1,8 @@
 //! Local file helpers shared by the cache, transfers, crops and settings: atomic writes, temp
 //! files that clean up after themselves, placing a finished file without overwriting
-//! anything, fsync, capture times for mtimes, and streaming downloaded chunks to disk without
-//! blocking the async threads.
+//! anything, fsync, capture times for mtimes, streaming downloaded chunks to disk without
+//! blocking the async threads, checksums, reading a file back from the disk itself, and how
+//! much room a disk has left.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -11,8 +12,10 @@ use std::sync::mpsc;
 use std::time::{Duration, SystemTime};
 
 use chrono::{DateTime, Local, LocalResult, NaiveDateTime, TimeDelta, TimeZone};
+use sha2::{Digest, Sha256};
 use tracing::{debug, error, warn};
 
+use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::model::CameraFile;
 
@@ -31,6 +34,8 @@ const BATCH_BYTES: usize = 1024 * 1024;
 const QUEUE_DEPTH: usize = 4;
 /// Read size when comparing two files.
 const COMPARE_CHUNK: usize = 256 * 1024;
+/// Read size when reading a file back; a cancel is noticed between reads.
+const READ_BACK_CHUNK: usize = 1024 * 1024;
 /// How far a saved file's modification time may be from the capture time OpenPTP set: FAT
 /// and exFAT disks store times in steps of two seconds.
 const MTIME_TOLERANCE: Duration = Duration::from_secs(2);
@@ -234,6 +239,152 @@ pub(crate) fn read_full(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+/// The SHA-256 of a file's bytes, to tell whether two copies are the same without having both.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct Checksum([u8; 32]);
+
+impl Checksum {
+    pub(crate) fn of(bytes: &[u8]) -> Checksum {
+        Checksum(Sha256::digest(bytes).into())
+    }
+}
+
+impl std::fmt::Display for Checksum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.iter().try_for_each(|byte| write!(f, "{byte:02x}"))
+    }
+}
+
+impl std::fmt::Debug for Checksum {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Checksum({self})")
+    }
+}
+
+/// The checksum of what the disk holds at `path`, which must have been flushed already.
+///
+/// Right after a file is written the system still has all of it in memory and would answer from
+/// there, which says nothing about the disk. So that copy is dropped first and the bytes come
+/// back from the disk (or the server, for a network folder). Where the system won't drop it,
+/// this still checks what the system holds. `None` when `cancel` fired.
+pub(crate) fn read_back(path: &Path, cancel: &CancelToken) -> io::Result<Option<Checksum>> {
+    let mut file = File::open(path)?;
+    drop_from_memory(&file);
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; READ_BACK_CHUNK];
+    loop {
+        if cancel.is_cancelled() {
+            return Ok(None);
+        }
+        let n = read_full(&mut file, &mut buf)?;
+        if n == 0 {
+            return Ok(Some(Checksum(hasher.finalize().into())));
+        }
+        hasher.update(&buf[..n]);
+    }
+}
+
+/// Ask the system to let go of the pages of `file` it keeps in memory, so the next read goes to
+/// the disk. Only a request: a failure leaves the pages where they are.
+#[cfg(target_os = "macos")]
+fn drop_from_memory(file: &File) {
+    use std::os::fd::AsRawFd;
+    let fd = file.as_raw_fd();
+    let len = file.metadata().map_or(0, |meta| meta.len());
+    let Ok(len) = usize::try_from(len) else {
+        return;
+    };
+    if len == 0 {
+        return;
+    }
+    // Reading without the cache isn't enough by itself: pages already in memory still answer.
+    // Invalidating a mapping of the file is what drops them.
+    // SAFETY: the mapping is of an open file, is never read through, and is unmapped before
+    // `file` can close. msync and munmap get the address and length mmap was given.
+    unsafe {
+        let map = libc::mmap(
+            std::ptr::null_mut(),
+            len,
+            libc::PROT_READ,
+            libc::MAP_SHARED,
+            fd,
+            0,
+        );
+        if map == libc::MAP_FAILED {
+            debug!(err = %io::Error::last_os_error(), "couldn't map the file to drop it from memory");
+        } else {
+            if libc::msync(map, len, libc::MS_INVALIDATE) != 0 {
+                debug!(err = %io::Error::last_os_error(), "couldn't drop the file from memory");
+            }
+            libc::munmap(map, len);
+        }
+        // SAFETY: a plain flag on an open descriptor.
+        libc::fcntl(fd, libc::F_NOCACHE, 1);
+    }
+}
+
+/// See the macOS version.
+#[cfg(target_os = "linux")]
+fn drop_from_memory(file: &File) {
+    use std::os::fd::AsRawFd;
+    // SAFETY: a hint about an open descriptor; it touches no memory of ours.
+    let err = unsafe { libc::posix_fadvise(file.as_raw_fd(), 0, 0, libc::POSIX_FADV_DONTNEED) };
+    if err != 0 {
+        debug!(err = %io::Error::from_raw_os_error(err), "couldn't drop the file from memory");
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn drop_from_memory(_file: &File) {}
+
+/// Bytes this user can still write to the disk that holds `path`. The folder needn't exist yet:
+/// its nearest parent that does is asked. `None` when the system doesn't say, as for some
+/// network folders.
+pub(crate) fn free_space(path: &Path) -> Option<u64> {
+    let existing = path.ancestors().find(|dir| dir.exists())?;
+    match free_bytes(existing) {
+        Ok(free) => free,
+        Err(err) => {
+            debug!(path = %existing.display(), %err, "couldn't ask how much room the disk has");
+            None
+        }
+    }
+}
+
+/// `None` for a disk that claims to have no size at all.
+#[cfg(unix)]
+fn free_bytes(dir: &Path) -> io::Result<Option<u64>> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(dir.as_os_str().as_bytes())?;
+    // macOS's statvfs counts blocks in 32 bits, too few for a disk of 16 TiB or more.
+    #[cfg(target_os = "macos")]
+    let (blocks, available, size) = {
+        // SAFETY: statfs is plain data, for which all zeros is a valid value.
+        let mut info: libc::statfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is NUL-terminated and `info` outlives the call.
+        if unsafe { libc::statfs(path.as_ptr(), &mut info) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        (info.f_blocks, info.f_bavail, u64::from(info.f_bsize))
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (blocks, available, size) = {
+        // SAFETY: statvfs is plain data, for which all zeros is a valid value.
+        let mut info: libc::statvfs = unsafe { std::mem::zeroed() };
+        // SAFETY: `path` is NUL-terminated and `info` outlives the call.
+        if unsafe { libc::statvfs(path.as_ptr(), &mut info) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        (info.f_blocks, info.f_bavail, info.f_frsize)
+    };
+    Ok((blocks > 0).then(|| available.saturating_mul(size)))
+}
+
+#[cfg(not(unix))]
+fn free_bytes(_dir: &Path) -> io::Result<Option<u64>> {
+    Ok(None)
+}
+
 /// Which file on which disk a path names: the same for every name of one file (hard links,
 /// and names that differ only in case on a case-insensitive disk), different for a file that
 /// replaced it.
@@ -389,7 +540,16 @@ pub(crate) struct WriterStopped;
 pub(crate) struct ChunkWriter {
     queue: Option<mpsc::SyncSender<Vec<u8>>>,
     pending: Vec<u8>,
-    worker: Option<tokio::task::JoinHandle<io::Result<(File, u64)>>>,
+    worker: Option<tokio::task::JoinHandle<io::Result<Written>>>,
+}
+
+/// What a [`ChunkWriter`] wrote.
+#[derive(Debug)]
+pub(crate) struct Written {
+    pub(crate) file: File,
+    pub(crate) len: u64,
+    /// Of the bytes as they came in, before they went to the disk.
+    pub(crate) checksum: Checksum,
 }
 
 impl ChunkWriter {
@@ -397,12 +557,18 @@ impl ChunkWriter {
         let (queue, batches) = mpsc::sync_channel::<Vec<u8>>(QUEUE_DEPTH);
         let worker = tokio::task::spawn_blocking(move || {
             let mut file = file;
-            let mut written = 0u64;
+            let mut len = 0u64;
+            let mut hasher = Sha256::new();
             for batch in batches {
+                hasher.update(&batch);
                 file.write_all(&batch)?;
-                written += batch.len() as u64;
+                len += batch.len() as u64;
             }
-            Ok((file, written))
+            Ok(Written {
+                file,
+                len,
+                checksum: Checksum(hasher.finalize().into()),
+            })
         });
         ChunkWriter {
             queue: Some(queue),
@@ -436,8 +602,8 @@ impl ChunkWriter {
     }
 
     /// Hand over what is left, wait for the writer, and return the file with the number of
-    /// bytes written to it.
-    pub(crate) async fn finish(mut self) -> io::Result<(File, u64)> {
+    /// bytes written to it and their checksum.
+    pub(crate) async fn finish(mut self) -> io::Result<Written> {
         let rest = std::mem::take(&mut self.pending);
         let flushed = if rest.is_empty() {
             Ok(())
@@ -450,13 +616,13 @@ impl ChunkWriter {
             .worker
             .take()
             .ok_or_else(|| io::Error::other("the file writer already finished"))?;
-        let (file, written) = worker
+        let written = worker
             .await
             .map_err(|err| io::Error::other(format!("the file writer failed: {err}")))??;
         if flushed.is_err() {
             return Err(io::Error::other("the file writer stopped early"));
         }
-        Ok((file, written))
+        Ok(written)
     }
 }
 
@@ -493,7 +659,11 @@ pub(crate) fn local_error(op: LocalOp, path: &Path, err: &io::Error) -> CoreErro
         (_, LocalOp::Write) => "Couldn't save the file on the computer.",
         (_, LocalOp::Read) => "Couldn't read the file on the computer.",
     };
-    CoreError::new(ErrorKind::Io, message).with_detail(format!("{}: {err}", path.display()))
+    let kind = match err.kind() {
+        K::StorageFull | K::QuotaExceeded => ErrorKind::DiskFull,
+        _ => ErrorKind::Io,
+    };
+    CoreError::new(kind, message).with_detail(format!("{}: {err}", path.display()))
 }
 
 /// The error for a job without a destination folder.
@@ -732,10 +902,90 @@ mod tests {
             writer.write(&chunk).unwrap();
             expected.extend_from_slice(&chunk);
         }
-        let (file, written) = writer.finish().await.unwrap();
+        let Written {
+            file,
+            len: written,
+            checksum,
+        } = writer.finish().await.unwrap();
         drop(file);
         assert_eq!(written, expected.len() as u64);
         assert_eq!(fs::read(&path).unwrap(), expected);
+        assert_eq!(checksum, Checksum::of(&expected));
+        assert_eq!(
+            read_back(&path, &CancelToken::new()).unwrap(),
+            Some(checksum)
+        );
+    }
+
+    #[test]
+    fn reading_back_sees_what_is_on_the_disk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("photo.jpg");
+        let mut bytes: Vec<u8> = (0..3 * READ_BACK_CHUNK + 17)
+            .map(|i| (i % 251) as u8)
+            .collect();
+        write_atomic(&path, &bytes, true).unwrap();
+        let sent = Checksum::of(&bytes);
+        let keep_going = CancelToken::new();
+        assert_eq!(read_back(&path, &keep_going).unwrap(), Some(sent));
+        // One byte off, with the size unchanged.
+        bytes[2 * READ_BACK_CHUNK] ^= 1;
+        write_atomic(&path, &bytes, true).unwrap();
+        assert_ne!(read_back(&path, &keep_going).unwrap(), Some(sent));
+        // An empty file has nothing to map.
+        write_atomic(&path, b"", true).unwrap();
+        assert_eq!(
+            read_back(&path, &keep_going).unwrap(),
+            Some(Checksum::of(b""))
+        );
+
+        let cancelled = CancelToken::new();
+        cancelled.cancel();
+        assert_eq!(read_back(&path, &cancelled).unwrap(), None);
+        assert!(read_back(&tmp.path().join("gone"), &keep_going).is_err());
+    }
+
+    /// Without this, reading back would only compare the system's memory with itself.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_flushed_file_can_be_dropped_from_memory() {
+        use std::os::fd::AsRawFd;
+        fn pages_in_memory(file: &File, len: usize) -> usize {
+            // SAFETY: the mapping is unmapped before `file` closes, and `pages` has room for
+            // one byte for each page of it.
+            unsafe {
+                let page = usize::try_from(libc::sysconf(libc::_SC_PAGESIZE)).unwrap();
+                let mut pages = vec![0 as libc::c_char; len.div_ceil(page)];
+                let map = libc::mmap(
+                    std::ptr::null_mut(),
+                    len,
+                    libc::PROT_READ,
+                    libc::MAP_SHARED,
+                    file.as_raw_fd(),
+                    0,
+                );
+                assert_ne!(map, libc::MAP_FAILED);
+                assert_eq!(libc::mincore(map, len, pages.as_mut_ptr()), 0);
+                libc::munmap(map, len);
+                pages.iter().filter(|page| **page & 1 != 0).count()
+            }
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("photo.jpg");
+        let len = 8 * 1024 * 1024;
+        write_atomic(&path, &vec![7u8; len], true).unwrap();
+        let file = File::open(&path).unwrap();
+        assert!(pages_in_memory(&file, len) > 0, "still there after a flush");
+        drop_from_memory(&file);
+        assert_eq!(pages_in_memory(&file, len), 0);
+    }
+
+    #[test]
+    fn free_space_of_a_folder_and_of_one_to_come() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(free_space(tmp.path()).is_some_and(|free| free > 0));
+        assert!(free_space(&tmp.path().join("2026/2026-11-04")).is_some());
+        assert_eq!(free_space(Path::new("")), None);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -748,7 +998,7 @@ mod tests {
         for _ in 0..(QUEUE_DEPTH * 3) {
             writer.write(&chunk).unwrap();
         }
-        let (_, written) = writer.finish().await.unwrap();
+        let written = writer.finish().await.unwrap().len;
         assert_eq!(written, (BATCH_BYTES * QUEUE_DEPTH * 3) as u64);
     }
 

@@ -1,6 +1,7 @@
 //! Copy and move jobs. Safety rules, in order of importance:
-//! 1. Never delete from the camera unless the local copy is complete, flushed (fsync) and its
-//!    size equals the camera's size, under its final name.
+//! 1. Never delete from the camera unless the local copy is complete, flushed (fsync), its
+//!    size equals the camera's size, and the disk gives back exactly the bytes the camera sent
+//!    (their SHA-256 matches), under its final name.
 //! 2. Never leave partial files under a final name: write `.<name>.openptp-part` in the target
 //!    folder, fsync, then rename. Remove the temp file on any failure or cancel.
 //! 3. Never overwrite unless the policy says so, and never a file this job (or another running
@@ -37,11 +38,21 @@
 //! end; when the camera can't read there (no GetPartialObject64), the copy is kept on the
 //! computer and the file stays on the camera, since rule 1 can't be met without a size.
 //!
+//! Checking a copy before a delete: the bytes are hashed as they come from the camera, and the
+//! flushed part file is read back from the disk itself (`fsutil::read_back`) before it gets its
+//! final name. One that differs is discarded, the file fails, and the camera keeps it. A Move
+//! that finds the same file already in the folder reads that one back instead, since it is what
+//! stays. Copies aren't read back: the camera still has the original.
+//!
+//! Room on the disk: `check_room` says before a job starts when the disk can't hold it. When the
+//! disk fills up during a job, a later file that can't fit fails without being downloaded first.
+//!
 //! How a file is put in place: a hard link (atomic, never replaces) and removal of the temp
 //! name, or on filesystems without hard links an exclusive placeholder that a rename then
 //! replaces; `Overwrite` renames over the old file. The folder is synced afterwards.
 
 mod local;
+mod room;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -50,7 +61,7 @@ use std::time::{Duration, Instant};
 
 use tracing::{debug, info, warn};
 
-use crate::cache::fsutil::{self, blocking, ChunkWriter, LocalOp, TempPath};
+use crate::cache::fsutil::{self, blocking, Checksum, ChunkWriter, LocalOp, TempPath};
 use crate::camera::{Camera, CANT_DELETE, DISCONNECTED, WRITE_PROTECTED};
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
@@ -62,6 +73,7 @@ use crate::model::{
 use crate::naming;
 
 use self::local::{CopyError, Placements, Settled};
+pub use self::room::check_room;
 
 pub type EmitFn = Arc<dyn Fn(TransferEvent) + Send + Sync>;
 
@@ -74,6 +86,11 @@ const KEPT_NO_SIZE: &str = "Copied, but kept on the camera: the camera didn't re
 /// can put the files that share it on one line.
 const COPY_NOT_CHECKED: &str =
     "The camera didn't report the file's size, so OpenPTP couldn't check that the copy is complete.";
+
+/// Why a copy was thrown away: the disk gave back something else than the camera sent.
+const COPY_DIFFERS: &str = "The copy didn't match the photo when OpenPTP read it back from the disk, so it was discarded. The photo is still on the camera. The destination disk may be failing.";
+/// Why a Move kept the camera's file although the folder has one that looked the same.
+const KEPT_EXISTING_DIFFERS: &str = "The same file is already on the computer, but it didn't match when OpenPTP read it back from the disk, so this one was kept on the camera. The destination disk may be failing.";
 
 /// How much of each end of a camera file is compared with an earlier import before the file is
 /// skipped without downloading: the head holds the EXIF block (camera serial, capture time,
@@ -145,8 +162,10 @@ pub async fn run_transfer(
                 break;
             }
             Err(err) => {
-                if matches!(err.kind, ErrorKind::Disconnected | ErrorKind::NotConnected) {
-                    job.disconnected = true;
+                match err.kind {
+                    ErrorKind::Disconnected | ErrorKind::NotConnected => job.disconnected = true,
+                    ErrorKind::DiskFull => job.disk_full = true,
+                    _ => {}
                 }
                 job.record_failure(file, &err);
             }
@@ -342,6 +361,14 @@ enum Deletion {
     Kept(CoreError),
 }
 
+/// A camera file on the computer's disk, not yet under its final name.
+struct Fetched {
+    part: TempPath,
+    len: u64,
+    /// Of the bytes the camera sent.
+    checksum: Checksum,
+}
+
 /// How sure the job is that a copy has all of the camera's file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EndCheck {
@@ -421,6 +448,8 @@ struct Job {
     no_deletes: Option<CoreError>,
     /// Set once the camera is gone: the remaining files fail without asking it.
     disconnected: bool,
+    /// Set once a file didn't fit on the disk: from then on the room left is checked first.
+    disk_full: bool,
     /// The files this job saved, which `Overwrite` must never replace.
     placements: Placements,
 }
@@ -476,6 +505,7 @@ impl Job {
             },
             no_deletes: None,
             disconnected: false,
+            disk_full: false,
             placements: Placements::new(),
         }
     }
@@ -528,7 +558,12 @@ impl Job {
             }
         }
 
-        let (part, len) = self.fetch(file, &dir, &name).await?;
+        self.check_room_left(file, &dir).await?;
+        let Fetched {
+            part,
+            len,
+            checksum,
+        } = self.fetch(file, &dir, &name).await?;
         let end = self.check_end(file, len).await?;
         let settled = {
             let part_path = part.path().to_path_buf();
@@ -548,6 +583,12 @@ impl Job {
                         Ok(Done::skipped(existing, Some(already_here(reason))))
                     }
                     (TransferMode::Move, None) => {
+                        // This file is the one that stays, so it is the one to check.
+                        if let Some(problem) =
+                            self.existing_differs(file, &existing, checksum).await?
+                        {
+                            return Ok(Done::not_deleted(existing, problem, 0));
+                        }
                         Ok(self.delete_after_copy(file, existing, 0, &end).await)
                     }
                 }
@@ -712,18 +753,76 @@ impl Job {
         }
     }
 
-    /// The file's bytes in a part file in `dir`, complete, flushed and size-checked, with
-    /// the capture time as mtime, and their length: copied from the cached original when
-    /// this connection downloaded it, else downloaded.
-    async fn fetch(
-        &mut self,
+    /// Whether the job goes on to delete `file` from the camera, so its copy has to be right.
+    fn will_delete(&self, file: &CameraFile) -> bool {
+        self.mode == TransferMode::Move && self.no_deletes.is_none() && !file.protected
+    }
+
+    /// Whether the disk gives back at `path` exactly what the camera sent.
+    async fn reads_back(&self, path: &Path, sent: Checksum) -> CoreResult<bool> {
+        let (at, cancel) = (path.to_path_buf(), self.cancel.clone());
+        let on_disk = blocking(move || fsutil::read_back(&at, &cancel))
+            .await?
+            .map_err(|err| fsutil::local_error(LocalOp::Read, path, &err))?
+            .ok_or_else(CoreError::cancelled)?;
+        if on_disk != sent {
+            warn!(path = %path.display(), %sent, %on_disk, "the disk gave back something else than the camera sent");
+        }
+        Ok(on_disk == sent)
+    }
+
+    /// Why the file already at `existing`, whose bytes looked the same as `file`'s, can't stand
+    /// in for the camera's: the disk doesn't give it back intact. `None` when it does, or when
+    /// the camera's file stays anyway.
+    async fn existing_differs(
+        &self,
         file: &CameraFile,
-        dir: &Path,
-        name: &str,
-    ) -> CoreResult<(TempPath, u64)> {
+        existing: &Path,
+        sent: Checksum,
+    ) -> CoreResult<Option<CoreError>> {
+        if !self.will_delete(file) {
+            return Ok(None);
+        }
+        match self.reads_back(existing, sent).await {
+            Ok(true) => Ok(None),
+            Ok(false) => Ok(Some(
+                CoreError::new(ErrorKind::Io, KEPT_EXISTING_DIFFERS)
+                    .with_detail(format!("{}: checksum mismatch", existing.display())),
+            )),
+            Err(err) if err.is_cancelled() => Err(err),
+            Err(err) => Ok(Some(
+                CoreError::new(ErrorKind::Io, KEPT_EXISTING_DIFFERS)
+                    .with_detail(err.detail.unwrap_or(err.message)),
+            )),
+        }
+    }
+
+    /// After the disk has filled up once: whether it has room for `file`, before the camera is
+    /// asked to send it.
+    async fn check_room_left(&self, file: &CameraFile, dir: &Path) -> CoreResult<()> {
+        if !self.disk_full {
+            return Ok(());
+        }
+        let at = dir.to_path_buf();
+        match blocking(move || fsutil::free_space(&at)).await? {
+            Some(free) if free < file.size => Err(room::disk_full(dir, file.size, free)),
+            _ => Ok(()),
+        }
+    }
+
+    /// The file's bytes in a part file in `dir`, complete, flushed and size-checked, with
+    /// the capture time as mtime: copied from the cached original when this connection
+    /// downloaded it, else downloaded. When the camera's file is deleted afterwards, the part
+    /// file has also been read back from the disk and matches what the camera sent.
+    async fn fetch(&mut self, file: &CameraFile, dir: &Path, name: &str) -> CoreResult<Fetched> {
         let mtime = fsutil::capture_time(file);
         if let Some(cached) = self.copy_cached(file, dir, name, mtime).await? {
-            return Ok(cached);
+            if !self.will_delete(file)
+                || self.reads_back(cached.part.path(), cached.checksum).await?
+            {
+                return Ok(cached);
+            }
+            warn!(file = %file.filename, "the cached copy isn't what the camera sent; downloading again");
         }
 
         let (part, out) = create_part(dir, name).await?;
@@ -746,39 +845,49 @@ impl Job {
             .download(file.handle, file.size, &mut sink, cancel)
             .await;
         let finished = writer.finish().await;
-        let (out, written) = match (downloaded, finished) {
+        let written = match (downloaded, finished) {
             (Err(err), _) if err.is_cancelled() => return Err(err),
             (_, Err(err)) => return Err(fsutil::local_error(LocalOp::Write, part.path(), &err)),
             (Err(err), Ok(_)) => return Err(err),
-            (Ok(delivered), Ok((out, written))) => {
-                media::check_download_size(file, delivered, written)?;
-                (out, written)
+            (Ok(delivered), Ok(written)) => {
+                media::check_download_size(file, delivered, written.len)?;
+                written
             }
         };
+        let (len, checksum) = (written.len, written.checksum);
         let part_path = part.path().to_path_buf();
-        let on_disk = blocking(move || local::finish_part(&out, &part_path, mtime))
+        let on_disk = blocking(move || local::finish_part(&written.file, &part_path, mtime))
             .await?
             .map_err(|err| fsutil::local_error(LocalOp::Write, part.path(), &err))?;
-        if on_disk != written {
-            return Err(size_mismatch(file, on_disk, written));
+        if on_disk != len {
+            return Err(size_mismatch(file, on_disk, len));
         }
-        Ok((part, written))
+        if self.will_delete(file) && !self.reads_back(part.path(), checksum).await? {
+            return Err(CoreError::new(ErrorKind::Io, COPY_DIFFERS)
+                .with_detail(format!("{}: checksum mismatch", file.filename)));
+        }
+        Ok(Fetched {
+            part,
+            len,
+            checksum,
+        })
     }
 
-    /// A part file made from the cached original and its length, when this connection
-    /// downloaded the whole file into the cache. A copy cached in an earlier session is never
-    /// used: it can be another photo that had the same handle, name and size.
+    /// A part file made from the cached original, when this connection downloaded the whole
+    /// file into the cache. A copy cached in an earlier session is never used: it can be
+    /// another photo that had the same handle, name and size.
     async fn copy_cached(
         &mut self,
         file: &CameraFile,
         dir: &Path,
         name: &str,
         mtime: Option<std::time::SystemTime>,
-    ) -> CoreResult<Option<(TempPath, u64)>> {
+    ) -> CoreResult<Option<Fetched>> {
         let Some(size) = file.exact_size() else {
             return Ok(None);
         };
-        let Some(cached) = self.media.connection_original(&self.camera_key, file).await else {
+        let Some((cached, checksum)) = self.media.checked_original(&self.camera_key, file).await
+        else {
             return Ok(None);
         };
         let (part, out) = create_part(dir, name).await?;
@@ -788,7 +897,11 @@ impl Job {
             Ok(len) if len == size => {
                 debug!(file = %file.filename, "copied from the cache instead of the camera");
                 self.progress.report(&self.emit, size);
-                Ok(Some((part, len)))
+                Ok(Some(Fetched {
+                    part,
+                    len,
+                    checksum,
+                }))
             }
             Ok(len) => {
                 warn!(file = %file.filename, len, "the cached copy changed size; downloading instead");

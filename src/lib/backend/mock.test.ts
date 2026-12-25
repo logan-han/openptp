@@ -321,6 +321,7 @@ describe("mock backend", () => {
       destinationDir: "/Users/sam/Pictures/OpenPTP",
       layout: "byDate",
       conflict: "skipIdentical",
+      ignoreFreeSpace: false,
     });
     expect(events[0].type).toBe("started");
     expect(events.filter((e) => e.type === "progress").length).toBeGreaterThan(3);
@@ -349,6 +350,7 @@ describe("mock backend", () => {
       destinationDir: "/Users/sam/Pictures/OpenPTP",
       layout: "flat" as const,
       conflict: "skipIdentical" as const,
+      ignoreFreeSpace: false,
     };
     expect((await runTransfer(backend, req)).outcome.copied).toBe(1);
     expect((await runTransfer(backend, req)).outcome.skipped).toBe(1);
@@ -367,7 +369,7 @@ describe("mock backend", () => {
     const outcome = await new Promise<TransferOutcome>((resolve) => {
       void backend
         .startTransfer(
-          { handles, mode: "copy", destinationDir: "/tmp/x", layout: "flat", conflict: "rename" },
+          { handles, mode: "copy", destinationDir: "/tmp/x", layout: "flat", conflict: "rename", ignoreFreeSpace: false },
           (e) => {
             if (e.type === "progress" && e.fileIndex === 1) void backend.cancelTransfer(jobId);
             if (e.type === "finished") resolve(e.outcome);
@@ -437,7 +439,7 @@ describe("mock backend", () => {
     const { items } = await backend.loadCatalog([], () => undefined);
     const before = backend.controls.fileNames().length;
     const handles = items.filter((i) => !i.protected).slice(0, 3).flatMap((i) => i.files.map((f) => f.handle));
-    const { outcome } = await runTransfer(backend, { handles, mode: "copy", destinationDir: "/tmp/x", layout: "flat", conflict: "rename" });
+    const { outcome } = await runTransfer(backend, { handles, mode: "copy", destinationDir: "/tmp/x", layout: "flat", conflict: "rename", ignoreFreeSpace: false });
     expect(outcome).toMatchObject({ copied: handles.length, moved: 0, notDeleted: 0, failed: 0, removedHandles: [] });
     expect(backend.controls.fileNames()).toHaveLength(before);
     expect(backend.controls.savedPaths()).toHaveLength(handles.length);

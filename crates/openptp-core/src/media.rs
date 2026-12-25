@@ -41,7 +41,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use tracing::{debug, warn};
 
-use crate::cache::fsutil::{self, blocking, ChunkWriter, FileStamp, LocalOp};
+use crate::cache::fsutil::{self, blocking, Checksum, ChunkWriter, FileStamp, LocalOp, Written};
 use crate::cache::{Cache, CacheKind, InFlight};
 use crate::camera::Camera;
 use crate::cancel::CancelToken;
@@ -88,16 +88,18 @@ struct Connection {
     /// How many connections have begun; 0 before the first.
     epoch: u64,
     /// Cache entries downloaded and size-checked during this connection, with the file each
-    /// was then. An entry replaced since (a newer download, another program) no longer
-    /// matches its stamp.
-    verified: HashMap<PathBuf, FileStamp>,
+    /// was then and the checksum of what the camera sent. An entry replaced since (a newer
+    /// download, another program) no longer matches its stamp.
+    verified: HashMap<PathBuf, (FileStamp, Checksum)>,
 }
 
-/// A finished download into the cache: the connection it started in and the file it made.
+/// A finished download into the cache: the connection it started in, the file it made and the
+/// checksum of what the camera sent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Downloaded {
     epoch: u64,
     stamp: Option<FileStamp>,
+    checksum: Checksum,
 }
 
 impl MediaService {
@@ -250,12 +252,24 @@ impl MediaService {
         camera_key: &str,
         file: &CameraFile,
     ) -> Option<PathBuf> {
+        self.checked_original(camera_key, file)
+            .await
+            .map(|(path, _)| path)
+    }
+
+    /// [`MediaService::connection_original`] with the checksum of what the camera sent, to
+    /// check a copy made from it.
+    pub(crate) async fn checked_original(
+        &self,
+        camera_key: &str,
+        file: &CameraFile,
+    ) -> Option<(PathBuf, Checksum)> {
         let path = self.cache.path_for(CacheKind::Original, camera_key, file);
-        let stamp = self.lock_connection().verified.get(&path).copied()?;
+        let (stamp, checksum) = self.lock_connection().verified.get(&path).copied()?;
         let found = self.cache.complete_original(camera_key, file).await?;
         let at = found.clone();
         let now = blocking(move || fsutil::stamp_at(&at)).await.ok()??;
-        (now == stamp).then_some(found)
+        (now == stamp).then_some((found, checksum))
     }
 
     /// Download `file` into the cache entry at `path`, or wait for the download another
@@ -272,9 +286,14 @@ impl MediaService {
             .downloads
             .run(path, Some(cancel), || async {
                 let epoch = self.epoch();
-                let stamp = download_into_cache(cam, file, path, cancel).await?;
-                self.note_downloaded(epoch, path, stamp);
-                Ok(Downloaded { epoch, stamp })
+                let (stamp, checksum) = download_into_cache(cam, file, path, cancel).await?;
+                let downloaded = Downloaded {
+                    epoch,
+                    stamp,
+                    checksum,
+                };
+                self.note_downloaded(path, downloaded);
+                Ok(downloaded)
             })
             .await;
         match shared {
@@ -285,16 +304,17 @@ impl MediaService {
         }
     }
 
-    /// Remember a download that began in connection `epoch`, if that is still the current
-    /// one.
-    fn note_downloaded(&self, epoch: u64, path: &Path, stamp: Option<FileStamp>) {
+    /// Remember a download, if the connection it began in is still the current one.
+    fn note_downloaded(&self, path: &Path, downloaded: Downloaded) {
         let mut connection = self.lock_connection();
-        if epoch == 0 || connection.epoch != epoch {
+        if downloaded.epoch == 0 || connection.epoch != downloaded.epoch {
             return;
         }
-        match stamp {
+        match downloaded.stamp {
             Some(stamp) => {
-                connection.verified.insert(path.to_path_buf(), stamp);
+                connection
+                    .verified
+                    .insert(path.to_path_buf(), (stamp, downloaded.checksum));
             }
             None => {
                 connection.verified.remove(path);
@@ -767,13 +787,13 @@ async fn read_span(
 /// Download `file` into the cache entry at `path` through a temp file: size-checked against
 /// the catalogue, flushed to disk, then renamed into place. The temp file is removed on any
 /// failure or cancel. Returns the stamp of the entry it made (`None` where the platform has
-/// no file identities).
+/// no file identities) and the checksum of what the camera sent.
 async fn download_into_cache(
     cam: &dyn Camera,
     file: &CameraFile,
     path: &Path,
     cancel: &CancelToken,
-) -> CoreResult<Option<FileStamp>> {
+) -> CoreResult<(Option<FileStamp>, Checksum)> {
     let target = path.to_path_buf();
     let (temp, out) = blocking(move || {
         if let Some(dir) = target.parent() {
@@ -790,13 +810,17 @@ async fn download_into_cache(
         .download(file.handle, file.size, &mut sink, cancel)
         .await;
     let finished = writer.finish().await;
-    let (out, written) = match (downloaded, finished) {
+    let Written {
+        file: out,
+        len: written,
+        checksum,
+    } = match (downloaded, finished) {
         (Err(err), _) if err.is_cancelled() => return Err(err),
         (_, Err(err)) => return Err(cache_error(path, &err)),
         (Err(err), Ok(_)) => return Err(err),
-        (Ok(delivered), Ok((out, written))) => {
-            check_download_size(file, delivered, written)?;
-            (out, written)
+        (Ok(delivered), Ok(written)) => {
+            check_download_size(file, delivered, written.len)?;
+            written
         }
     };
 
@@ -820,7 +844,7 @@ async fn download_into_cache(
     .map_err(|err| cache_error(path, &err))?;
     temp.disarm();
     debug!(file = %file.filename, bytes = written, "cached the original");
-    Ok(stamp)
+    Ok((stamp, checksum))
 }
 
 fn cache_error(path: &Path, err: &io::Error) -> CoreError {

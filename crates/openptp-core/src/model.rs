@@ -398,6 +398,10 @@ pub struct TransferRequest {
     pub destination_dir: String,
     pub layout: FolderLayout,
     pub conflict: ConflictPolicy,
+    /// Start even when the disk doesn't seem to have room for everything (see
+    /// `transfer::check_room`). The system may be able to free some up as it goes.
+    #[serde(default)]
+    pub ignore_free_space: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

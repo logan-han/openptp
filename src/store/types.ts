@@ -66,6 +66,7 @@ export interface TransferState {
   jobId: string | null;
   mode: TransferMode;
   status: TransferStatus;
+  itemIds: string[];
   itemCount: number;
   fileCount: number;
   bytesTotal: number;
@@ -226,7 +227,10 @@ export interface AppActions {
   focusItem(id: string): void;
   setGridMetrics(columns: number, pageRows: number): void;
 
-  startTransfer(mode: TransferMode, itemIds: string[]): Promise<void>;
+  /** `ignoreFreeSpace`: start even when the disk doesn't seem to have room for everything. */
+  startTransfer(mode: TransferMode, itemIds: string[], opts?: { ignoreFreeSpace?: boolean }): Promise<void>;
+  /** Start the transfer that was held back because the disk doesn't seem to have room for it. */
+  transferAnyway(): Promise<void>;
   cancelTransfer(): Promise<void>;
   dismissTransfer(): void;
 

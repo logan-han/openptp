@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { appStore } from "../../store";
+import { actions, appStore } from "../../store";
 import type { TransferState } from "../../store/types";
 import { TransferPanel } from "./TransferPanel";
 
@@ -13,6 +13,7 @@ function finished(overrides: Partial<TransferState> = {}): TransferState {
     jobId: "job-1",
     mode: "copy",
     status: "finished",
+    itemIds: ["1:1", "1:2", "1:3"],
     itemCount: 3,
     fileCount: 3,
     bytesTotal: 30_000_000,
@@ -76,6 +77,25 @@ describe("TransferPanel", () => {
       "1 file had the same name as a different one already in the folder, so it was saved as IMG_0001-1.JPG",
       "MVI_0003.MOV: The camera didn't report the file's size, so OpenPTP couldn't check that the copy is complete",
     ]);
+  });
+
+  it("offers to start anyway when the disk doesn't seem to have room", () => {
+    const anyway = vi.spyOn(actions, "transferAnyway").mockResolvedValue();
+    const held = { status: "failed" as const, outcome: null };
+    appStore.setState({
+      transfer: finished({ ...held, mode: "move", error: { kind: "diskFull", message: "There isn't enough room on the disk.", detail: null } }),
+    });
+    const { rerender } = render(<TransferPanel />);
+    expect(screen.getByRole("alert").textContent).toContain("There isn't enough room on the disk.");
+    const button = screen.getByTestId("transfer-anyway");
+    expect(button.textContent).toBe("Move anyway");
+    button.click();
+    expect(anyway).toHaveBeenCalledOnce();
+    // Nothing else that stops a transfer from starting can be waved through.
+    appStore.setState({ transfer: finished({ ...held, error: { kind: "io", message: "The destination disk is read-only.", detail: null } }) });
+    rerender(<TransferPanel />);
+    expect(screen.queryByTestId("transfer-anyway")).toBeNull();
+    anyway.mockRestore();
   });
 
   it("words numbered names by the policy the job ran with", () => {

@@ -2557,6 +2557,7 @@ name = "openptp"
 version = "0.1.1"
 dependencies = [
  "async-trait",
+ "core-foundation 0.10.1",
  "futures",
  "image",
  "openptp-core",
@@ -2574,6 +2575,7 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+ "zbus",
 ]
 
 [[package]]
@@ -2594,6 +2596,7 @@ dependencies = [
  "nusb",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror 2.0.21",
  "tokio",

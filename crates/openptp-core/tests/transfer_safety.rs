@@ -265,6 +265,168 @@ async fn a_camera_error_mid_file_fails_only_that_file() {
     );
 }
 
+/// Wait for the download's part file in `dir` to hold `len` bytes, then change its first one, as
+/// a failing disk might: the size stays right.
+fn damage_part_file(dir: &std::path::Path, name: &str, len: u64) {
+    use std::io::{Seek, Write};
+    let part = dir.join(format!(".{name}.openptp-part"));
+    for _ in 0..500 {
+        if fs::metadata(&part).is_ok_and(|meta| meta.len() >= len) {
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&part)
+                .unwrap();
+            let first = fs::read(&part).unwrap()[0];
+            file.rewind().unwrap();
+            file.write_all(&[first ^ 0xFF]).unwrap();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    panic!("{} never got its first {len} bytes", part.display());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_discards_a_copy_the_disk_got_wrong_and_keeps_the_original() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(tmp.path(), MockOptions::default());
+    let files = all(&cam);
+    let dest = tmp.path().join("Pictures");
+    let bad = cam.handle(C);
+    {
+        // The first chunk is on the disk by the time it is damaged; the others follow it.
+        let dest = dest.clone();
+        cam.on_chunk(move |handle, chunk| {
+            if handle == bad && chunk == 2 {
+                damage_part_file(&dest, "IMG_0003.DNG", 1024 * 1024);
+            }
+            Ok(())
+        });
+    }
+    let run = transfer(
+        cam.clone(),
+        media(&tmp.path().join("cache")),
+        files.clone(),
+        request(
+            &files,
+            TransferMode::Move,
+            &dest,
+            FolderLayout::Flat,
+            ConflictPolicy::SkipIdentical,
+        ),
+    )
+    .await;
+    assert_eq!(
+        run.statuses(),
+        [FileStatus::Moved, FileStatus::Moved, FileStatus::Failed]
+    );
+    let failure = &run.outcome.failures[0];
+    assert_eq!(failure.kind, ErrorKind::Io);
+    assert!(
+        failure
+            .message
+            .starts_with("The copy didn't match the photo when OpenPTP read it back"),
+        "{}",
+        failure.message
+    );
+    assert!(cam.has(C), "the original stays on the camera");
+    assert_eq!(cam.calls.deletes(), 2);
+    // Nothing of the bad copy is left behind.
+    assert_eq!(files_under(&dest), ["IMG_0001.JPG", "IMG_0002.JPG"]);
+}
+
+#[tokio::test]
+async fn a_move_never_trusts_a_cached_original_that_went_bad() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(tmp.path(), MockOptions::default());
+    let file = cam.file(B);
+    let media = media(&tmp.path().join("cache"));
+    let cached = media
+        .original(cam.as_ref(), &file, &openptp_core::CancelToken::new())
+        .await
+        .unwrap();
+    // The same file on the disk with the same size, but one byte has changed since.
+    let mut damaged = fs::read(&cached).unwrap();
+    damaged[700_000] ^= 0xFF;
+    {
+        use std::io::Write;
+        let mut in_place = fs::OpenOptions::new().write(true).open(&cached).unwrap();
+        in_place.write_all(&damaged).unwrap();
+    }
+    assert_eq!(cam.calls.downloads(), 1);
+    let dest = tmp.path().join("Pictures");
+    let files = vec![file];
+    let run = transfer(
+        cam.clone(),
+        media,
+        files.clone(),
+        request(
+            &files,
+            TransferMode::Move,
+            &dest,
+            FolderLayout::Flat,
+            ConflictPolicy::SkipIdentical,
+        ),
+    )
+    .await;
+    assert_eq!(run.statuses(), [FileStatus::Moved]);
+    assert_eq!(cam.calls.downloads(), 2, "downloaded again");
+    assert_eq!(
+        fs::read(dest.join("IMG_0002.JPG")).unwrap(),
+        bytes(1_500_000, 2)
+    );
+    assert_no_temp_files(&dest);
+}
+
+#[tokio::test]
+async fn once_the_disk_is_full_only_files_that_fit_are_downloaded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(tmp.path(), MockOptions::default());
+    let mut files = all(&cam);
+    // Far more than any disk has room for.
+    files[1].size = 1 << 60;
+    let full = cam.handle(A);
+    cam.on_chunk(move |handle, _| {
+        if handle == full {
+            return Err(CoreError::new(
+                ErrorKind::DiskFull,
+                "The destination disk is full.",
+            ));
+        }
+        Ok(())
+    });
+    let dest = tmp.path().join("Pictures");
+    let run = transfer(
+        cam.clone(),
+        media(&tmp.path().join("cache")),
+        files.clone(),
+        request(
+            &files,
+            TransferMode::Copy,
+            &dest,
+            FolderLayout::Flat,
+            ConflictPolicy::SkipIdentical,
+        ),
+    )
+    .await;
+    assert_eq!(
+        run.statuses(),
+        [FileStatus::Failed, FileStatus::Failed, FileStatus::Copied]
+    );
+    assert!(run
+        .outcome
+        .failures
+        .iter()
+        .all(|f| f.kind == ErrorKind::DiskFull));
+    assert_eq!(
+        cam.calls.downloads(),
+        2,
+        "the camera wasn't asked for the file that can't fit"
+    );
+    assert_eq!(files_under(&dest), ["IMG_0003.DNG"]);
+}
+
 #[tokio::test]
 async fn a_file_that_changed_on_the_camera_is_not_saved_or_deleted() {
     let tmp = tempfile::tempdir().unwrap();

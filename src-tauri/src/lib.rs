@@ -5,6 +5,7 @@
 //! camera cleanly when the app quits. With `OPENPTP_SELFTEST` set it also runs the end-to-end
 //! self-test ([`selftest`]).
 
+mod awake;
 mod commands;
 pub mod events;
 mod logging;

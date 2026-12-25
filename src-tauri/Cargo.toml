@@ -38,6 +38,14 @@ futures = "0.3"
 # Private temporary folders with random names (the self-test's, the fallback cache).
 tempfile = "3"
 
+# Keeping the computer awake during a transfer. Both are in the tree already, through nusb and the
+# opener plugin.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = "5.9"
+
 [dev-dependencies]
 # Decodes thumbnails and previews in the end-to-end test (already in the tree via openptp-core).
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
