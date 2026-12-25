@@ -122,6 +122,10 @@ Sign any `.app.tar.gz` with `TAURI_SIGNING_PRIVATE_KEY="$(cat /tmp/test-updater.
 
 If the private key leaks, make a new pair, put the new public key in `tauri.conf.json` and release that version signed with the **old** key: copies install it, and from then on accept only the new key. For that one release the workflow's last check fails on the signatures, since it checks them against the new key; check them against the old one by hand with `scripts/check-release.py --config <a copy of tauri.conf.json holding the old public key>` before publishing. Then replace the two repository secrets with the new key. If the old key is lost instead, that route is closed, and everyone has to download the next version by hand.
 
+## Pinned actions
+
+Both workflows run every action from a fixed commit rather than a tag, because the release build hands the updater key to one of them: a tag that someone moves can't change what runs. The comment after each commit names its version. Dependabot (`.github/dependabot.yml`) proposes newer ones once a month, in one pull request. Look through what changed before merging it, `tauri-apps/tauri-action` above all.
+
 ## Runner images
 
 Both Linux release builds run on Ubuntu 24.04 (`ubuntu-24.04` and `ubuntu-24.04-arm`), so the bundles need its glibc, 2.39, or newer, and the AppImages carry its WebKitGTK. Building on a newer Ubuntu raises that minimum: change it in the [README](../README.md#other-linux) and the [release notes](../.github/release-notes.md) too, and say so first thing in that version's notes. An AppImage updates itself on a system that is too old for the new one, and then doesn't open.

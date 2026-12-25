@@ -1,0 +1,15 @@
+# The workflows pin every action to a commit, so a moved tag can't change what runs with the
+# release's signing key. Dependabot keeps the pins (and the version in the comment after each) up
+# to date: one pull request a month, with releases that have been out for at least a week.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+      timezone: Australia/Melbourne
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
