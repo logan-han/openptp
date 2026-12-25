@@ -171,7 +171,12 @@ pub fn crop_source_size(head: &[u8], format: FileFormat) -> Option<(u32, u32)> {
                 return None;
             }
             let largest = previews.first()?;
-            (largest.width, largest.height, orientation)
+            let own = || orientation_of(head.get(usize::try_from(largest.offset).ok()?..)?);
+            (
+                largest.width,
+                largest.height,
+                orientation.or_else(own).unwrap_or(1),
+            )
         }
         FileFormat::Png => {
             if raster::sniff(head) != Some(SourceKind::Png) || head.get(12..16)? != b"IHDR" {

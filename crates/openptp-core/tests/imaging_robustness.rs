@@ -22,7 +22,7 @@ fn parse_everything(bytes: &[u8]) {
     let _ = orientation_of(bytes);
     let _ = embedded_thumbnail(bytes);
     let (locations, orientation) = locate_previews(bytes);
-    assert!((1..=8).contains(&orientation));
+    assert!(orientation.is_none_or(|o| (1..=8).contains(&o)));
     for loc in locations {
         assert!(loc.length > 0);
         assert!(loc.offset.checked_add(loc.length).is_some());

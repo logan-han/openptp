@@ -260,7 +260,7 @@ fn dng_is_a_valid_tiff_with_the_documented_structure() {
         (800, 533, 8)
     );
     let (locations, orientation) = locate_previews(&dng);
-    assert_eq!(orientation, 8);
+    assert_eq!(orientation, Some(8));
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].offset as usize + preview.len(), dng.len());
 }

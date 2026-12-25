@@ -249,7 +249,7 @@ mod tests {
         ifd0.short(tag::ORIENTATION, 3).set_next(ifd1);
         let file = build(ByteOrder::Big, &ifd0);
         let (locations, orientation) = locate_previews(&file);
-        assert_eq!(orientation, 3);
+        assert_eq!(orientation, Some(3));
         assert_eq!(locations.len(), 1);
         assert_eq!(
             (locations[0].width, locations[0].height, locations[0].length),

@@ -148,7 +148,8 @@ async fn demo_camera_from_discovery_to_crop() {
     let dng_head = camera.read_range(dng.handle, 0, DNG_HEAD).await.unwrap();
     let (locations, orientation) = locate_previews(&dng_head);
     assert_eq!(
-        orientation, 6,
+        orientation,
+        Some(6),
         "the orientation lives in the DNG, not its preview"
     );
     let largest = locations.first().expect("a preview location");
@@ -165,7 +166,7 @@ async fn demo_camera_from_discovery_to_crop() {
         .await
         .unwrap();
     assert_eq!(dimensions(&stream), (largest.width, largest.height));
-    let preview = render_jpeg(&stream, orientation, PREVIEW_MAX_EDGE, 90).unwrap();
+    let preview = render_jpeg(&stream, 6, PREVIEW_MAX_EDGE, 90).unwrap();
     let (pw, ph) = dimensions(&preview);
     assert_eq!((pw, ph), (largest.height, largest.width), "upright");
 

@@ -25,26 +25,24 @@ pub struct RawPreview {
     pub jpeg: Vec<u8>,
     pub width: u32,
     pub height: u32,
-    /// How the RAW file says its picture goes (1 when it doesn't say). The preview JPEG itself
-    /// often has no EXIF, so callers must apply this.
+    /// How to turn the preview upright: as the RAW file says, or as the preview's own EXIF does
+    /// when that says nothing, or 1. The preview often has no EXIF, so callers must apply this.
     pub orientation: u16,
 }
 
 /// The JPEG previews that the start of a RAW file (its first 256 KiB, say) points at, largest
-/// first, plus the orientation to show them in (1 when the file doesn't say). Previews may lie
-/// beyond `head`; the caller fetches them with a ranged read, so a 40 MB file doesn't have to be
-/// downloaded to show its preview. Empty when nothing is found or `head` isn't a RAW file.
+/// first, plus the orientation the file gives for its picture. When it gives none, the preview's
+/// own EXIF may have one. Previews may lie beyond `head`; the caller fetches them with a ranged
+/// read, so a 40 MB file doesn't have to be downloaded to show its preview. Empty when nothing is
+/// found or `head` isn't a RAW file.
 ///
 /// "Largest" is by pixel size, then by byte length. The size is the one in the preview's own header
 /// when that is in `head`, else the tagged one, which some files get wrong. When any preview's size
 /// isn't known, all go by byte length: the one that says nothing may well be the biggest. The
 /// locations are not validated, as the data usually isn't in `head`; `raw_preview` on the fetched
 /// bytes is.
-pub fn locate_previews(head: &[u8]) -> (Vec<PreviewLocation>, u16) {
+pub fn locate_previews(head: &[u8]) -> (Vec<PreviewLocation>, Option<u16>) {
     let mut found = locations(head);
-    if found.is_empty() {
-        return (found, container_orientation(head).unwrap_or(1));
-    }
     for preview in &mut found {
         if let Some(frame) = frame_at(head, preview.offset) {
             (preview.width, preview.height) = (frame.width, frame.height);
@@ -55,8 +53,7 @@ pub fn locate_previews(head: &[u8]) -> (Vec<PreviewLocation>, u16) {
         let pixels = u64::from(p.width) * u64::from(p.height);
         Reverse((if sized { pixels } else { 0 }, p.length))
     });
-    let orientation = container_orientation(head).unwrap_or(1);
-    (found, orientation)
+    (found, container_orientation(head))
 }
 
 /// Find the largest JPEG preview (by pixel count) in a whole RAW file.
@@ -66,8 +63,7 @@ pub fn locate_previews(head: &[u8]) -> (Vec<PreviewLocation>, u16) {
 /// input: never panics, never reads out of bounds, bounded work. `None` when there is nothing.
 ///
 /// A preview counts when it is a complete, self-contained baseline or progressive 8-bit stream;
-/// its size comes from its frame header. When the file doesn't say which way up it goes, the
-/// stream's own EXIF does.
+/// its size comes from its frame header.
 pub fn raw_preview(bytes: &[u8]) -> Option<RawPreview> {
     let located = locations(bytes)
         .iter()

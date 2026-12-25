@@ -71,7 +71,7 @@ fn locates_previews_from_the_head_even_when_they_lie_beyond_it() {
     );
 
     let (from_head, orientation) = locate_previews(&dng[..HEAD]);
-    assert_eq!(orientation, 6);
+    assert_eq!(orientation, Some(6));
     assert_eq!(
         from_head,
         locate_previews(&dng).0,
@@ -104,11 +104,14 @@ fn locates_previews_from_the_head_even_when_they_lie_beyond_it() {
 #[test]
 fn heads_without_the_ifds_or_without_tiff_give_nothing() {
     let dng = synthetic_dng(&preview(200, 150, 4), 200, 150, &FixtureExif::default());
-    assert_eq!(locate_previews(&dng[..8]), (Vec::new(), 1));
-    assert_eq!(locate_previews(&dng[..4]), (Vec::new(), 1));
-    assert_eq!(locate_previews(b""), (Vec::new(), 1));
-    assert_eq!(locate_previews(&preview(64, 64, 1)), (Vec::new(), 1));
-    assert_eq!(locate_previews(b"GIF89a and more bytes"), (Vec::new(), 1));
+    assert_eq!(locate_previews(&dng[..8]), (Vec::new(), None));
+    assert_eq!(locate_previews(&dng[..4]), (Vec::new(), None));
+    assert_eq!(locate_previews(b""), (Vec::new(), None));
+    assert_eq!(locate_previews(&preview(64, 64, 1)), (Vec::new(), None));
+    assert_eq!(
+        locate_previews(b"GIF89a and more bytes"),
+        (Vec::new(), None)
+    );
     assert_eq!(raw_preview(b""), None);
     assert_eq!(raw_preview(&[0u8; 4096]), None);
 }

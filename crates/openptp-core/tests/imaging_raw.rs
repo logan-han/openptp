@@ -34,7 +34,7 @@ fn the_start_of_the_file_says_where_the_preview_is_and_how_it_goes() {
             let end = start + usize::try_from(largest.length).unwrap();
             assert_eq!(raw.file[start..end], raw.preview, "{kind:?}");
             assert!(end > HEAD, "{kind:?}: the preview must not fit in the head");
-            assert_eq!(way_up, orientation, "{kind:?}");
+            assert_eq!(way_up, Some(orientation), "{kind:?}");
             assert_eq!(orientation_of(head), Some(orientation), "{kind:?}");
             // The whole file gives the same.
             let found = raw_preview(&raw.file).unwrap();
@@ -158,7 +158,7 @@ fn a_file_that_says_nothing_is_searched() {
     file.extend_from_slice(&[7; 5000]);
     file.extend_from_slice(&preview);
     file.extend_from_slice(&[7; 5000]);
-    assert_eq!(locate_previews(&file), (Vec::new(), 1));
+    assert_eq!(locate_previews(&file), (Vec::new(), None));
     let found = raw_preview(&file).unwrap();
     assert_eq!(found.jpeg, preview);
     assert_eq!(found.orientation, 6, "as the JPEG itself says");
@@ -167,7 +167,7 @@ fn a_file_that_says_nothing_is_searched() {
 /// Everything that reads a RAW file, on one input: it may find nothing, but must return cleanly.
 fn read_everything(bytes: &[u8]) {
     let (previews, orientation) = locate_previews(bytes);
-    assert!((1..=8).contains(&orientation));
+    assert!(orientation.is_none_or(|o| (1..=8).contains(&o)));
     assert!(previews
         .iter()
         .all(|p| p.length > 0 && p.offset.checked_add(p.length).is_some()));

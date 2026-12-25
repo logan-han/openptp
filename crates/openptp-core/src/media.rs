@@ -550,7 +550,12 @@ impl MediaService {
             .await?;
             if let Some((location, orientation)) = located {
                 let jpeg = self.fetch_preview(cam, file, head, location).await?;
-                return Ok(jpeg.map(|jpeg| StoredPreview { jpeg, orientation }));
+                return Ok(jpeg.map(|jpeg| StoredPreview {
+                    orientation: orientation
+                        .or_else(|| imaging::orientation_of(&jpeg))
+                        .unwrap_or(1),
+                    jpeg,
+                }));
             }
             if whole {
                 break;

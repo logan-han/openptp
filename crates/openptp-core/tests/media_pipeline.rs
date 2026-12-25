@@ -15,7 +15,10 @@ use openptp_core::imaging::fixtures::{
     synthetic_dng, synthetic_dng_with, synthetic_jpeg, synthetic_png, synthetic_raw,
     DngFixtureOptions, FixtureExif, RawKind,
 };
-use openptp_core::imaging::{locate_previews, orientation_of, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE};
+use openptp_core::imaging::{
+    crop_source_size, locate_previews, orientation_of, raw_preview, PREVIEW_MAX_EDGE,
+    THUMB_MAX_EDGE,
+};
 use openptp_core::media::MediaService;
 use openptp_core::model::FileFormat;
 use openptp_core::{CancelToken, ErrorKind};
@@ -404,15 +407,13 @@ async fn dng_previews_that_dont_decode_fall_back_to_the_whole_file() {
     );
 }
 
-/// A TIFF file whose first IFD comes `ifd_at` bytes in and points at `preview`, which follows it.
-fn tiff_with_a_late_ifd(preview: &[u8], ifd_at: usize) -> Vec<u8> {
+/// A TIFF file whose first IFD comes `ifd_at` bytes in, gives `orientation` and points at
+/// `preview`, which follows it.
+fn tiff_with_ifd_at(ifd_at: usize, orientation: Option<u16>, preview: &[u8]) -> Vec<u8> {
     let u32_of = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
-    let entries = [
-        (0x0103u16, 3u16, 6usize),
-        (0x0111, 4, ifd_at + 100),
-        (0x0112, 3, 8),
-        (0x0117, 4, preview.len()),
-    ];
+    let mut entries = vec![(0x0103u16, 3u16, 6usize), (0x0111, 4, ifd_at + 100)];
+    entries.extend(orientation.map(|o| (0x0112, 3, usize::from(o))));
+    entries.push((0x0117, 4, preview.len()));
     let mut out = b"II*\0".to_vec();
     out.extend_from_slice(&u32_of(ifd_at));
     out.resize(ifd_at, 0x55);
@@ -467,11 +468,28 @@ async fn every_raw_kind_shows_its_preview_without_a_download() {
 async fn a_preview_the_first_read_misses_is_found_by_a_longer_one() {
     const NAME: &str = "SD card/DCIM/100MEDIA/IMG_0001.NEF";
     let preview = synthetic_jpeg(1200, 900, 3, &exif(1));
-    let (_tmp, cam, media) = one_raw(NAME, tiff_with_a_late_ifd(&preview, 400_000));
+    let (_tmp, cam, media) = one_raw(NAME, tiff_with_ifd_at(400_000, Some(8), &preview));
     let shown = media.preview(cam.as_ref(), &cam.file(NAME)).await.unwrap();
     let img = decode_rgb(&shown);
     assert_eq!((img.width(), img.height()), (900, 1200));
     assert_eq!(markers(&img), expected_markers(8, 0, false));
+    assert_eq!(cam.calls.downloads(), 0);
+}
+
+#[tokio::test]
+async fn a_preview_turns_by_its_own_exif_when_the_raw_file_says_nothing() {
+    const NAME: &str = "SD card/DCIM/100MEDIA/IMG_0001.ERF";
+    let preview = synthetic_jpeg(1200, 900, 3, &exif(6));
+    let file = tiff_with_ifd_at(8, None, &preview);
+    // What a crop is cut from is turned the same way as what the viewer shows.
+    let whole = raw_preview(&file).unwrap();
+    assert_eq!(whole.orientation, 6);
+    assert_eq!(crop_source_size(&file, FileFormat::Raw), Some((900, 1200)));
+    let (_tmp, cam, media) = one_raw(NAME, file);
+    let shown = media.preview(cam.as_ref(), &cam.file(NAME)).await.unwrap();
+    let img = decode_rgb(&shown);
+    assert_eq!((img.width(), img.height()), (900, 1200));
+    assert_eq!(markers(&img), expected_markers(6, 0, false));
     assert_eq!(cam.calls.downloads(), 0);
 }
 
