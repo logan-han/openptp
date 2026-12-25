@@ -107,7 +107,7 @@ function DiagnosticsBody({ data }: { data: Diagnostics }) {
             {cam.summary.manufacturer ? ` (${cam.summary.manufacturer})` : ""}
           </Field>
           <Field label="Firmware">{cam.firmware ?? "Unknown"}</Field>
-          <Field label="Serial">{cam.summary.serial ?? "Unknown"}</Field>
+          <Field label="Serial">{cam.summary.serial ? `${cam.summary.serial} (left out when you copy)` : "Unknown"}</Field>
           <Field label="USB">
             {cam.summary.vendorId.toString(16).padStart(4, "0")}:{cam.summary.productId.toString(16).padStart(4, "0")}
             {cam.summary.usbSpeed ? `, ${cam.summary.usbSpeed}` : ""}

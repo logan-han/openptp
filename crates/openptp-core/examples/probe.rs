@@ -1,6 +1,7 @@
 //! Read-only diagnostic: `cargo run -p openptp-core --example probe [-- --list N]`.
 //! Lists PTP/MTP devices, opens the first camera, prints DeviceInfo (supported operations),
-//! storages and the first N files. Never writes to or deletes from the camera.
+//! storages and the first N files. Never writes to or deletes from the camera. The output gets
+//! pasted into public issues, so it says whether the camera has a serial number, never which.
 
 use std::io::IsTerminal;
 use std::process::ExitCode;
@@ -143,7 +144,13 @@ async fn inspect(camera: &PtpCamera, args: &Args) -> Result<(), CoreError> {
     println!("  Partial reads:    {}", yes_no(caps.can_partial_read));
     println!("  Thumbnails:       {}", yes_no(caps.can_thumbnail));
     println!("  Upload:           {}", yes_no(caps.can_upload));
-    println!("  Cache key:        {}", camera.cache_key());
+    println!(
+        "  Cache key:        {}",
+        match &camera.summary().serial {
+            Some(serial) => camera.cache_key().replace(serial.as_str(), "<serial>"),
+            None => camera.cache_key(),
+        }
+    );
     match details.battery_percent {
         Some(percent) => println!("  Battery:          {percent}%"),
         None => println!("  Battery:          not reported"),
@@ -216,7 +223,7 @@ fn print_devices(cameras: &[CameraSummary]) {
             camera.vendor_id,
             camera.product_id,
             camera.model,
-            camera.serial.as_deref().unwrap_or("none"),
+            serial_note(camera.serial.as_deref()),
             camera.usb_speed.as_deref().unwrap_or("speed unknown"),
             if camera.slow_link {
                 "  SLOW LINK: check the cable and port"
@@ -224,6 +231,14 @@ fn print_devices(cameras: &[CameraSummary]) {
                 ""
             },
         );
+    }
+}
+
+/// Whether there is a serial number, without giving it away.
+fn serial_note(serial: Option<&str>) -> &'static str {
+    match serial.map(str::trim) {
+        None | Some("") => "none",
+        Some(_) => "reported (hidden)",
     }
 }
 
@@ -246,7 +261,10 @@ fn print_device_info(info: &DeviceInfo) {
     println!("  Manufacturer:     {}", info.manufacturer);
     println!("  Model:            {}", info.model);
     println!("  Firmware:         {}", info.device_version);
-    println!("  Serial:           {}", info.serial_number);
+    println!(
+        "  Serial:           {}",
+        serial_note(Some(&info.serial_number))
+    );
     println!(
         "  PTP version:      {}.{:02}",
         info.standard_version / 100,

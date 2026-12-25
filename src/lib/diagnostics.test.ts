@@ -1,7 +1,10 @@
 import { describe, expect, it } from "vitest";
 
 import { cameraDetails } from "../test/fixtures";
-import { diagnosticsText, storageLine } from "./diagnostics";
+import { diagnosticsText, hideSerial, storageLine } from "./diagnostics";
+import type { Diagnostics } from "./types";
+
+const EMPTY: Diagnostics = { appVersion: "0.1.0", os: "Linux", arch: "x86_64", logPath: null, cacheDir: null, camera: null, recentLog: [] };
 
 describe("diagnostics text", () => {
   it("describes the app, the camera and the log", () => {
@@ -26,9 +29,36 @@ describe("diagnostics text", () => {
     expect(text.endsWith("  line one\n  line two")).toBe(true);
   });
 
+  it("never holds the camera's serial number, in the log lines either", () => {
+    const camera = cameraDetails();
+    const serial = "AB 12-3456";
+    const text = diagnosticsText({
+      appVersion: "0.1.0",
+      os: "Linux",
+      arch: "x86_64",
+      logPath: "/home/sam/.local/share/openptp/logs/openptp.log",
+      cacheDir: "/home/sam/.cache/openptp",
+      camera: { ...camera, summary: { ...camera.summary, serial } },
+      recentLog: [
+        "WARN couldn't read a cache entry path=/home/sam/.cache/openptp/media/1209-0001-AB_12-3456~0a1b/00010001/1-2.thumb.jpg",
+        "INFO unmounted mtp://Example_Camera_AB 12-3456/",
+      ],
+    });
+    expect(text).toContain("Serial: reported (hidden here)");
+    expect(text).not.toContain(serial);
+    expect(text).not.toContain("AB_12-3456");
+    expect(text).toContain("media/1209-0001-<serial>~0a1b/00010001");
+    const without = diagnosticsText({ ...EMPTY, camera: { ...camera, summary: { ...camera.summary, serial: null } } });
+    expect(without).toContain("Serial: none");
+  });
+
+  it("leaves text alone when the serial is missing or too short to tell apart", () => {
+    expect(hideSerial("handle 1 of 100", null)).toBe("handle 1 of 100");
+    expect(hideSerial("handle 1 of 100", "1")).toBe("handle 1 of 100");
+  });
+
   it("says when no camera is connected", () => {
-    const text = diagnosticsText({ appVersion: "0.1.0", os: "Linux", arch: "x86_64", logPath: null, cacheDir: null, camera: null, recentLog: [] });
-    expect(text).toContain("Camera: not connected");
+    expect(diagnosticsText(EMPTY)).toContain("Camera: not connected");
   });
 
   it("flags hidden and read-only storages", () => {

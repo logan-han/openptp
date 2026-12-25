@@ -1,0 +1,93 @@
+name: Camera report
+description: Say how OpenPTP works with your camera, whether it all works or something goes wrong.
+title: "Camera report: "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for trying OpenPTP with your camera. A report that everything works helps as much as one that something doesn't.
+
+        This page is public. Check what you paste for anything you'd rather keep private, such as file and folder names.
+
+  - type: input
+    id: camera
+    attributes:
+      label: Camera
+      description: Maker and model.
+      placeholder: Example Camera X1
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    attributes:
+      label: Firmware version
+      description: OpenPTP shows it next to the camera's name and in Settings > Diagnostics.
+      placeholder: "1.20"
+
+  - type: dropdown
+    id: usb-mode
+    attributes:
+      label: USB mode
+      description: The camera's own USB connection setting, if it has one.
+      options:
+        - MTP
+        - PTP
+        - The camera has no such setting
+        - Not sure
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: works
+    attributes:
+      label: What works
+      description: Tick everything you tried that worked.
+      options:
+        - label: OpenPTP finds the camera and connects
+        - label: The photos show in the grid
+        - label: Previews open full screen
+        - label: Copy
+        - label: Move
+        - label: Delete
+        - label: The camera shows as Copy only, so there's no Move or Delete
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What went wrong
+      description: What you did, what you expected and what happened instead. Leave it empty if everything works.
+
+  - type: input
+    id: version
+    attributes:
+      label: OpenPTP version
+      description: Settings > About shows it.
+      placeholder: 0.1.1
+    validations:
+      required: true
+
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      description: Its name and version, and on Linux the package you installed (AppImage, .deb or .rpm).
+      placeholder: macOS 26.1, or Fedora 43 with the .rpm
+    validations:
+      required: true
+
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: |
+        With the camera connected, open Settings > Diagnostics, choose Copy diagnostics and paste here. It says what the camera supports and ends with the latest log lines. The camera's serial number is left out.
+      render: text
+
+  - type: textarea
+    id: probe
+    attributes:
+      label: Probe output
+      description: |
+        Only for camera problems, and only if you can build OpenPTP: see [the read-only probe](https://github.com/logan-han/openptp/blob/main/docs/TROUBLESHOOTING.md#logs-and-the-read-only-probe).
+      render: text

@@ -141,7 +141,7 @@ Thumbnails and previews share the same USB link as transfers, so scrolling throu
 
 ## Logs and the read-only probe
 
-OpenPTP writes a log file that helps with camera problems. **Settings > Diagnostics** shows its exact path and the latest lines, with **Copy diagnostics** to paste them into a bug report.
+OpenPTP writes a log file that helps with camera problems. **Settings > Diagnostics** shows its exact path and the latest lines, with **Copy diagnostics** to paste them into a bug report. The copy leaves out the camera's serial number.
 
 | System | Log folder |
 |---|---|
@@ -152,7 +152,7 @@ There is one file a day, `openptp.log.YYYY-MM-DD` (the date is UTC), and OpenPTP
 
 Logs contain file and folder names from the camera and your computer, but never photo contents. Check them before sharing.
 
-For deeper camera problems, the read-only probe prints what the camera reports about itself: USB details, supported operations, storages and the first files. It never writes to or deletes from the camera. It needs a source checkout and Rust (see [DEVELOPMENT.md](DEVELOPMENT.md)):
+For deeper camera problems, the read-only probe prints what the camera reports about itself: USB details, supported operations, storages and the first files. It never writes to or deletes from the camera, and it doesn't print the serial number. It needs a source checkout and Rust (see [DEVELOPMENT.md](DEVELOPMENT.md)):
 
 ```sh
 cargo run -p openptp-core --example probe -- --list 20
@@ -167,12 +167,12 @@ killall -9 ptpcamerad; ./target/debug/examples/probe --list 20
 
 ## Reporting a bug
 
-Open an issue at [github.com/logan-han/openptp/issues](https://github.com/logan-han/openptp/issues) and include:
+For anything about a camera, fill in a [camera report](https://github.com/logan-han/openptp/issues/new?template=camera-report.yml). It asks for what helps: the camera and its firmware, the USB mode, your system, and what **Copy diagnostics** gives you. A report that OpenPTP works with your camera helps too.
 
-- OpenPTP version, and your operating system and version
-- Camera model and firmware version (shown in the title bar and in Diagnostics), and its USB mode (MTP or PTP) if it has that setting
-- What you did, what you expected, and what happened instead
-- The log file, or the latest lines from the diagnostics view
-- For camera problems, the probe output
+For anything else, [open an issue](https://github.com/logan-han/openptp/issues/new) and say:
 
-A report that OpenPTP works with your camera helps too: open an issue with the camera model, firmware version and USB mode.
+- the OpenPTP version, and your operating system and version
+- what you did, what you expected, and what happened instead
+- the latest lines from **Settings > Diagnostics**, or the log file
+
+Issues are public. The log has file and folder names from the camera and your computer, so check it before you paste it.
