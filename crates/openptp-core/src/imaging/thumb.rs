@@ -2,10 +2,11 @@
 
 use image::{DynamicImage, GenericImageView, RgbImage};
 
-use super::dng::{jpeg_location, stream_at};
+use super::dng::{self, jpeg_location, stream_at};
 use super::exif_summary::orientation_of;
 use super::jpeg_meta::{self, FrameInfo};
 use super::raster::{self, SourceKind, Transform};
+use super::raw;
 use super::tiff::{tag, Ifd, Tiff};
 use super::THUMB_MAX_EDGE;
 use crate::error::{CoreError, CoreResult};
@@ -20,7 +21,8 @@ const RGB_THUMB_QUALITY: u8 = 90;
 const MAX_PREVIEW_ICC_LEN: usize = 64 * 1024;
 
 /// Extract the embedded thumbnail from the *start* of a file: the EXIF IFD1 JPEG thumbnail
-/// of a JPEG, or a small JPEG preview in a DNG's IFD0/SubIFDs when it lies within `head`.
+/// of a JPEG, or a small JPEG preview in a DNG's IFD0/SubIFDs when it lies within `head`, or the
+/// one other RAW files keep elsewhere (`raw::thumbnail_source`).
 /// Returns the JPEG bytes as stored (not rotated). `None` if not present in `head`.
 ///
 /// For TIFF/DNG, the smallest complete JPEG in `head` that still fills a grid tile
@@ -40,6 +42,22 @@ pub fn embedded_thumbnail(head: &[u8]) -> Option<Vec<u8>> {
         };
     }
 
+    tiff_thumbnail(head).or_else(|| {
+        let jpeg = raw::thumbnail_source(head)?;
+        // A small picture by itself, or a big one with a thumbnail in its EXIF.
+        match dng::validated_stream(jpeg) {
+            Some((stream, frame)) if !fills_tile(&frame) => Some(stream.to_vec()),
+            _ => embedded_thumbnail(jpeg),
+        }
+    })
+}
+
+/// Whether a picture is big enough for a grid tile.
+fn fills_tile(frame: &FrameInfo) -> bool {
+    frame.width.max(frame.height) >= THUMB_MAX_EDGE
+}
+
+fn tiff_thumbnail(head: &[u8]) -> Option<Vec<u8>> {
     let tiff = Tiff::parse(head)?;
     let ifds = tiff.image_ifds();
     let jpegs: Vec<(&[u8], FrameInfo)> = ifds
@@ -47,7 +65,6 @@ pub fn embedded_thumbnail(head: &[u8]) -> Option<Vec<u8>> {
         .filter_map(|ifd| jpeg_location(&tiff, ifd))
         .filter_map(|loc| stream_at(head, loc.offset, loc.length))
         .collect();
-    let fills_tile = |f: &FrameInfo| f.width.max(f.height) >= THUMB_MAX_EDGE;
     let best = jpegs
         .iter()
         .filter(|(_, f)| fills_tile(f))

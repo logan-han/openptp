@@ -595,7 +595,7 @@ describe("PreviewModal", () => {
     renderViewer({ items: [makeVideoItem(1), makeItem(2, { format: "heif", filename: "IMG_1235.HEIC" })], index: 0 });
     press("c");
     expect(screen.queryByRole("button", { name: "Save crop" })).toBeNull();
-    expect(screen.getByText("Crop works with JPEG, DNG and PNG photos.").closest("[role='status']")).toBeTruthy();
+    expect(screen.getByText("Crop works with JPEG, PNG and RAW photos.").closest("[role='status']")).toBeTruthy();
   });
 
   it("toggles 100% zoom with Z once the preview has loaded", () => {

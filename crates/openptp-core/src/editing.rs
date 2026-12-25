@@ -16,7 +16,7 @@ use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
 use crate::imaging::{crop_image, CropParams};
 use crate::media::MediaService;
-use crate::model::{CameraFile, CropRequest, CropResult, FileFailure, FileFormat};
+use crate::model::{CameraFile, CropRequest, CropResult, FileFailure};
 use crate::naming;
 
 /// `source` is the catalogue entry for `req.handle`; `delete_files` are the entries for
@@ -27,7 +27,7 @@ use crate::naming;
 /// The file is written straight into `req.destination_dir` (no date folders): flushed to
 /// disk and size-checked as `.<name>.openptp-part`, then linked into place under the first free
 /// name. A requested `file_name` is sanitised and gets ".jpg" unless it already ends in
-/// ".jpg" or ".jpeg". A DNG is downloaded whole: its largest preview is cropped and its
+/// ".jpg" or ".jpeg". A RAW file is downloaded whole: its largest preview is cropped and its
 /// EXIF reused. Only entries of `delete_files` whose handle is in `req.delete_handles` are
 /// deleted; a requested handle without an entry is reported as a failure, and a protected
 /// one fails without the camera being asked. Delete failures are reported in the result, not
@@ -55,10 +55,7 @@ pub async fn crop_and_save(
             ),
         );
     }
-    if !matches!(
-        source.format,
-        FileFormat::Jpeg | FileFormat::Dng | FileFormat::Png
-    ) {
+    if !source.format.is_previewable() {
         return Err(
             CoreError::unsupported("Cropping isn't available for this file type.")
                 .with_detail(format!("{} is {:?}", source.filename, source.format)),
@@ -239,6 +236,7 @@ async fn delete_originals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::FileFormat;
 
     fn source(name: &str) -> CameraFile {
         CameraFile {

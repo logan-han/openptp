@@ -26,6 +26,7 @@ import {
   type DeleteOutcome,
   type Diagnostics,
   type FileFailure,
+  type FileFormat,
   type FileStatus,
   type ItemMetadata,
   type PhotoItem,
@@ -117,6 +118,9 @@ const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
   "installerror",
   "flatpak",
 ]);
+
+/** Formats the backend crops: the picture itself, or the JPEG inside a RAW file. */
+const CROPPABLE: ReadonlySet<FileFormat> = new Set<FileFormat>(["jpeg", "dng", "raw", "png"]);
 
 /** Switches from a query string: `?mock=a,b` or `?mock=a&mock=b`. Unknown names are ignored. */
 export function parseMockSwitches(search: string): Set<MockSwitch> {
@@ -1032,8 +1036,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
       await sleep(120);
       const hit = findFile(handle);
       if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
-      // Mock photos are stored upright and their DNGs embed a full-size preview.
-      const croppable = hit.file.format === "jpeg" || hit.file.format === "dng" || hit.file.format === "png";
+      // Mock photos are stored upright and their RAW files embed a full-size preview.
+      const croppable = CROPPABLE.has(hit.file.format);
       return {
         file: hit.file,
         exif: exifFor(hit.file, shotFor(hit.file)),
@@ -1095,8 +1099,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
       requireConnected();
       const hit = findFile(request.handle);
       if (!hit) throw apiError("notFound", "That file isn't on the camera any more.");
-      if (hit.file.format !== "jpeg" && hit.file.format !== "dng") {
-        throw apiError("unsupported", "Only JPEG and DNG photos can be cropped.");
+      if (!CROPPABLE.has(hit.file.format)) {
+        throw apiError("unsupported", "Cropping isn't available for this file type.");
       }
       await sleep(700);
       const quarter = ((request.rotateQuarterTurns % 4) + 4) % 4;

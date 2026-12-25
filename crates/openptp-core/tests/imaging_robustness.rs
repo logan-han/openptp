@@ -11,7 +11,7 @@ use openptp_core::imaging::fixtures::{
     JpegFixtureOptions,
 };
 use openptp_core::imaging::{
-    crop_image, dng_preview, embedded_thumbnail, exif_summary, locate_dng_previews, orientation_of,
+    crop_image, embedded_thumbnail, exif_summary, locate_previews, orientation_of, raw_preview,
     render_jpeg, CropParams,
 };
 use openptp_core::model::{FileFormat, NormRect};
@@ -21,13 +21,13 @@ fn parse_everything(bytes: &[u8]) {
     let _ = exif_summary(bytes);
     let _ = orientation_of(bytes);
     let _ = embedded_thumbnail(bytes);
-    let (locations, orientation) = locate_dng_previews(bytes);
+    let (locations, orientation) = locate_previews(bytes);
     assert!((1..=8).contains(&orientation));
     for loc in locations {
         assert!(loc.length > 0);
         assert!(loc.offset.checked_add(loc.length).is_some());
     }
-    if let Some(p) = dng_preview(bytes) {
+    if let Some(p) = raw_preview(bytes) {
         assert_eq!(&p.jpeg[..2], &[0xFF, 0xD8]);
         assert_eq!(&p.jpeg[p.jpeg.len() - 2..], &[0xFF, 0xD9]);
         assert!(p.width > 0 && p.height > 0 && (1..=8).contains(&p.orientation));
@@ -122,7 +122,7 @@ fn every_truncation_of_a_dng_is_handled() {
             parse_everything(&dng[..len]);
         }
         // The complete file still works after all that.
-        assert!(dng_preview(&dng).is_some());
+        assert!(raw_preview(&dng).is_some());
     }
 }
 
@@ -278,11 +278,11 @@ fn absurd_counts_and_offsets_are_rejected() {
         )],
     );
     parse_everything(&tiff);
-    let (locations, _) = locate_dng_previews(&tiff);
+    let (locations, _) = locate_previews(&tiff);
     assert!(locations
         .iter()
         .all(|l| l.offset.checked_add(l.length).is_some()));
-    assert_eq!(dng_preview(&tiff), None);
+    assert_eq!(raw_preview(&tiff), None);
     assert_eq!(embedded_thumbnail(&tiff), None);
 }
 

@@ -155,7 +155,7 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
   const preset = presetById(state.preset);
   const swappable = state.orientation !== null && canSwapOrientation(preset, space);
   const file = primaryFile(item);
-  const isDng = file?.format === "dng";
+  const isRaw = file?.format === "dng" || file?.format === "raw";
   const nameCheck = checkCropFileName(fileName);
   const deletable = canDelete && !item.protected;
   const willDelete = deletable && deleteOriginal;
@@ -574,11 +574,11 @@ export function CropEditor({ item, session, canDelete, settings, initialPreviewS
               {formatMegapixels(output.width, output.height)}
               {approximate ? <span className="pv-crop-approx"> (approximate)</span> : null}
             </p>
-            {isDng ? (
+            {isRaw ? (
               <p className="pv-note">
                 {exactSource
-                  ? "RAW files are cropped from the JPEG preview inside the DNG."
-                  : "RAW files are cropped from the JPEG preview inside the DNG, which can be smaller than the RAW itself."}
+                  ? "RAW files are cropped from the JPEG inside them."
+                  : "RAW files are cropped from the JPEG inside them, which can be smaller than the RAW itself."}
               </p>
             ) : null}
           </section>

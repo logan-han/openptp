@@ -708,7 +708,7 @@ fn jpeg_size(bytes: &[u8]) -> (u32, u32) {
 
 #[test]
 fn real_images_are_valid_and_carry_their_metadata() {
-    use crate::imaging::{dng_preview, embedded_thumbnail, exif_summary};
+    use crate::imaging::{embedded_thumbnail, exif_summary, raw_preview};
 
     let tmp = tempfile::tempdir().unwrap();
     let divisor = 8;
@@ -755,7 +755,7 @@ fn real_images_are_valid_and_carry_their_metadata() {
         }
         if shot.files.has_dng() {
             let dng = fs::read(base.with_extension("DNG")).unwrap();
-            let preview = dng_preview(&dng).expect("DNG has a preview");
+            let preview = raw_preview(&dng).expect("DNG has a preview");
             let expected = fit_long_edge(width, height, DNG_PREVIEW_LONG_EDGE / divisor);
             assert_eq!((preview.width, preview.height), expected);
             assert_eq!(jpeg_size(&preview.jpeg), expected);
@@ -798,7 +798,7 @@ async fn full_size_demo_is_quick_and_realistic() {
             .join("Internal memory/DCIM/100MEDIA/IMG_0002.DNG"),
     )
     .unwrap();
-    let preview = crate::imaging::dng_preview(&dng).unwrap();
+    let preview = crate::imaging::raw_preview(&dng).unwrap();
     assert_eq!((preview.width, preview.height), (1600, 1067));
 
     let again = std::time::Instant::now();

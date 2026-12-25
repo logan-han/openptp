@@ -61,7 +61,7 @@ export const INFO_PANEL_KEY = "openptp.viewer.infoPanel";
 const NAVIGATION_SETTLE_MS = 150;
 const NOTICE_MS = { info: 4000, error: 8000 } as const;
 
-const CROP_FORMATS_REASON = "Crop works with JPEG, DNG and PNG photos";
+const CROP_FORMATS_REASON = "Crop works with JPEG, PNG and RAW photos";
 const PROTECTED_REASON = "This photo is protected on the camera. Turn off protection on the camera to delete it.";
 const FILE_MANAGER = isMac ? "Finder" : "the file manager";
 const REVEAL_REASON = `OpenPTP only opens photos and videos in other apps, as other files from a camera could hold a program. Show this one in ${FILE_MANAGER} and open it from there if you trust it.`;

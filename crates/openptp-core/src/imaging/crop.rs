@@ -2,10 +2,10 @@
 
 use image::{DynamicImage, GenericImageView};
 
-use super::dng::{dng_preview, locate_dng_previews};
-use super::exif_summary::{exif_summary, orientation_of};
+use super::exif_summary::{exif_summary, orientation_of, Reader};
 use super::jpeg_meta;
 use super::raster::{self, PixelRect, SourceKind, Transform};
+use super::raw::{locate_previews, raw_preview};
 use super::tiff::{field, tag, Entry, Tiff};
 use super::tiff_writer::{self, IfdBuilder, Value};
 use crate::error::{CoreError, CoreResult};
@@ -36,10 +36,10 @@ pub struct CroppedImage {
 ///   PixelXDimension/PixelYDimension updated and the IFD1 thumbnail dropped (it would show
 ///   the uncropped picture); an ICC profile (APP2 ICC_PROFILE) is copied verbatim. XMP and
 ///   MPF segments are dropped.
-/// - `FileFormat::Dng`: crops the largest embedded preview (see `dng::dng_preview`), using
-///   the DNG's IFD0 orientation, and keeps the preview's ICC profile, so the crop has the
-///   colours the viewer showed. EXIF is rebuilt minimally if practical (Make, Model,
-///   DateTimeOriginal), otherwise omitted.
+/// - `FileFormat::Dng` and `FileFormat::Raw`: crops the largest embedded preview (see
+///   `raw::raw_preview`), using the RAW file's orientation, and keeps the preview's ICC
+///   profile, so the crop has the colours the viewer showed. EXIF is rebuilt minimally if
+///   practical (Make, Model, DateTimeOriginal), otherwise omitted.
 /// - `FileFormat::Png`: decoded and cropped; its ICC profile (iCCP) is kept, nothing else.
 /// - Anything else: `Err(Unsupported)`.
 ///
@@ -80,8 +80,8 @@ pub fn crop_image(
                 icc,
             )
         }
-        FileFormat::Dng => {
-            let preview = dng_preview(source).ok_or_else(|| {
+        FileFormat::Dng | FileFormat::Raw => {
+            let preview = raw_preview(source).ok_or_else(|| {
                 CoreError::unsupported("This RAW file has no embedded preview to crop.")
                     .with_detail("no decodable JPEG preview found")
             })?;
@@ -89,7 +89,7 @@ pub fn crop_image(
             (
                 img,
                 Transform::from_exif(preview.orientation).then(user),
-                Some(ExifSource::Dng(source)),
+                Some(ExifSource::Raw(source)),
                 icc,
             )
         }
@@ -119,7 +119,7 @@ pub fn crop_image(
             }
             patched
         }
-        Some(ExifSource::Dng(file)) => dng_exif(file, width, height),
+        Some(ExifSource::Raw(file)) => raw_exif(file, width, height),
         None => None,
     };
     let jpeg = raster::encode_jpeg(
@@ -138,8 +138,8 @@ pub fn crop_image(
 enum ExifSource<'a> {
     /// The TIFF block of the JPEG's APP1 Exif segment.
     Jpeg(&'a [u8]),
-    /// The whole DNG file.
-    Dng(&'a [u8]),
+    /// The whole RAW file.
+    Raw(&'a [u8]),
 }
 
 /// Size (width, height) of the picture [`crop_image`] cuts from, as displayed (after EXIF
@@ -147,11 +147,11 @@ enum ExifSource<'a> {
 /// 128 or 256 KiB):
 /// - JPEG: the frame size, or EXIF PixelXDimension/PixelYDimension when the frame header
 ///   lies beyond `head`, turned by the EXIF orientation.
-/// - DNG: the tagged size of the largest embedded preview, turned by IFD0's orientation. This
-///   can be smaller than the RAW image.
+/// - RAW, DNG included: the size of the largest embedded preview, turned by the file's
+///   orientation. This can be smaller than the RAW image.
 /// - PNG: the IHDR size.
 ///
-/// `None` when `head` doesn't tell, including a DNG preview whose size isn't tagged.
+/// `None` when `head` doesn't tell, including a RAW preview whose size isn't in it.
 pub fn crop_source_size(head: &[u8], format: FileFormat) -> Option<(u32, u32)> {
     let (width, height, orientation) = match format {
         FileFormat::Jpeg => {
@@ -164,8 +164,8 @@ pub fn crop_source_size(head: &[u8], format: FileFormat) -> Option<(u32, u32)> {
                 .or_else(|| exif_summary(head).and_then(|e| e.width.zip(e.height)))?;
             (width, height, orientation_of(head).unwrap_or(1))
         }
-        FileFormat::Dng => {
-            let (previews, orientation) = locate_dng_previews(head);
+        FileFormat::Dng | FileFormat::Raw => {
+            let (previews, orientation) = locate_previews(head);
             // Largest first; an untagged one could be the largest, so then the size is unknown.
             if previews.iter().any(|p| p.width == 0 || p.height == 0) {
                 return None;
@@ -229,23 +229,18 @@ fn span(start: f64, len: f64, size: u32) -> (u32, u32) {
     (lo, hi)
 }
 
-/// Minimal EXIF for a crop of a DNG preview: Make, Model and DateTime from IFD0 plus the
+/// Minimal EXIF for a crop of a RAW file's preview: Make, Model and DateTime from IFD0 plus the
 /// capture fields of the EXIF IFD (exposure, aperture, ISO, capture time, focal length,
-/// lens), copied value for value; Orientation 1 and the new pixel size. `None` when the DNG
+/// lens), copied value for value; Orientation 1 and the new pixel size. `None` when the file
 /// has none of Make, Model or DateTimeOriginal, or the block wouldn't fit an APP1 segment.
-fn dng_exif(file: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
-    let tiff = Tiff::parse(file)?;
-    let ifd0 = tiff.ifd(tiff.ifd0_offset())?;
-    let exif = tiff.child(&ifd0, tag::EXIF_IFD);
-    let lookup = |t: u16| {
-        exif.as_ref()
-            .and_then(|e| e.find(t))
-            .or_else(|| ifd0.find(t))
-    };
-
+fn raw_exif(file: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
+    let source = Reader::new(file)?;
     let mut out0 = IfdBuilder::new();
     for t in [tag::MAKE, tag::MODEL, tag::DATE_TIME] {
-        if let Some(v) = ifd0.find(t).and_then(|e| copy_value(&tiff, &e)) {
+        if let Some(v) = source
+            .ifd0_entry(t)
+            .and_then(|(tiff, e)| copy_value(tiff, &e))
+        {
             out0.set(t, v);
         }
     }
@@ -265,7 +260,7 @@ fn dng_exif(file: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         tag::LENS_MODEL,
     ];
     for t in capture_tags {
-        if let Some(v) = lookup(t).and_then(|e| copy_value(&tiff, &e)) {
+        if let Some(v) = source.entry(t).and_then(|(tiff, e)| copy_value(tiff, &e)) {
             out_exif.set(t, v);
         }
     }
@@ -277,7 +272,7 @@ fn dng_exif(file: &[u8], width: u32, height: u32) -> Option<Vec<u8>> {
         .long(tag::PIXEL_X_DIMENSION, width)
         .long(tag::PIXEL_Y_DIMENSION, height);
     out0.set(tag::EXIF_IFD, Value::Ifds(vec![out_exif]));
-    let block = tiff_writer::build(tiff.order(), &out0);
+    let block = tiff_writer::build(source.order(), &out0);
     (block.len() <= jpeg_meta::MAX_EXIF_TIFF_LEN).then_some(block)
 }
 

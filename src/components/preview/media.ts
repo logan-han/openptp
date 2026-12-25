@@ -4,8 +4,8 @@ import { opensInDefaultApp } from "../../lib/fileTypes";
 import type { CameraFile, FileFormat, ItemMetadata, PhotoItem, Settings } from "../../lib/types";
 import type { Size } from "./cropMath";
 
-/** Formats the backend can render a preview for, and crop. */
-const PREVIEWABLE: ReadonlySet<FileFormat> = new Set<FileFormat>(["jpeg", "dng", "png"]);
+/** Formats the backend can render a preview for, and crop. RAW files show the JPEG inside them. */
+const PREVIEWABLE: ReadonlySet<FileFormat> = new Set<FileFormat>(["jpeg", "dng", "raw", "png"]);
 
 /** The file the item's thumbnail, preview and crop come from. */
 export function primaryFile(item: PhotoItem): CameraFile | null {
@@ -28,13 +28,13 @@ export function previewSrc(session: number, item: PhotoItem, attempt = 0): strin
   return api.previewUrl(session, item.primary, attempt > 0 ? `${v}~retry${attempt}` : v);
 }
 
-/** The backend can render a preview: not a video, and the primary file is JPEG, DNG or PNG. */
+/** The backend can render a preview: not a video, and the primary file is JPEG, PNG or RAW. */
 export function isPreviewable(item: PhotoItem): boolean {
   const file = primaryFile(item);
   return item.kind !== "video" && file !== null && PREVIEWABLE.has(file.format);
 }
 
-/** Crop works on photos whose primary file is JPEG, DNG or PNG. */
+/** Crop works on photos whose primary file is JPEG, PNG or RAW. */
 export function isCroppable(item: PhotoItem): boolean {
   const file = primaryFile(item);
   return item.kind === "photo" && file !== null && PREVIEWABLE.has(file.format);
@@ -141,7 +141,7 @@ function sameProportions(a: Size, b: Size): boolean {
 
 /**
  * The picture a crop is cut from, as displayed: the backend's crop source size when it knows it
- * (for a DNG that is the JPEG preview inside it, which can be smaller than the RAW), else the
+ * (for a RAW file that is the JPEG inside it, which can be smaller than the RAW), else the
  * full-resolution size. The backend's size is turned to the shape of `shown` (the preview, or
  * the thumbnail until it loads), as the backend can turn an EXIF size that a camera already
  * wrote upright. When even then its proportions differ from the loaded `preview`, it describes

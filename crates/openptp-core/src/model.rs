@@ -156,7 +156,7 @@ impl FileFormat {
 
     /// Whether OpenPTP can render a preview / crop for this format.
     pub fn is_previewable(self) -> bool {
-        matches!(self, FileFormat::Jpeg | FileFormat::Dng | FileFormat::Png)
+        self.is_raw() || matches!(self, FileFormat::Jpeg | FileFormat::Png)
     }
 }
 
@@ -345,8 +345,8 @@ pub struct ItemMetadata {
     pub file: CameraFile,
     pub exif: Option<ExifSummary>,
     /// Size of the picture `crop_and_save` cuts from, as displayed (after EXIF orientation):
-    /// the image itself for JPEG and PNG, the largest embedded preview for DNG, which can be
-    /// smaller than the RAW. `None` when unknown.
+    /// the image itself for JPEG and PNG, the largest embedded preview for a RAW file, which can
+    /// be smaller than the RAW picture. `None` when unknown.
     #[serde(default)]
     pub crop_source_width: Option<u32>,
     #[serde(default)]
@@ -538,7 +538,7 @@ impl NormRect {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CropRequest {
-    /// Source file handle: a JPEG, or a DNG (its embedded preview is used).
+    /// Source file handle: a JPEG, a PNG, or a RAW file (its embedded preview is used).
     pub handle: u32,
     pub rect: NormRect,
     /// Clockwise quarter turns 0..=3 applied after EXIF orientation.
@@ -603,7 +603,12 @@ mod tests {
         assert_eq!(FileFormat::from_filename("IMG_1235.MOV"), FileFormat::Video);
         assert_eq!(FileFormat::from_filename("README"), FileFormat::Other);
         assert!(FileFormat::Dng.is_raw());
-        assert!(FileFormat::Jpeg.is_previewable());
+        for name in ["A.JPG", "A.DNG", "A.CR3", "A.NEF", "A.PNG"] {
+            assert!(FileFormat::from_filename(name).is_previewable(), "{name}");
+        }
+        for name in ["A.HEIC", "A.TIF", "A.MOV", "A.WAV", "A.TXT"] {
+            assert!(!FileFormat::from_filename(name).is_previewable(), "{name}");
+        }
     }
 
     #[test]

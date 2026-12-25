@@ -1,24 +1,13 @@
-//! Embedded JPEG previews inside DNG (and other TIFF-based RAW) files.
+//! Embedded JPEG previews inside DNG (and other TIFF-based RAW) files. `raw` is the way in: it knows
+//! the files that keep theirs elsewhere, too.
 
 use std::cmp::Reverse;
 
-use super::exif_summary::{orientation_of, valid_orientation};
 use super::jpeg_meta::{self, FrameInfo};
 use super::raster::{self, SourceKind};
 use super::tiff::{tag, Ifd, Tiff, PHOTOMETRIC_CFA, PHOTOMETRIC_LINEAR_RAW};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DngPreview {
-    /// A complete JPEG stream (SOI..EOI).
-    pub jpeg: Vec<u8>,
-    pub width: u32,
-    pub height: u32,
-    /// Orientation from the DNG's IFD0 (1 when absent); the preview JPEG itself usually has
-    /// no EXIF, so callers must apply this.
-    pub orientation: u16,
-}
-
-/// Where an embedded JPEG preview lives inside a TIFF/DNG file.
+/// Where an embedded JPEG preview lives inside a RAW file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PreviewLocation {
     /// Absolute byte offset of the JPEG stream in the file.
@@ -37,67 +26,12 @@ const MAX_SOI_CANDIDATES: usize = 4096;
 const MAX_STREAM_WALKS: usize = 16;
 const MAX_DECODE_ATTEMPTS: usize = 4;
 
-/// Parse only the IFD structure from the *start* of a TIFF/DNG file (e.g. the first 256 KiB)
-/// and list the JPEG previews it points to, largest first, plus the IFD0 orientation
-/// (1 when absent). Previews may lie beyond `head`; the caller fetches them with a ranged
-/// read, so a 40 MB DNG doesn't have to be downloaded to show its preview. IFDs that lie
-/// beyond `head` are skipped. Empty when `head` isn't TIFF.
-///
-/// "Largest" is by the tagged pixel size, then by byte length. The locations are not
-/// validated (the data usually isn't in `head`); `dng_preview` on the fetched bytes is.
-pub fn locate_dng_previews(head: &[u8]) -> (Vec<PreviewLocation>, u16) {
-    match Tiff::parse(head) {
-        Some(tiff) => (
-            preview_locations(&tiff),
-            ifd0_orientation(&tiff).unwrap_or(1),
-        ),
-        None => (Vec::new(), 1),
-    }
-}
-
-/// Find the largest embedded JPEG preview (by pixel count) in a TIFF/DNG file.
-///
-/// Walks IFD0 and its chain, SubIFDs (tag 0x014A) and the EXIF IFD, considering
-/// JPEG-compressed images (Compression 6 or 7, via StripOffsets/StripByteCounts or
-/// JPEGInterchangeFormat/Length) that are not CFA/LinearRaw data. Falls back to scanning for
-/// SOI markers and taking the largest stream that decodes. Robust against truncated or
-/// malicious input: never panics, never reads out of bounds, bounded work.
-/// Returns `None` if nothing usable is found.
-///
-/// A tagged preview counts when it is a complete, self-contained baseline or progressive
-/// 8-bit stream; its size comes from its frame header. For input that isn't TIFF at all, the
-/// orientation is the found stream's own EXIF orientation.
-pub fn dng_preview(bytes: &[u8]) -> Option<DngPreview> {
-    let tiff = Tiff::parse(bytes);
-    let tagged = tiff.as_ref().and_then(|t| {
-        preview_locations(t)
-            .iter()
-            .filter_map(|loc| stream_at(bytes, loc.offset, loc.length))
-            .max_by_key(|(stream, frame)| (frame.pixels(), stream.len()))
-    });
-    let (stream, frame) = match tagged {
-        Some(found) => found,
-        None => scan_for_jpeg(bytes)?,
-    };
-    let orientation = match &tiff {
-        Some(t) => ifd0_orientation(t).unwrap_or(1),
-        None => orientation_of(stream).unwrap_or(1),
-    };
-    Some(DngPreview {
-        jpeg: stream.to_vec(),
-        width: frame.width,
-        height: frame.height,
-        orientation,
-    })
-}
-
-pub(crate) fn ifd0_orientation(tiff: &Tiff) -> Option<u16> {
-    let ifd0 = tiff.ifd(tiff.ifd0_offset())?;
-    tiff.first_uint(&ifd0, tag::ORIENTATION)
-        .and_then(valid_orientation)
-}
-
 /// JPEG previews of every image IFD, largest first, without duplicates.
+///
+/// Walks IFD0 and its chain, SubIFDs (tag 0x014A) and the EXIF IFD, considering JPEG-compressed
+/// images (Compression 6 or 7, via StripOffsets/StripByteCounts or JPEGInterchangeFormat/Length)
+/// that are not raw data. IFDs that lie beyond the buffer are skipped. "Largest" is by the tagged
+/// pixel size, then by byte length.
 pub(crate) fn preview_locations(tiff: &Tiff) -> Vec<PreviewLocation> {
     let mut out: Vec<PreviewLocation> = Vec::new();
     for ifd in tiff.image_ifds() {
@@ -121,6 +55,7 @@ pub(crate) fn jpeg_location(tiff: &Tiff, ifd: &Ifd) -> Option<PreviewLocation> {
     if tiff
         .first_uint(ifd, tag::PHOTOMETRIC)
         .is_some_and(|p| p == PHOTOMETRIC_CFA || p == PHOTOMETRIC_LINEAR_RAW)
+        || ifd.find(tag::CR2_SLICES).is_some()
     {
         return None;
     }
@@ -191,7 +126,7 @@ pub(crate) fn validated_stream(data: &[u8]) -> Option<(&[u8], FrameInfo)> {
 /// Fallback for files whose tags lead nowhere useful: every SOI signature is a candidate,
 /// complete decodable streams are collected (skipping past each one, so thumbnails nested in
 /// a preview's EXIF aren't counted), and the largest that actually decodes wins.
-fn scan_for_jpeg(bytes: &[u8]) -> Option<(&[u8], FrameInfo)> {
+pub(crate) fn scan_for_jpeg(bytes: &[u8]) -> Option<(&[u8], FrameInfo)> {
     let mut found: Vec<(usize, usize, FrameInfo)> = Vec::new();
     let (mut pos, mut candidates, mut walks) = (0usize, 0usize, 0usize);
     while let Some(start) = find_soi(bytes, pos) {
@@ -232,6 +167,7 @@ fn find_soi(bytes: &[u8], mut from: usize) -> Option<usize> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::raw::locate_previews;
     use super::super::tiff::ByteOrder;
     use super::super::tiff_writer::{build, IfdBuilder, Value};
     use super::*;
@@ -255,7 +191,7 @@ mod tests {
         let mut ifd0 = IfdBuilder::new();
         ifd0.short(tag::ORIENTATION, 5)
             .set(tag::SUB_IFDS, Value::Ifds(sub_ifds));
-        locate_dng_previews(&build(ByteOrder::Little, &ifd0)).0
+        locate_previews(&build(ByteOrder::Little, &ifd0)).0
     }
 
     #[test]
@@ -275,6 +211,9 @@ mod tests {
             locations(vec![jpeg_ifd(6, 4)]).is_empty(),
             "transparency mask"
         );
+        let mut sliced = jpeg_ifd(6, 0);
+        sliced.set(tag::CR2_SLICES, Value::Shorts(vec![1, 2640, 2640]));
+        assert!(locations(vec![sliced]).is_empty(), "a CR2's raw data");
         let mut deep = jpeg_ifd(6, 1);
         deep.set(tag::BITS_PER_SAMPLE, Value::Shorts(vec![16]));
         assert!(locations(vec![deep]).is_empty());
@@ -309,7 +248,7 @@ mod tests {
         let mut ifd0 = IfdBuilder::new();
         ifd0.short(tag::ORIENTATION, 3).set_next(ifd1);
         let file = build(ByteOrder::Big, &ifd0);
-        let (locations, orientation) = locate_dng_previews(&file);
+        let (locations, orientation) = locate_previews(&file);
         assert_eq!(orientation, 3);
         assert_eq!(locations.len(), 1);
         assert_eq!(

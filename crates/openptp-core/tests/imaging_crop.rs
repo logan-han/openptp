@@ -12,7 +12,7 @@ use openptp_core::imaging::fixtures::{
     JpegFixtureOptions,
 };
 use openptp_core::imaging::{
-    crop_image, crop_source_size, dng_preview, embedded_thumbnail, exif_summary, render_jpeg,
+    crop_image, crop_source_size, embedded_thumbnail, exif_summary, raw_preview, render_jpeg,
     CropParams,
 };
 use openptp_core::model::{FileFormat, NormRect};
@@ -575,7 +575,7 @@ fn dng_crops_keep_the_profile_of_the_preview_the_viewer_showed() {
     let dng = synthetic_dng(&preview, 320, 200, &exif);
 
     // The viewer shows the DNG's preview through render_jpeg, which keeps the profile.
-    let shown = render_jpeg(&dng_preview(&dng).unwrap().jpeg, 6, 3200, 90).unwrap();
+    let shown = render_jpeg(&raw_preview(&dng).unwrap().jpeg, 6, 3200, 90).unwrap();
     assert_eq!(icc_of(&shown).as_ref(), Some(&icc));
 
     let out = crop_image(
@@ -690,7 +690,6 @@ fn unreadable_exif_is_dropped_rather_than_copied() {
 fn rejects_unsupported_and_unreadable_sources() {
     let jpeg = synthetic_jpeg(32, 32, 0, &FixtureExif::default());
     for format in [
-        FileFormat::Raw,
         FileFormat::Heif,
         FileFormat::Tiff,
         FileFormat::Video,
@@ -708,6 +707,8 @@ fn rejects_unsupported_and_unreadable_sources() {
     let err = crop_image(&jpeg[..200], FileFormat::Jpeg, &full(0, false)).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Image);
     assert!(err.detail.is_some());
-    let err = crop_image(b"II*\0\x08\0\0\0\0\0\0\0", FileFormat::Dng, &full(0, false)).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::Unsupported);
+    for format in [FileFormat::Dng, FileFormat::Raw] {
+        let err = crop_image(b"II*\0\x08\0\0\0\0\0\0\0", format, &full(0, false)).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::Unsupported, "{format:?}");
+    }
 }

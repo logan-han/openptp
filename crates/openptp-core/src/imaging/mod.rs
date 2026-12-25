@@ -15,6 +15,7 @@ pub mod dng;
 pub mod exif_summary;
 pub mod fixtures;
 pub mod jpeg_meta;
+pub mod raw;
 pub mod thumb;
 
 mod raster;
@@ -22,8 +23,9 @@ mod tiff;
 mod tiff_writer;
 
 pub use crop::{crop_image, crop_source_size, CropParams, CroppedImage};
-pub use dng::{dng_preview, locate_dng_previews, DngPreview, PreviewLocation};
+pub use dng::PreviewLocation;
 pub use exif_summary::{exif_summary, orientation_of};
+pub use raw::{locate_previews, raw_preview, RawPreview};
 pub use thumb::{embedded_thumbnail, render_jpeg};
 
 /// Long edge (px) of grid thumbnails produced by the media pipeline.

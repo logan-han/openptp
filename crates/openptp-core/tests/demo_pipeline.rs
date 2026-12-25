@@ -9,7 +9,7 @@ use openptp_core::camera::discovery::{demo_summary, open_camera};
 use openptp_core::camera::{Camera, OpenOptions};
 use openptp_core::catalog::build_items;
 use openptp_core::imaging::{
-    crop_image, dng_preview, embedded_thumbnail, exif_summary, locate_dng_previews, orientation_of,
+    crop_image, embedded_thumbnail, exif_summary, locate_previews, orientation_of, raw_preview,
     render_jpeg, CropParams, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE,
 };
 use openptp_core::model::{
@@ -146,7 +146,7 @@ async fn demo_camera_from_discovery_to_crop() {
 
     // DNG preview without downloading the RAW: locate it in the head, fetch just that range.
     let dng_head = camera.read_range(dng.handle, 0, DNG_HEAD).await.unwrap();
-    let (locations, orientation) = locate_dng_previews(&dng_head);
+    let (locations, orientation) = locate_previews(&dng_head);
     assert_eq!(
         orientation, 6,
         "the orientation lives in the DNG, not its preview"
@@ -177,7 +177,7 @@ async fn demo_camera_from_discovery_to_crop() {
 
     // The whole DNG gives the same preview.
     let dng_bytes = download(camera, dng).await;
-    let full = dng_preview(&dng_bytes).expect("DNG preview");
+    let full = raw_preview(&dng_bytes).expect("DNG preview");
     assert_eq!(full.orientation, 6);
     assert_eq!((full.width, full.height), (largest.width, largest.height));
 

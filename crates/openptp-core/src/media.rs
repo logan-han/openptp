@@ -3,24 +3,25 @@
 //! Thumbnail pipeline (cheapest first):
 //! 1. Cache hit.
 //! 2. If the camera can read ranges: read the head of the file once (128 KiB of a JPEG,
-//!    256 KiB of a DNG or other TIFF-based RAW file); take EXIF orientation + summary and the
-//!    crop source size from it (store `Meta`), and the embedded EXIF/DNG thumbnail.
+//!    256 KiB of a RAW file); take EXIF orientation + summary and the crop source size from it
+//!    (store `Meta`), and the embedded thumbnail.
 //! 3. Else / no embedded thumbnail: `Camera::camera_thumbnail` (PTP GetThumb).
 //! 4. Else, for previewable formats: the full preview path, downscaled.
 //!
 //! The result is oriented and re-encoded (`imaging::render_jpeg`, `THUMB_MAX_EDGE`).
 //!
 //! Preview: JPEG/PNG = original (downloaded into the cache as `Original`, reused by
-//! transfers and crops) rendered oriented at `PREVIEW_MAX_EDGE`; DNG = largest embedded
-//! preview with the DNG's orientation. Other formats: `Err(Unsupported)`.
+//! transfers and crops) rendered oriented at `PREVIEW_MAX_EDGE`; RAW = largest embedded
+//! preview with the RAW file's orientation. Other formats: `Err(Unsupported)`.
 //!
 //! Details:
-//! - The head is only read for formats that can carry EXIF (JPEG, DNG and TIFF-based RAW,
-//!   TIFF), and for PNG metadata (its size). When the original is already cached, its head
-//!   is read from disk instead.
-//! - A DNG preview is found from the first 256 KiB (the IFDs) and only the largest preview's
-//!   bytes are fetched with ranged reads. The whole file is downloaded instead when the camera
-//!   can't read ranges or the located preview doesn't decode.
+//! - The head is only read for formats that can carry EXIF (JPEG, RAW and TIFF), and for PNG
+//!   metadata (its size). When the original is already cached, its head is read from disk
+//!   instead.
+//! - A RAW file's preview is found from its first 256 KiB, or its first 1 MiB when those don't
+//!   say, and only the largest preview's bytes are fetched with ranged reads. The whole file is
+//!   downloaded instead when the camera can't read ranges, nothing says where a preview is, or
+//!   the located one doesn't decode.
 //! - When nothing can produce a thumbnail (a video without a camera thumbnail), that is
 //!   remembered for the rest of the run so the camera isn't asked again on every scroll.
 //! - Image decoding and encoding runs on the blocking thread pool.
@@ -46,19 +47,20 @@ use crate::cache::{Cache, CacheKind, InFlight};
 use crate::camera::Camera;
 use crate::cancel::CancelToken;
 use crate::error::{CoreError, CoreResult, ErrorKind};
-use crate::imaging::{self, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE};
+use crate::imaging::{self, PreviewLocation, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE};
 use crate::model::{CameraFile, ExifSummary, FileFormat, ItemMetadata};
 
 /// Bytes read from the start of a JPEG for its EXIF, orientation and embedded thumbnail, which
 /// live in its first segments.
 const JPEG_HEAD_LEN: u32 = 128 * 1024;
-/// The same for TIFF-based RAW files (DNG, PEF, ...), whose IFD0 thumbnail can be large: the
+/// The same for RAW files, whose IFD0 thumbnail can be large: the
 /// Ricoh GR's DNGs keep a 256x171 RGB one of about 131 KB after their IFDs.
 const RAW_HEAD_LEN: u32 = 256 * 1024;
 /// A PNG's size is in its IHDR chunk, straight after the signature.
 const PNG_HEAD_LEN: u32 = 64;
-/// Bytes read from the start of a DNG to find its previews; its IFDs come first.
-const DNG_HEAD_LEN: u32 = 256 * 1024;
+/// Bytes read from the start of a RAW file to find its previews. The first is enough for most;
+/// some keep what points at their previews further in.
+const PREVIEW_HEAD_LENS: [u32; 2] = [256 * 1024, 1024 * 1024];
 const THUMB_QUALITY: u8 = 82;
 const PREVIEW_QUALITY: u8 = 88;
 /// An embedded preview larger than this is implausible: the tags are wrong, so the whole
@@ -446,8 +448,8 @@ impl MediaService {
         key: &str,
         file: &CameraFile,
     ) -> CoreResult<Vec<u8>> {
-        if file.format == FileFormat::Dng {
-            return self.make_dng_preview(cam, key, file).await;
+        if file.format.is_raw() {
+            return self.make_raw_preview(cam, key, file).await;
         }
         let path = self.original(cam, file, &CancelToken::new()).await?;
         let format = file.format;
@@ -464,91 +466,117 @@ impl MediaService {
         .await?
     }
 
-    async fn make_dng_preview(
+    async fn make_raw_preview(
         &self,
         cam: &dyn Camera,
         key: &str,
         file: &CameraFile,
     ) -> CoreResult<Vec<u8>> {
-        if self.cache.complete_original(key, file).await.is_none() {
-            if let Some(jpeg) = self.dng_preview_by_range(cam, file).await? {
-                return Ok(jpeg);
+        let render = |found: StoredPreview| {
+            blocking(move || {
+                imaging::render_jpeg(
+                    &found.jpeg,
+                    found.orientation,
+                    PREVIEW_MAX_EDGE,
+                    PREVIEW_QUALITY,
+                )
+            })
+        };
+        if let Some(found) = self.raw_preview_by_range(cam, key, file).await? {
+            match render(found).await? {
+                Ok(jpeg) => return Ok(jpeg),
+                Err(err) => debug!(
+                    file = %file.filename,
+                    error = %err,
+                    detail = ?err.detail,
+                    "the located preview didn't decode; reading the whole file"
+                ),
             }
         }
-        let path = self.original(cam, file, &CancelToken::new()).await?;
-        blocking(move || {
-            let bytes = std::fs::read(&path)
-                .map_err(|err| fsutil::local_error(LocalOp::Read, &path, &err))?;
-            let preview = imaging::dng_preview(&bytes).ok_or_else(|| {
-                CoreError::unsupported("This RAW file has no preview OpenPTP can show.")
-                    .with_detail("no decodable JPEG preview in the DNG")
-            })?;
-            imaging::render_jpeg(
-                &preview.jpeg,
-                preview.orientation,
-                PREVIEW_MAX_EDGE,
-                PREVIEW_QUALITY,
-            )
-        })
-        .await?
+        render(self.raw_preview_from_original(cam, file).await?).await?
     }
 
-    /// The DNG's largest embedded preview, located from the head of the file and fetched on
-    /// its own, so a 40 MB RAW file shows after reading a few hundred KB. `None` when the
-    /// whole file is needed instead.
-    async fn dng_preview_by_range(
+    /// The largest preview inside a RAW file, located from the head of the file and fetched on
+    /// its own, so a 40 MB file shows after reading a few hundred KB. `None` when the whole file
+    /// is needed instead, or is in the cache already.
+    async fn raw_preview_by_range(
+        &self,
+        cam: &dyn Camera,
+        key: &str,
+        file: &CameraFile,
+    ) -> CoreResult<Option<StoredPreview>> {
+        if self.cache.complete_original(key, file).await.is_some() {
+            return Ok(None);
+        }
+        for len in PREVIEW_HEAD_LENS {
+            let Some(head) = read_range_or_none(cam, file, 0, len).await? else {
+                return Ok(None);
+            };
+            let whole = (head.len() as u64) < u64::from(len);
+            let (head, located) = blocking(move || {
+                let (locations, orientation) = imaging::locate_previews(&head);
+                let largest = locations.first().copied();
+                (head, largest.map(|location| (location, orientation)))
+            })
+            .await?;
+            if let Some((location, orientation)) = located {
+                let jpeg = self.fetch_preview(cam, file, head, location).await?;
+                return Ok(jpeg.map(|jpeg| StoredPreview { jpeg, orientation }));
+            }
+            if whole {
+                break;
+            }
+        }
+        debug!(file = %file.filename, "the start of the RAW file doesn't say where its preview is");
+        Ok(None)
+    }
+
+    /// The bytes of a preview at `location`, from the `head` already read or the camera. `None`
+    /// when the location can't be right.
+    async fn fetch_preview(
         &self,
         cam: &dyn Camera,
         file: &CameraFile,
+        head: Vec<u8>,
+        location: PreviewLocation,
     ) -> CoreResult<Option<Vec<u8>>> {
-        let Some(head) = read_range_or_none(cam, file, 0, DNG_HEAD_LEN).await? else {
-            return Ok(None);
-        };
-        let (head, located) = blocking(move || {
-            let (locations, orientation) = imaging::locate_dng_previews(&head);
-            let largest = locations.first().copied();
-            (head, largest.map(|location| (location, orientation)))
-        })
-        .await?;
-        let Some((location, orientation)) = located else {
-            debug!(file = %file.filename, "no preview located in the head of the DNG");
-            return Ok(None);
-        };
         let end = location.offset.saturating_add(location.length);
         if location.length > MAX_PREVIEW_SPAN || (file.size > 0 && end > file.size) {
             debug!(
                 file = %file.filename,
                 offset = location.offset,
                 length = location.length,
-                "the DNG's preview tags don't fit the file"
+                "the RAW file's preview tags don't fit the file"
             );
             return Ok(None);
         }
-        let stream = if end <= head.len() as u64 {
+        if end <= head.len() as u64 {
             // Both ends are within the head, which is far below usize::MAX.
-            head[location.offset as usize..end as usize].to_vec()
-        } else {
-            match read_span(cam, file, location.offset, location.length).await? {
-                Some(stream) => stream,
-                None => return Ok(None),
-            }
-        };
-        let rendered = blocking(move || {
-            imaging::render_jpeg(&stream, orientation, PREVIEW_MAX_EDGE, PREVIEW_QUALITY)
-        })
-        .await?;
-        match rendered {
-            Ok(jpeg) => Ok(Some(jpeg)),
-            Err(err) => {
-                debug!(
-                    file = %file.filename,
-                    error = %err,
-                    detail = ?err.detail,
-                    "the located DNG preview didn't decode; reading the whole file"
-                );
-                Ok(None)
-            }
+            return Ok(Some(head[location.offset as usize..end as usize].to_vec()));
         }
+        read_span(cam, file, location.offset, location.length).await
+    }
+
+    /// The largest preview inside a RAW file, from the whole file.
+    async fn raw_preview_from_original(
+        &self,
+        cam: &dyn Camera,
+        file: &CameraFile,
+    ) -> CoreResult<StoredPreview> {
+        let path = self.original(cam, file, &CancelToken::new()).await?;
+        blocking(move || {
+            let bytes = std::fs::read(&path)
+                .map_err(|err| fsutil::local_error(LocalOp::Read, &path, &err))?;
+            let found = imaging::raw_preview(&bytes).ok_or_else(|| {
+                CoreError::unsupported("This RAW file has no preview OpenPTP can show.")
+                    .with_detail("no decodable JPEG preview in the RAW file")
+            })?;
+            Ok(StoredPreview {
+                jpeg: found.jpeg,
+                orientation: found.orientation,
+            })
+        })
+        .await?
     }
 
     /// The first `len` bytes of the file: from the cached original when there is one, else a
@@ -676,6 +704,12 @@ fn head_len(format: FileFormat) -> u32 {
         FileFormat::Png => PNG_HEAD_LEN,
         _ => RAW_HEAD_LEN,
     }
+}
+
+/// A preview as a RAW file stores it, and how to turn it upright.
+struct StoredPreview {
+    jpeg: Vec<u8>,
+    orientation: u16,
 }
 
 /// What the head of a file says for the info panel and the crop editor.

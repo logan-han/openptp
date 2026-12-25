@@ -52,6 +52,7 @@ pub(crate) mod tag {
     pub const OFFSET_TIME_DIGITIZED: u16 = 0x9012;
     pub const EXPOSURE_BIAS: u16 = 0x9204;
     pub const FOCAL_LENGTH: u16 = 0x920A;
+    pub const MAKER_NOTE: u16 = 0x927C;
     pub const COLOR_SPACE: u16 = 0xA001;
     pub const PIXEL_X_DIMENSION: u16 = 0xA002;
     pub const PIXEL_Y_DIMENSION: u16 = 0xA003;
@@ -59,6 +60,8 @@ pub(crate) mod tag {
     pub const LENS_MAKE: u16 = 0xA433;
     pub const LENS_MODEL: u16 = 0xA434;
     pub const DNG_VERSION: u16 = 0xC612;
+    /// How a CR2's raw data is cut into slices. Only the IFD of the raw data has it.
+    pub const CR2_SLICES: u16 = 0xC640;
     pub const DNG_BACKWARD_VERSION: u16 = 0xC613;
     pub const UNIQUE_CAMERA_MODEL: u16 = 0xC614;
     pub const WHITE_LEVEL: u16 = 0xC61D;
@@ -203,6 +206,12 @@ impl<'a> Tiff<'a> {
         }
         let ifd0 = tiff.read_u32(4)?;
         Some(Tiff { ifd0, ..tiff })
+    }
+
+    /// A TIFF structure without a header of its own, as some maker notes are: offsets count from
+    /// the start of `data`, and the first IFD is at `ifd0`.
+    pub(crate) fn at(data: &'a [u8], order: ByteOrder, ifd0: u32) -> Tiff<'a> {
+        Tiff { data, order, ifd0 }
     }
 
     pub(crate) fn data(&self) -> &'a [u8] {

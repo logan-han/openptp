@@ -1,5 +1,5 @@
 //! MediaService against a MockCamera: thumbnails (head, camera thumbnail, preview fallback),
-//! previews (JPEG, PNG, DNG by ranged reads and by full download), originals (shared,
+//! previews (JPEG, PNG, RAW by ranged reads and by full download), originals (shared,
 //! size-checked, cancellable) and metadata.
 
 mod imaging_support;
@@ -12,12 +12,10 @@ use std::time::Duration;
 
 use openptp_core::camera::mock::MockOptions;
 use openptp_core::imaging::fixtures::{
-    synthetic_dng, synthetic_dng_with, synthetic_jpeg, synthetic_png, DngFixtureOptions,
-    FixtureExif,
+    synthetic_dng, synthetic_dng_with, synthetic_jpeg, synthetic_png, synthetic_raw,
+    DngFixtureOptions, FixtureExif, RawKind,
 };
-use openptp_core::imaging::{
-    locate_dng_previews, orientation_of, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE,
-};
+use openptp_core::imaging::{locate_previews, orientation_of, PREVIEW_MAX_EDGE, THUMB_MAX_EDGE};
 use openptp_core::media::MediaService;
 use openptp_core::model::FileFormat;
 use openptp_core::{CancelToken, ErrorKind};
@@ -356,7 +354,7 @@ async fn png_previews_are_jpegs() {
 async fn dng_previews_read_only_the_preview() {
     let f = fixture(MockOptions::default());
     // The fixture's preview lies beyond the 256 KiB head, as in real files.
-    let (locations, _) = locate_dng_previews(&f.dng[..DNG_HEAD]);
+    let (locations, _) = locate_previews(&f.dng[..DNG_HEAD]);
     let largest = locations.first().expect("a tagged preview");
     assert!(largest.offset + largest.length > DNG_HEAD as u64);
 
@@ -403,6 +401,100 @@ async fn dng_previews_that_dont_decode_fall_back_to_the_whole_file() {
         f.cam.calls.downloads(),
         1,
         "the junk preview sent it to the full file"
+    );
+}
+
+/// A TIFF file whose first IFD comes `ifd_at` bytes in and points at `preview`, which follows it.
+fn tiff_with_a_late_ifd(preview: &[u8], ifd_at: usize) -> Vec<u8> {
+    let u32_of = |n: usize| u32::try_from(n).unwrap().to_le_bytes();
+    let entries = [
+        (0x0103u16, 3u16, 6usize),
+        (0x0111, 4, ifd_at + 100),
+        (0x0112, 3, 8),
+        (0x0117, 4, preview.len()),
+    ];
+    let mut out = b"II*\0".to_vec();
+    out.extend_from_slice(&u32_of(ifd_at));
+    out.resize(ifd_at, 0x55);
+    out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+    for (tag, kind, value) in entries {
+        out.extend_from_slice(&tag.to_le_bytes());
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&u32_of(1));
+        out.extend_from_slice(&u32_of(value));
+    }
+    out.resize(ifd_at + 100, 0);
+    out.extend_from_slice(preview);
+    out
+}
+
+/// A camera with one RAW file on it.
+fn one_raw(name: &str, bytes: Vec<u8>) -> (tempfile::TempDir, Arc<Probe>, Arc<MediaService>) {
+    let tmp = tempfile::tempdir().unwrap();
+    let cam = camera(
+        &tmp.path().join("camera"),
+        vec![(name.to_owned(), bytes)],
+        MockOptions::default(),
+    );
+    let media = media(&tmp.path().join("cache"));
+    (tmp, cam, media)
+}
+
+#[tokio::test]
+async fn every_raw_kind_shows_its_preview_without_a_download() {
+    for kind in RawKind::ALL {
+        let name = format!("SD card/DCIM/100MEDIA/IMG_0001.{}", kind.extension());
+        let raw = synthetic_raw(kind, 2000, 1500, 3, &exif(8));
+        let (_tmp, cam, media) = one_raw(&name, raw.file);
+        let file = cam.file(&name);
+        assert_eq!(file.format, FileFormat::Raw, "{kind:?}");
+
+        let thumb = media.thumbnail(cam.as_ref(), &file).await.unwrap();
+        let (width, height) = size(&thumb.expect("a thumbnail"));
+        assert!(height > width, "{kind:?}: the tile is upright");
+        assert_eq!(cam.calls.reads(), 1, "{kind:?}: one head read");
+
+        let preview = media.preview(cam.as_ref(), &file).await.unwrap();
+        let img = decode_rgb(&preview);
+        assert_eq!((img.width(), img.height()), (1500, 2000), "{kind:?}");
+        assert_eq!(markers(&img), expected_markers(8, 0, false), "{kind:?}");
+        assert_eq!(cam.calls.reads(), 3, "{kind:?}: then the head, the preview");
+        assert_eq!(cam.calls.downloads(), 0, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_preview_the_first_read_misses_is_found_by_a_longer_one() {
+    const NAME: &str = "SD card/DCIM/100MEDIA/IMG_0001.NEF";
+    let preview = synthetic_jpeg(1200, 900, 3, &exif(1));
+    let (_tmp, cam, media) = one_raw(NAME, tiff_with_a_late_ifd(&preview, 400_000));
+    let shown = media.preview(cam.as_ref(), &cam.file(NAME)).await.unwrap();
+    let img = decode_rgb(&shown);
+    assert_eq!((img.width(), img.height()), (900, 1200));
+    assert_eq!(markers(&img), expected_markers(8, 0, false));
+    assert_eq!(cam.calls.downloads(), 0);
+}
+
+#[tokio::test]
+async fn a_raw_file_that_says_nothing_is_searched_once_it_is_downloaded() {
+    const NAME: &str = "SD card/DCIM/100MEDIA/IMG_0001.X3F";
+    let mut file = b"FOVb".to_vec();
+    file.extend_from_slice(&bytes(1_200_000, 7));
+    file.extend_from_slice(&synthetic_jpeg(800, 600, 3, &exif(6)));
+    let (_tmp, cam, media) = one_raw(NAME, file);
+    let shown = media.preview(cam.as_ref(), &cam.file(NAME)).await.unwrap();
+    assert_eq!(size(&shown), (600, 800), "as the JPEG's own EXIF says");
+    assert_eq!(cam.calls.downloads(), 1);
+
+    let (_tmp, cam, media) = one_raw(NAME, bytes(5000, 7));
+    let err = media
+        .preview(cam.as_ref(), &cam.file(NAME))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+    assert_eq!(
+        err.message,
+        "This RAW file has no preview OpenPTP can show."
     );
 }
 

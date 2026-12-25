@@ -1,43 +1,35 @@
 //! Reading EXIF for the info panel and for orientation.
 
 use super::jpeg_meta;
-use super::tiff::{tag, Ifd, Tiff};
+use super::raw::{self, ExifBlock};
+use super::tiff::{tag, ByteOrder, Entry, Ifd, Tiff};
 use crate::model::ExifSummary;
 
-/// EXIF summary from a JPEG (APP1 Exif) or TIFF/DNG file. Works on a *prefix* of the file
-/// (the media pipeline only reads the first ~128 KiB): tags whose data lies beyond the
-/// buffer are skipped. `None` when there is no readable EXIF.
+/// EXIF summary from a JPEG (APP1 Exif), a TIFF/DNG or any other RAW file. Works on a *prefix*
+/// of the file (the media pipeline only reads the first ~128 KiB): tags whose data lies beyond
+/// the buffer are skipped. `None` when there is no readable EXIF.
 ///
 /// Width and height are the stored pixel size (before orientation): a JPEG's frame size when
 /// the prefix reaches it, else PixelXDimension/PixelYDimension; for TIFF/DNG the EXIF
-/// dimensions, else the full-resolution image (DNG DefaultCropSize when present). EXIF tags
-/// are looked up in the EXIF IFD first and then IFD0, where some DNG writers put them.
+/// dimensions, else the full-resolution image (DNG DefaultCropSize when present). A RAW file
+/// that only gives the size of a preview inside it has none. EXIF tags are looked up in the EXIF
+/// IFD first and then IFD0, where some DNG writers put them.
 pub fn exif_summary(bytes: &[u8]) -> Option<ExifSummary> {
-    let (tiff_block, frame) = if jpeg_meta::is_jpeg(bytes) {
-        (jpeg_meta::exif_tiff(bytes)?, jpeg_meta::frame_info(bytes))
-    } else {
-        (bytes, None)
-    };
-    let tiff = Tiff::parse(tiff_block)?;
-    let ifd0 = tiff.ifd(tiff.ifd0_offset())?;
-    let exif = tiff.child(&ifd0, tag::EXIF_IFD);
-    let r = Reader {
-        tiff: &tiff,
-        ifd0: &ifd0,
-        exif: exif.as_ref(),
-    };
-
-    let exif_size = r
-        .uint(tag::PIXEL_X_DIMENSION)
-        .zip(r.uint(tag::PIXEL_Y_DIMENSION))
-        .filter(|(w, h)| *w > 0 && *h > 0);
-    let size = if jpeg_meta::is_jpeg(bytes) {
-        frame
+    let r = Reader::new(bytes)?;
+    let jpeg = jpeg_meta::is_jpeg(bytes);
+    let exif_size = r.own_size();
+    let size = if jpeg {
+        jpeg_meta::frame_info(bytes)
             .map(|f| (f.width, f.height))
             .filter(|(w, h)| *w > 0 && *h > 0)
             .or(exif_size)
     } else {
-        exif_size.or_else(|| main_image_size(&tiff))
+        exif_size.or_else(|| {
+            r.blocks
+                .iter()
+                .filter(|b| !b.of_preview)
+                .find_map(|b| main_image_size(&b.tiff))
+        })
     };
 
     let summary = ExifSummary {
@@ -49,69 +41,129 @@ pub fn exif_summary(bytes: &[u8]) -> Option<ExifSummary> {
         f_number: r.positive(tag::F_NUMBER).map(|v| v as f32),
         exposure_time: r
             .entry(tag::EXPOSURE_TIME)
-            .and_then(|e| tiff.rational(&e, 0))
+            .and_then(|(tiff, e)| tiff.rational(&e, 0))
             .and_then(|(n, d)| format_exposure(n, d)),
         iso: iso(&r),
         exposure_bias: r
             .entry(tag::EXPOSURE_BIAS)
-            .and_then(|e| tiff.real(&e))
+            .and_then(|(tiff, e)| tiff.real(&e))
             .map(|v| v as f32),
         captured_at: captured_at(&r),
         width: size.map(|s| s.0),
         height: size.map(|s| s.1),
-        orientation: tiff
-            .first_uint(&ifd0, tag::ORIENTATION)
-            .and_then(valid_orientation),
+        orientation: r.orientation(),
     };
     (summary != ExifSummary::default()).then_some(summary)
 }
 
-/// EXIF orientation (1..=8) of a JPEG or TIFF/DNG prefix; `None` when absent or invalid.
+/// EXIF orientation (1..=8) of a JPEG, TIFF/DNG or other RAW file, or the start of one; `None`
+/// when absent or invalid.
 pub fn orientation_of(bytes: &[u8]) -> Option<u16> {
-    let tiff_block = if jpeg_meta::is_jpeg(bytes) {
-        jpeg_meta::exif_tiff(bytes)?
-    } else {
-        bytes
-    };
-    let tiff = Tiff::parse(tiff_block)?;
-    let ifd0 = tiff.ifd(tiff.ifd0_offset())?;
-    tiff.first_uint(&ifd0, tag::ORIENTATION)
-        .and_then(valid_orientation)
+    Reader::new(bytes)?.orientation()
 }
 
 pub(crate) fn valid_orientation(v: u32) -> Option<u16> {
     u16::try_from(v).ok().filter(|v| (1..=8).contains(v))
 }
 
-/// Looks tags up in the EXIF IFD, then IFD0.
-struct Reader<'a> {
-    tiff: &'a Tiff<'a>,
-    ifd0: &'a Ifd,
-    exif: Option<&'a Ifd>,
+/// One TIFF block with the two IFDs that hold EXIF.
+struct Block<'a> {
+    tiff: Tiff<'a>,
+    ifd0: Ifd,
+    exif: Option<Ifd>,
+    of_preview: bool,
 }
 
-impl Reader<'_> {
-    fn entry(&self, tag: u16) -> Option<super::tiff::Entry> {
-        self.exif
-            .and_then(|i| i.find(tag))
-            .or_else(|| self.ifd0.find(tag))
+/// Looks tags up in the EXIF IFD, then IFD0, of each place a file keeps EXIF.
+pub(crate) struct Reader<'a> {
+    blocks: Vec<Block<'a>>,
+}
+
+impl<'a> Reader<'a> {
+    /// `None` when nothing in `bytes` can hold EXIF.
+    pub(crate) fn new(bytes: &'a [u8]) -> Option<Reader<'a>> {
+        let blocks: Vec<Block> = raw::exif_blocks(bytes)
+            .into_iter()
+            .filter_map(|ExifBlock { tiff, of_preview }| {
+                let ifd0 = tiff.ifd(tiff.ifd0_offset())?;
+                let exif = tiff.child(&ifd0, tag::EXIF_IFD);
+                Some(Block {
+                    tiff,
+                    ifd0,
+                    exif,
+                    of_preview,
+                })
+            })
+            .collect();
+        (!blocks.is_empty()).then_some(Reader { blocks })
+    }
+
+    /// The entry and the block its value is in.
+    pub(crate) fn entry(&self, tag: u16) -> Option<(&Tiff<'a>, Entry)> {
+        self.blocks.iter().find_map(|b| {
+            b.exif
+                .as_ref()
+                .and_then(|i| i.find(tag))
+                .or_else(|| b.ifd0.find(tag))
+                .map(|e| (&b.tiff, e))
+        })
+    }
+
+    /// The same for a tag that belongs in IFD0.
+    pub(crate) fn ifd0_entry(&self, tag: u16) -> Option<(&Tiff<'a>, Entry)> {
+        self.blocks
+            .iter()
+            .find_map(|b| b.ifd0.find(tag).map(|e| (&b.tiff, e)))
+    }
+
+    /// The byte order the file itself uses.
+    pub(crate) fn order(&self) -> ByteOrder {
+        self.blocks
+            .first()
+            .map_or(ByteOrder::Little, |b| b.tiff.order())
+    }
+
+    fn orientation(&self) -> Option<u16> {
+        self.blocks.iter().find_map(|b| {
+            b.tiff
+                .first_uint(&b.ifd0, tag::ORIENTATION)
+                .and_then(valid_orientation)
+        })
+    }
+
+    /// PixelXDimension and PixelYDimension, unless they are a preview's.
+    fn own_size(&self) -> Option<(u32, u32)> {
+        self.blocks
+            .iter()
+            .filter(|b| !b.of_preview)
+            .find_map(|b| {
+                let uint = |t: u16| {
+                    b.exif
+                        .as_ref()
+                        .and_then(|i| i.find(t))
+                        .or_else(|| b.ifd0.find(t))
+                        .and_then(|e| b.tiff.uint(&e, 0))
+                };
+                uint(tag::PIXEL_X_DIMENSION).zip(uint(tag::PIXEL_Y_DIMENSION))
+            })
+            .filter(|(w, h)| *w > 0 && *h > 0)
     }
 
     fn uint(&self, tag: u16) -> Option<u32> {
-        self.entry(tag).and_then(|e| self.tiff.uint(&e, 0))
+        self.entry(tag).and_then(|(tiff, e)| tiff.uint(&e, 0))
     }
 
     fn ascii(&self, tag: u16) -> Option<String> {
-        self.entry(tag).and_then(|e| self.tiff.ascii(&e))
+        self.entry(tag).and_then(|(tiff, e)| tiff.ascii(&e))
     }
 
     fn ifd0_ascii(&self, tag: u16) -> Option<String> {
-        self.ifd0.find(tag).and_then(|e| self.tiff.ascii(&e))
+        self.ifd0_entry(tag).and_then(|(tiff, e)| tiff.ascii(&e))
     }
 
     fn positive(&self, tag: u16) -> Option<f64> {
         self.entry(tag)
-            .and_then(|e| self.tiff.real(&e))
+            .and_then(|(tiff, e)| tiff.real(&e))
             .filter(|v| *v > 0.0)
     }
 }

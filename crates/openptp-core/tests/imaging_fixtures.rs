@@ -9,7 +9,7 @@ use openptp_core::imaging::fixtures::{
     synthetic_dng, synthetic_dng_with, synthetic_jpeg, synthetic_jpeg_with, synthetic_png,
     DngFixtureOptions, FixtureExif, JpegFixtureOptions,
 };
-use openptp_core::imaging::{dng_preview, locate_dng_previews};
+use openptp_core::imaging::{locate_previews, raw_preview};
 
 #[test]
 fn jpeg_has_the_requested_size_and_corner_markers() {
@@ -253,13 +253,13 @@ fn dng_is_a_valid_tiff_with_the_documented_structure() {
     );
 
     // The preview is stored byte for byte, after everything else.
-    let found = dng_preview(&dng).unwrap();
+    let found = raw_preview(&dng).unwrap();
     assert_eq!(found.jpeg, preview);
     assert_eq!(
         (found.width, found.height, found.orientation),
         (800, 533, 8)
     );
-    let (locations, orientation) = locate_dng_previews(&dng);
+    let (locations, orientation) = locate_previews(&dng);
     assert_eq!(orientation, 8);
     assert_eq!(locations.len(), 1);
     assert_eq!(locations[0].offset as usize + preview.len(), dng.len());
@@ -290,7 +290,7 @@ fn dng_options_change_byte_order_and_add_previews() {
         kamadak_ascii(&exif, Tag::LensModel).as_deref(),
         Some("Fixture Lens")
     );
-    let (locations, _) = locate_dng_previews(&dng);
+    let (locations, _) = locate_previews(&dng);
     assert_eq!(locations.len(), 2);
     assert_eq!((locations[0].width, locations[0].height), (640, 480));
     assert_eq!((locations[1].width, locations[1].height), (160, 120));

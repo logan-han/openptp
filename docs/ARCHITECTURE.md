@@ -30,7 +30,7 @@ crates/openptp-core/src/
   camera/discovery.rs list_cameras, open_camera, watch_cameras (hotplug)
   camera/release.rs   free one camera from this user's ptpcamerad (macOS) / gvfs or KIO (Linux)
   catalog.rs          files -> grid items (RAW+JPEG pairing, sorting), all at once or streamed
-  imaging/            pure byte-in/byte-out image code: crop, EXIF, DNG previews, thumbs, fixtures
+  imaging/            pure byte-in/byte-out image code: crop, EXIF, RAW previews, thumbs, fixtures
   cache.rs            on-disk cache (thumbs, previews, metadata, originals, saved listings)
   media.rs            MediaService: thumbnail/preview/original/metadata pipelines
   history.rs          which files were copied from each camera before
@@ -106,12 +106,23 @@ What every camera gets, whatever its make. The [device notes](#device-notes-rico
 - **Hotplug**: a camera that has just appeared on USB is reported to the UI (and so connected automatically) only once it has stayed for 1.5 s with no camera coming or going meanwhile. Cameras plugged in before OpenPTP first looked, and the connected one, are never held back.
 - **Root objects**: cameras give the ParentObject of a root object as `0`, `0xFFFFFFFF`, the storage id or the object's own handle. The walk normalises all of them to `0`.
 - **Storages**: storage ids with an empty low half (an empty card slot) are skipped. A store's kind comes from StorageType alone, and its label from the card type its description names, word by word: "CFexpress card", "XQD card", "CFast card", "CF card", "microSD card" or "SD card" ("SSD" is not an SD card). Otherwise a removable store is a "Memory card". A fixed one is "Internal memory" ("Internal SSD" when its description says SSD), unless its description names something else, which is then its label. Labels that repeat are numbered in storage id order, such as "SD card (slot 1)" and "SD card (slot 2)", and one that still repeats gets its storage id. A store that holds no photos (a read-only licence store, say) has `is_media: false` and stays hidden unless `Settings::show_hidden_storages`.
-- **Thumbnails**: read the head of the file first (128 KiB of a JPEG, 256 KiB of a DNG or other TIFF-based RAW file) for EXIF and an embedded thumbnail, and only then ask the camera for GetThumb.
+- **Thumbnails**: read the head of the file first (128 KiB of a JPEG, 256 KiB of a RAW file) for EXIF and an embedded thumbnail, and only then ask the camera for GetThumb.
+- **RAW previews**: OpenPTP doesn't develop RAW files; it shows and crops the largest JPEG the camera saved inside them. `imaging::locate_previews` finds it from the first 256 KiB (or the first 1 MiB when those don't say), and only that JPEG is read from the camera. The whole file is downloaded when the camera can't read ranges, when nothing says where a preview is (it is then searched for one), or when the located one doesn't decode. See [RAW files](#raw-files) for where each kind keeps it.
 - **Stuck sessions**: if a host process died mid data phase, the camera can keep pushing the rest, and every reply is one transaction late. `mtp-rs` drains leftover data on OpenSession (#43). If a session still won't open, OpenPTP sends the Still Image class Device Reset request (0x66), resets the USB port and tries once more.
 - **Finding the camera again after a reset**: OpenPTP lists cameras before the reset. Afterwards it accepts only a device with the same serial when the camera has one; without a serial, one with the same id (the same place on the bus), or the only device of the same model that wasn't listed before. Anything else isn't taken for the camera, and OpenPTP keeps looking until it gives up.
 - **Data phases of a multiple of 64 KiB**: a camera ends a bulk transfer whose length is a multiple of the packet size with a zero-length packet. `mtp-rs` 0.37's buffered receive (`execute_with_receive`, behind `get_partial_object`, `get_partial_object_64`, `get_thumb` and `get_object_handles`) reads 64 KiB at a time and fails with "Empty response" when that packet arrives as a read of its own, which happens every time a data container (header included, or the payload alone on a camera that sends the header in a transfer of its own) is an exact multiple of 64 KiB: the last window of a file whose size is 65,524 bytes past a multiple of 64 KiB, the head of a file of exactly 65,524 bytes, a listing of exactly 16,380 handles. Its streaming receive expects the packet, so partial reads, thumbnails and listings go through it (`camera/ptp/receive.rs`). GetObjectInfo stays buffered: its dataset is at most about 2.1 KB.
 - **Sizes of 4 GiB or more**: ObjectInfo's size field is 32 bits, so such a file reads 0xFFFFFFFF. OpenPTP asks for ObjectSize (0x9803) when the camera lists GetObjectPropValue; without it the file has no exact size (`CameraFile::exact_size`) and the data safety rules below apply. Partial read windows never cross the 4 GiB mark, so a 32-bit GetPartialObject offset never wraps.
 - **Cancelled by the camera**: a TransactionCancelled response fails that one file as a camera error ("The camera cancelled the transfer."); only the user's cancel stops a job.
+
+## RAW files
+
+Where each kind keeps its previews, its orientation and its EXIF (`imaging/raw.rs`, `imaging/dng.rs`). The preview itself often has no EXIF, so it is turned by what the file says.
+
+- **DNG, NEF, ARW, PEF, CR2 and most others** are TIFF: the previews are the JPEG-compressed images among IFD0, its chain, the SubIFDs and the EXIF IFD, and IFD0 has the orientation. A NEF gives no pixel sizes for its previews, so when one size is unknown they go by byte length. The raw data of a CR2 is a JPEG stream as well (lossless, which viewers don't decode); tag 0xC640, which only its IFD has, tells it apart.
+- **RW2 and RWL** are TIFF with 0x55 as the magic number. IFD0's tag 0x2E is a whole JPEG, which also has the exposure values IFD0 lacks.
+- **ORF** is TIFF with a magic number of its own. The preview's place is in the maker note (camera settings 0x2020, start 0x0101, length 0x0102), counted from where the note starts.
+- **RAF** starts with a fixed header: a big-endian offset at byte 84 and length at 88 of a complete JPEG, whose EXIF is the only EXIF.
+- **CR3** is made of boxes like an MP4 file. `moov` comes first and has the EXIF (`CMT1` is IFD0, `CMT2` the EXIF IFD), a thumbnail (`THMB`) and a track per picture; the one described as `JPEG` is the full-size preview, in `mdat`. A `uuid` box after `moov` has a smaller one (`PRVW`).
 
 ## Device notes: Ricoh GR IV
 

@@ -193,7 +193,8 @@ export interface ItemMetadata {
   exif: ExifSummary | null;
   /**
    * Size of the picture a crop is cut from, as displayed (after EXIF orientation): the image
-   * itself for JPEG and PNG, the largest embedded preview for DNG. Null when unknown.
+   * itself for JPEG and PNG, the largest embedded preview for a RAW file, which can be smaller
+   * than the RAW picture. Null when unknown.
    */
   cropSourceWidth: number | null;
   cropSourceHeight: number | null;

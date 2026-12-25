@@ -7,7 +7,11 @@
 //! orientation and crop mistakes visible. Generation is a few nanoseconds per pixel in
 //! release builds; JPEG encoding dominates.
 
+mod raw;
+
 use image::{DynamicImage, ImageEncoder, RgbImage};
+
+pub use self::raw::{synthetic_raw, RawFixture, RawKind};
 
 use super::raster::{self, ChromaSampling};
 use super::tiff::{tag, ByteOrder};

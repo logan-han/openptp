@@ -243,16 +243,16 @@ async fn demo_camera_end_to_end() {
         .iter()
         .find(|item| item.has_raw && !item.has_jpeg)
         .expect("a RAW-only shot");
-    let dng_preview = state
+    let raw_preview = state
         .image(MediaKind::Preview, session, raw_only.primary)
         .await
         .unwrap();
-    dimensions(&dng_preview);
+    dimensions(&raw_preview);
     let metadata = state.item_metadata(first).await.unwrap();
     assert_eq!(metadata.file.handle, first);
     assert!(metadata.exif.is_some());
     let raw_metadata = state.item_metadata(raw_only.primary).await.unwrap();
-    let (pw, ph) = dimensions(&dng_preview);
+    let (pw, ph) = dimensions(&raw_preview);
     assert_eq!(
         raw_metadata
             .crop_source_width

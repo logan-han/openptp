@@ -59,12 +59,15 @@ describe("media URLs", () => {
 });
 
 describe("what an item can do", () => {
-  it("previews and crops JPEG, DNG and PNG photos", () => {
+  it("previews and crops JPEG, PNG and RAW photos", () => {
     expect(isPreviewable(makeItem(1))).toBe(true);
     expect(isCroppable(makeItem(1))).toBe(true);
     expect(isPreviewable(makeRawOnlyItem(1))).toBe(true);
     expect(isCroppable(makeRawOnlyItem(1))).toBe(true);
-    expect(isCroppable(makeItem(1, { format: "png", filename: "IMG_1234.PNG" }))).toBe(true);
+    for (const [format, filename] of [["png", "IMG_1234.PNG"], ["raw", "IMG_1234.CR3"], ["raw", "IMG_1234.NEF"]] as const) {
+      expect(isPreviewable(makeItem(1, { format, filename }))).toBe(true);
+      expect(isCroppable(makeItem(1, { format, filename }))).toBe(true);
+    }
     const heif = makeItem(1, { format: "heif", filename: "IMG_1234.HEIC" });
     expect(isPreviewable(heif)).toBe(false);
     expect(isCroppable(heif)).toBe(false);

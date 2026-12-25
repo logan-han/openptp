@@ -15,7 +15,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 ## Features
 
 - **Browse** all of the camera's storage, memory cards and internal memory alike, in one fast grid. Photos show up newest first as the camera is read, so you can start on a big card straight away.
-- **Preview** photos full screen with their exposure details, DNG RAW files included.
+- **Preview** photos full screen with their exposure details, RAW files included.
 - **Move** photos to the computer: copy, verify, then delete from the camera. Or just **Copy**.
 - **Delete** bad shots on the camera without copying them first.
 - **Cull** as you go: flick through full screen, press S on each shot you don't want, then close the viewer and delete them together.
@@ -32,7 +32,7 @@ OpenPTP should work with any camera that has a USB Still Image (PTP) or MTP inte
 
 It was developed against the Ricoh GR IV and handles that camera's documented USB quirks (see the [device notes](docs/ARCHITECTURE.md#device-notes-ricoh-gr-iv)). On a real GR IV (firmware 1.20), browsing, previews and copying work; that camera only allows copying over USB, so it shows Copy only. Reports for any camera are welcome, whether it works or not: [fill in a camera report](https://github.com/logan-han/openptp/issues/new?template=camera-report.yml).
 
-Previews and crops work on JPEG, PNG and DNG files, and RAW+JPEG pairs use the JPEG. Other RAW formats (such as CR3, NEF and ARW) and HEIF show only a thumbnail.
+Previews and crops work on JPEG, PNG and RAW files, and RAW+JPEG pairs use the JPEG. A RAW file on its own (DNG, CR2, CR3, NEF, ARW, RAF, ORF, RW2, PEF and others) shows the JPEG the camera saves inside it, and is cropped from that; some cameras save a smaller one there than the RAW itself. HEIF files show only a thumbnail.
 
 ## Screenshots
 
