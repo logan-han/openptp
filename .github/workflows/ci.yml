@@ -1,6 +1,6 @@
-# Checks every push and pull request to main: the Rust and frontend checks and a macOS build.
-# Pushes to main and runs started by hand also build the Linux bundles and run the Linux
-# self-test. A run started by hand picks the macOS target, or leaves macOS out.
+# Checks every push and pull request to main: the Rust and frontend checks, and a macOS build with
+# the self-test run on it. Pushes to main and runs started by hand also build the Linux bundles and
+# run the Linux self-test. A run started by hand picks the macOS target, or leaves macOS out.
 name: CI
 
 on:
@@ -276,3 +276,27 @@ jobs:
           path: target/${{ env.MACOS_TARGET }}/release/bundle/dmg/*.dmg
           retention-days: 14
           if-no-files-found: error
+
+      # The self-test of the Linux job, on the app that was just built and in WKWebView. The runner
+      # is Apple silicon, so an app for Intel alone isn't run.
+      - name: Run the self-test
+        if: env.MACOS_TARGET != 'x86_64-apple-darwin'
+        timeout-minutes: 5
+        run: |
+          out=target/macos-selftest
+          mkdir -p "$out"
+          status=0
+          OPENPTP_SELFTEST="$out/report.json" \
+            "target/$MACOS_TARGET/release/bundle/macos/OpenPTP.app/Contents/MacOS/openptp" \
+            >"$out/selftest.log" 2>&1 || status=$?
+          node scripts/selftest-report.mjs "$out/report.json" || tail -n 60 "$out/selftest.log"
+          exit "$status"
+
+      - name: Upload the self-test report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: selftest-macos-${{ github.sha }}
+          path: target/macos-selftest/
+          retention-days: 14
+          if-no-files-found: ignore

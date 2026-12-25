@@ -26,6 +26,8 @@ set -euo pipefail
 readonly SCREEN="1280x1024x24"
 # The app's own watchdog ends a stuck run after 180 s; this catches an app that never starts.
 readonly RUN_LIMIT_S=300
+SCRIPTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+readonly SCRIPTS_DIR
 
 stage_start=0
 stage() {
@@ -52,24 +54,6 @@ build_app() {
   pnpm install --frozen-lockfile ${store_args[@]+"${store_args[@]}"}
   stage "Building a debug binary"
   pnpm tauri build --debug --no-bundle --ci
-}
-
-# Print the steps of a report and whether the run passed.
-print_report() {
-  # shellcheck disable=SC2016 # JavaScript template literals, not shell expansions.
-  node -e '
-    const report = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"));
-    const steps = report.steps ?? report.progress?.steps ?? [];
-    for (const step of steps) {
-      const mark = step.ok ? "PASS" : "FAIL";
-      const time = `${step.durationMs} ms`.padStart(9);
-      console.log(`  ${mark}  ${step.name.padEnd(26)}${time}${step.error ? `  ${step.error}` : ""}`);
-    }
-    if (report.progress?.running) console.log(`  still running: ${report.progress.running}`);
-    if (report.error) console.log(`  error: ${report.error}`);
-    for (const error of report.windowErrors ?? []) console.log(`  window: ${error}`);
-    console.log(`  ${report.ok ? "passed" : "FAILED"} after ${report.appElapsedMs ?? "?"} ms`);
-  ' "$1"
 }
 
 # Run `binary` in self-test mode on a virtual screen, writing the report to `report`.
@@ -103,7 +87,7 @@ run_selftest() {
   rm -rf "$runtime"
 
   if [[ -f "$report" ]]; then
-    print_report "$report"
+    node "${SCRIPTS_DIR}/selftest-report.mjs" "$report"
   else
     echo "error: the app wrote no report (exit status ${status}). Its output:" >&2
     tail -n 60 "$log" >&2 || true

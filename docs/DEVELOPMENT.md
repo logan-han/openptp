@@ -174,7 +174,7 @@ On an Apple silicon Mac with 10 cores (arm64 container, OrbStack), a cold run to
 
 - **Rust**: `cargo fmt --check`, clippy with warnings as errors, and the tests.
 - **Frontend**: type check, unit tests, build and the Playwright tests. The Playwright report is uploaded when they fail.
-- **macOS app**: a release build of the app and the disk image for Apple silicon, uploaded as a workflow artefact.
+- **macOS app**: a release build of the app and the disk image for Apple silicon, uploaded as a workflow artefact. The [self-test](#self-test) then runs on that app (not on one for Intel alone, as the runner is Apple silicon), and its report is uploaded as well.
 - **Linux bundles** (pushes to `main` and manual runs): .deb, .rpm and AppImage, uploaded as a workflow artefact.
 - **Self-test** (pushes to `main` and manual runs): `scripts/linux-selftest.sh --here` builds a debug app and runs the [self-test](#self-test) on Xvfb. The report and the app's output are uploaded as a workflow artefact.
 
