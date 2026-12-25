@@ -457,7 +457,8 @@ describe("mock backend", () => {
     expect(backend.thumbnailUrl(1, landscape.primary, "v")).toBe(url);
     expect(decodeURIComponent(url)).toContain(landscape.baseName);
     expect(decodeURIComponent(backend.thumbnailUrl(1, portrait.primary, "v"))).toContain('width="213" height="320"');
-    expect(decodeURIComponent(backend.previewUrl(1, landscape.primary, "v"))).toContain('width="3000" height="2000"');
+    expect(decodeURIComponent(backend.previewUrl(1, landscape.primary, "v"))).toContain('width="3200" height="2133"');
+    expect(decodeURIComponent(backend.fullUrl(1, landscape.primary, "v"))).toContain('width="6000" height="4000"');
     expect(backend.thumbnailUrl(1, landscape.primary, "v")).not.toBe(backend.thumbnailUrl(1, portrait.primary, "v"));
     const noThumb = items.find((i) => !i.files[0].hasThumbnail)!;
     expect(backend.thumbnailUrl(1, noThumb.primary, "v").startsWith("data:image/png")).toBe(true);

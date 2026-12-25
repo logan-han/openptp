@@ -1,7 +1,8 @@
 /**
  * The photo itself: a blurred thumbnail at once, the preview crossfading over it, fit to the
- * window or shown at 100% with drag-to-pan. Keyed by item in the viewer, so every photo
- * starts fresh (fit, not zoomed).
+ * window or shown at 100% with drag-to-pan. The first zoom loads the picture at full size, and
+ * the preview, scaled up, stands in until it is there. Keyed by item in the viewer, so every
+ * photo starts fresh (fit, not zoomed).
  */
 import { RefreshCw, TriangleAlert } from "lucide-react";
 import { useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
@@ -9,10 +10,10 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent, ReactNode, Ref }
 
 import { api } from "../../lib/api";
 import type { PhotoItem } from "../../lib/types";
-import { clamp, fitSize } from "./cropMath";
+import { clamp, fitSize, zoomedSize } from "./cropMath";
 import type { Point, Size } from "./cropMath";
 import { useDelayedFlag, useElementSize, useFrameCallback, useLatest } from "./hooks";
-import { previewSrc, thumbnailSrc } from "./media";
+import { fullSrc, previewSrc, sameProportions, thumbnailSrc } from "./media";
 import { Spinner, StateCard } from "./ui";
 
 export type PreviewStatus = "loading" | "loaded" | "error" | "unavailable";
@@ -29,10 +30,14 @@ export interface ImageStageProps {
   previewable: boolean;
   /** Milliseconds to wait before requesting the preview (while flicking through photos). */
   loadDelay: number;
+  /** Size of the picture at full size, as displayed, when that is known before loading it. */
+  fullSize: Size | null;
   /** Shown in the middle when there is no preview. */
   placeholder?: ReactNode;
   onStatus(status: PreviewStatus, size: Size | null): void;
   onZoomChange(zoomed: boolean): void;
+  /** Whether zooming shows the photo at 100%, or just closer because it is about that big already. */
+  onZoomIsActual(actual: boolean): void;
   ref?: Ref<ImageStageHandle>;
 }
 
@@ -67,14 +72,40 @@ function clampPan(pan: Point, image: Size, stage: Size): Point {
   };
 }
 
-export function ImageStage({ item, session, previewable, loadDelay, placeholder, onStatus, onZoomChange, ref }: ImageStageProps) {
+/** Where the image's top left goes for `focus`, a spot on it (0 to 1 each way), to be in the middle. */
+function panTo(focus: Point, image: Size, stage: Size): Point {
+  return clampPan({ x: stage.width / 2 - focus.x * image.width, y: stage.height / 2 - focus.y * image.height }, image, stage);
+}
+
+/** The spot in the middle of the stage when the image's top left is at `pan`. */
+function focusAt(pan: Point, image: Size, stage: Size): Point {
+  const { x, y } = clampPan(pan, image, stage);
+  return { x: (stage.width / 2 - x) / image.width, y: (stage.height / 2 - y) / image.height };
+}
+
+export function ImageStage({
+  item,
+  session,
+  previewable,
+  loadDelay,
+  fullSize,
+  placeholder,
+  onStatus,
+  onZoomChange,
+  onZoomIsActual,
+  ref,
+}: ImageStageProps) {
   const [attempt, setAttempt] = useState(0);
   const [requested, setRequested] = useState(previewable && loadDelay <= 0);
   const [thumb, setThumb] = useState<LoadState>({ status: "loading", size: null });
   const [preview, setPreview] = useState<LoadState & { instant: boolean }>({ status: "loading", size: null, instant: false });
   const [problem, setProblem] = useState<Problem | null>(null);
   const [zoomed, setZoomed] = useState(false);
-  const [pan, setPan] = useState<Point>({ x: 0, y: 0 });
+  // A spot on the photo rather than a distance, so it stays put when the photo's size changes.
+  const [focus, setFocus] = useState<Point>({ x: 0.5, y: 0.5 });
+  // Null until the first zoom asks for the full size. It then stays, so zooming in again is instant.
+  const [fullAttempt, setFullAttempt] = useState<number | null>(null);
+  const [full, setFull] = useState<LoadState>({ status: "loading", size: null });
   const [dragging, setDragging] = useState(false);
   const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const [measureRef, stage] = useElementSize<HTMLDivElement>();
@@ -106,19 +137,25 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
   const natural = preview.size ?? thumb.size;
   const fitBox = { width: Math.max(0, stage.width - 2 * FIT_INSET), height: Math.max(0, stage.height - 2 * FIT_INSET) };
   const fit = natural ? fitSize(natural, fitBox) : null;
-  const fitScale = natural && fit && natural.width > 0 ? fit.width / natural.width : 0;
-  // 100% is one preview pixel per CSS pixel. On big screens, where the fitted photo is already
-  // more than half of that, zoom doubles the fitted size instead so Z always gets clearly closer.
-  const zoomScale = Math.max(1, fitScale * 2);
-  const zoomSize = preview.size ? { width: preview.size.width * zoomScale, height: preview.size.height * zoomScale } : null;
+  const pixelRatio = window.devicePixelRatio || 1;
+  const picture = full.size ?? fullSize ?? preview.size;
+  const zoomSize = picture && fit ? zoomedSize(picture, fit, pixelRatio) : null;
   const canZoom = preview.status === "loaded" && zoomSize !== null && fit !== null && fit.width > 0;
   const isZoomed = zoomed && canZoom;
+  // The preview is often the picture itself already.
+  const needsFull = preview.size !== null && (fullSize === null || fullSize.width > preview.size.width);
 
-  const layout = useLatest({ fit, zoomSize, stage, isZoomed, canZoom });
+  const layout = useLatest({ fit, zoomSize, stage, isZoomed, canZoom, needsFull });
+
+  const zoomIsActual = zoomSize?.actual ?? true;
+  const onZoomIsActualRef = useLatest(onZoomIsActual);
+  useEffect(() => {
+    onZoomIsActualRef.current(zoomIsActual);
+  }, [zoomIsActual, onZoomIsActualRef]);
 
   const setZoom = useCallback(
     (next: boolean, anchor: Point | null) => {
-      const { fit: f, zoomSize: z, stage: s, canZoom: can } = layout.current;
+      const { fit: f, zoomSize: z, stage: s, canZoom: can, needsFull: wantsFull } = layout.current;
       if (next && (!can || !f || !z)) return;
       if (next && f && z) {
         const a = anchor ?? { x: s.width / 2, y: s.height / 2 };
@@ -127,12 +164,16 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
         // Keep the point under the pointer (or the middle) where it is.
         const u = clamp((a.x - left) / f.width, 0, 1);
         const v = clamp((a.y - top) / f.height, 0, 1);
-        setPan(clampPan({ x: a.x - u * z.width, y: a.y - v * z.height }, z, s));
+        setFocus(focusAt({ x: a.x - u * z.width, y: a.y - v * z.height }, z, s));
+        if (wantsFull && (fullAttempt === null || full.status === "error")) {
+          setFullAttempt((n) => (n === null ? 0 : n + 1));
+          setFull({ status: "loading", size: null });
+        }
       }
       setZoomed(next);
       onZoomChange(next);
     },
-    [layout, onZoomChange],
+    [layout, onZoomChange, fullAttempt, full.status],
   );
 
   const toggleZoomAt = useCallback(
@@ -148,17 +189,15 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
     const d = drag.current;
     const { zoomSize: z, stage: s } = layout.current;
     if (!d || !z) return;
-    setPan(clampPan({ x: d.origin.x + dx, y: d.origin.y + dy }, z, s));
+    const from = panTo(d.origin, z, s);
+    setFocus(focusAt({ x: from.x + dx, y: from.y + dy }, z, s));
   });
-
-  const shownPan = isZoomed && zoomSize ? clampPan(pan, zoomSize, stage) : pan;
-  const shownPanRef = useLatest(shownPan);
 
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!isZoomed || e.button !== 0) return;
     e.preventDefault();
     e.currentTarget.setPointerCapture?.(e.pointerId);
-    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, origin: shownPanRef.current };
+    drag.current = { id: e.pointerId, x: e.clientX, y: e.clientY, origin: focus };
     setDragging(true);
   };
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
@@ -183,9 +222,9 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
       const { isZoomed: z, zoomSize: size, stage: s } = layout.current;
       if (!z || !size) return;
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? s.height : 1;
-      setPan((p) => {
-        const current = clampPan(p, size, s);
-        return clampPan({ x: current.x - e.deltaX * unit, y: current.y - e.deltaY * unit }, size, s);
+      setFocus((current) => {
+        const from = panTo(current, size, s);
+        return focusAt({ x: from.x - e.deltaX * unit, y: from.y - e.deltaY * unit }, size, s);
       });
     };
     stageEl.addEventListener("wheel", onWheel, { passive: false });
@@ -215,10 +254,13 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
 
   let canvasStyle: CSSProperties;
   if (isZoomed && zoomSize) {
+    const pan = panTo(focus, zoomSize, stage);
+    // On whole screen pixels, or each pixel of the photo would be smeared over two of them.
+    const snap = (v: number) => Math.round(v * pixelRatio) / pixelRatio;
     canvasStyle = {
       width: zoomSize.width,
       height: zoomSize.height,
-      transform: `translate3d(${shownPan.x}px, ${shownPan.y}px, 0)`,
+      transform: `translate3d(${snap(pan.x)}px, ${snap(pan.y)}px, 0)`,
     };
   } else if (fit && fit.width > 0) {
     canvasStyle = {
@@ -237,6 +279,15 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
   const explained = problem !== null && problem.url === previewUrl;
   const waitedForReason = useDelayedFlag(previewFailed && !explained, PROBLEM_WAIT_MS);
   const reason = explained ? problem.message : null;
+
+  const fullUrl = fullAttempt !== null ? fullSrc(session, item, fullAttempt) : null;
+  const slowFull = useDelayedFlag(isZoomed && fullUrl !== null && full.status === "loading", SPINNER_DELAY_MS);
+  const fullFailed = isZoomed && full.status === "error";
+  const fullProblem = problem !== null && problem.url === fullUrl ? problem.message : null;
+  const failFull = () => {
+    setFull({ status: "error", size: null });
+    if (fullUrl) explain(fullUrl);
+  };
 
   return (
     <div
@@ -294,7 +345,45 @@ export function ImageStage({ item, session, previewable, loadDelay, placeholder,
             }}
           />
         ) : null}
+        {fullUrl ? (
+          <img
+            key={fullUrl}
+            className="pv-full"
+            src={fullUrl}
+            alt=""
+            aria-hidden="true"
+            draggable={false}
+            data-shown={(isZoomed && full.status === "loaded") || undefined}
+            data-testid="viewer-full"
+            onLoad={(e) => {
+              const img = e.currentTarget;
+              const show = () => {
+                const size = naturalSize(img);
+                // Not the picture the preview shows (on its side, say): keep to the preview.
+                if (!size || !preview.size || !sameProportions(size, preview.size)) failFull();
+                else setFull({ status: "loaded", size });
+              };
+              // Shown once it is decoded, so nothing blank ever covers the preview.
+              if (typeof img.decode === "function") void img.decode().then(show, failFull);
+              else show();
+            }}
+            onError={failFull}
+          />
+        ) : null}
       </div>
+
+      {slowFull || fullFailed ? (
+        <p className="pv-zoom-note" role="status" data-testid="viewer-zoom-note">
+          {fullFailed ? (
+            `${fullProblem ?? "Couldn't load the full size."} This is a smaller preview.`
+          ) : (
+            <>
+              <Spinner size={14} />
+              Loading full size…
+            </>
+          )}
+        </p>
+      ) : null}
 
       {showSpinner ? (
         <div className="pv-stage-spinner" role="status">

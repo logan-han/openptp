@@ -3,7 +3,7 @@
 use image::{DynamicImage, GenericImageView, RgbImage};
 
 use super::dng::{self, jpeg_location, stream_at};
-use super::exif_summary::orientation_of;
+use super::exif_summary::{orientation_of, valid_orientation};
 use super::jpeg_meta::{self, FrameInfo};
 use super::raster::{self, SourceKind, Transform};
 use super::raw;
@@ -19,6 +19,9 @@ const RGB_THUMB_QUALITY: u8 = 90;
 /// typical display profiles are a few KiB, and the cap keeps a giant print profile from
 /// bloating every cached thumbnail.
 const MAX_PREVIEW_ICC_LEN: usize = 64 * 1024;
+/// The biggest picture shown at full size. A webview takes four bytes for each pixel, so this is
+/// about 500 MB; the largest cameras that save JPEGs make about 100 megapixels.
+const MAX_FULL_PIXELS: u64 = 125_000_000;
 
 /// Extract the embedded thumbnail from the *start* of a file: the EXIF IFD1 JPEG thumbnail
 /// of a JPEG, or a small JPEG preview in a DNG's IFD0/SubIFDs when it lies within `head`, or the
@@ -159,6 +162,29 @@ pub fn render_jpeg(
         raster::resize(&img, w, h)?
     };
     raster::encode_jpeg(&transform.apply(img), quality, None, icc.as_deref())
+}
+
+/// The JPEG at the start of `source`, for showing every pixel of it: the picture data is as it
+/// was, and in place of its own EXIF it says only `orientation` (1..=8), by which a viewer turns
+/// it upright. A stream that viewers don't decode is `Err(Image)`, and a picture that would take
+/// them too much memory `Err(Unsupported)`.
+pub fn full_size_jpeg(source: &[u8], orientation: u16) -> CoreResult<Vec<u8>> {
+    let (stream, frame) = dng::validated_stream(source).ok_or_else(|| {
+        CoreError::image("This photo can't be shown at full size.")
+            .with_detail("not a complete baseline or progressive 8-bit JPEG stream")
+    })?;
+    if frame.pixels() > MAX_FULL_PIXELS {
+        return Err(
+            CoreError::unsupported("This photo is too large to show at full size.").with_detail(
+                format!(
+                    "{}x{} is over {MAX_FULL_PIXELS} pixels",
+                    frame.width, frame.height
+                ),
+            ),
+        );
+    }
+    let orientation = valid_orientation(u32::from(orientation)).unwrap_or(1);
+    Ok(jpeg_meta::with_only_orientation(stream, orientation))
 }
 
 /// A JPEG can be served as it is when it already fits, displays upright without help, and is

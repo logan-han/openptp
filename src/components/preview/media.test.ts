@@ -7,7 +7,9 @@ import {
   defaultCropFileName,
   cropSource,
   cropSourceSize,
+  fullPictureSize,
   fullResolutionSize,
+  fullSrc,
   isCroppable,
   isPreloaded,
   isPreviewable,
@@ -47,6 +49,8 @@ describe("media URLs", () => {
   it("changes the cache buster for a retry", () => {
     const item = makeItem(1);
     expect(previewSrc(7, item, 2)).toBe(`openptp://localhost/7/preview/102?v=${encodeURIComponent("12345678-IMG_1234.JPG~retry2")}`);
+    expect(fullSrc(7, item)).toBe("openptp://localhost/7/full/102?v=12345678-IMG_1234.JPG");
+    expect(fullSrc(7, item, 1)).toBe(`openptp://localhost/7/full/102?v=${encodeURIComponent("12345678-IMG_1234.JPG~retry1")}`);
   });
 
   it("finds the primary file by handle", () => {
@@ -114,6 +118,37 @@ describe("crop file names", () => {
     expect(checkCropFileName("a/b").error).toBe("Use a name without slashes.");
     expect(checkCropFileName("a\\b").error).toBe("Use a name without slashes.");
     expect(checkCropFileName(".secret").error).toMatch(/dot/);
+  });
+});
+
+describe("fullPictureSize", () => {
+  const preview = { width: 3200, height: 2133 };
+
+  it("is the size a crop is cut from", () => {
+    const item = makeItem(1);
+    expect(fullPictureSize(item, null, preview)).toEqual({ width: 6000, height: 4000 });
+    const meta = makeMetadata(item, { width: 6192, height: 4128 }, { width: 6192, height: 4128 });
+    expect(fullPictureSize(item, meta, preview)).toEqual({ width: 6192, height: 4128 });
+    // The JPEG inside a RAW file can be smaller than the RAW.
+    const raw = makeRawOnlyItem(1);
+    const inside = makeMetadata(raw, { width: 7728, height: 5152 }, { width: 4416, height: 2944 });
+    expect(fullPictureSize(raw, inside, preview)).toEqual({ width: 4416, height: 2944 });
+  });
+
+  it("is the preview's own size when that was never scaled down", () => {
+    const raw = makeRawOnlyItem(1);
+    const small = { width: 1616, height: 1080 };
+    expect(fullPictureSize(raw, makeMetadata(raw, { width: 6000, height: 4000 }), small)).toEqual(small);
+  });
+
+  it("is unknown when nothing known fits the preview", () => {
+    const item = makeItem(1, { width: null, height: null });
+    expect(fullPictureSize(item, null, preview)).toBeNull();
+    expect(fullPictureSize(item, null, null)).toBeNull();
+    const square = makeMetadata(item, { width: 4000, height: 4000 }, { width: 4000, height: 4000 });
+    expect(fullPictureSize(item, square, preview)).toBeNull();
+    const smaller = makeMetadata(item, { width: 3000, height: 2000 }, { width: 3000, height: 2000 });
+    expect(fullPictureSize(item, smaller, preview)).toBeNull();
   });
 });
 

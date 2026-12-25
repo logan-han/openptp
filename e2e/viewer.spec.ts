@@ -34,6 +34,26 @@ test("the viewer steps through photos, crops one and saves the crop", async ({ p
   await expect(tile(page, second)).toHaveAttribute("aria-selected", "true");
 });
 
+test("zooming shows every pixel of the photo", async ({ page }) => {
+  const [first] = await tileNames(page);
+  await tile(page, first).dblclick();
+  const zoom = page.getByTestId("viewer-zoom");
+  await expect(zoom).toBeEnabled();
+  await expect(page.getByTestId("viewer-full")).toHaveCount(0);
+  await zoom.click();
+
+  const full = page.getByTestId("viewer-full");
+  await expect(full).toHaveAttribute("data-shown");
+  const shown = await full.evaluate((img: HTMLImageElement) => ({
+    photo: img.naturalWidth,
+    screen: img.getBoundingClientRect().width * window.devicePixelRatio,
+  }));
+  expect(shown.photo).toBeGreaterThan(3200);
+  expect(Math.round(shown.screen)).toBe(shown.photo);
+  await zoom.click();
+  await expect(full).not.toHaveAttribute("data-shown");
+});
+
 test("select the bad shots while flicking through, close the viewer and delete them together", async ({ page }) => {
   const names = await tileNames(page);
   await tile(page, names[0]).dblclick();

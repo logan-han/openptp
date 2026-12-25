@@ -4,7 +4,7 @@ import type { CropResult, PhotoItem, Settings } from "../../lib/types";
  * Contract between the app shell (renders the viewer) and the preview/crop feature
  * (src/components/preview/**). The shell owns state and confirmations; the viewer owns
  * everything inside the full-screen overlay, including the crop editor, which talks to
- * `api.cropAndSave` / `api.previewUrl` / `api.thumbnailUrl` / `api.itemMetadata` itself.
+ * `api.cropAndSave` / `api.itemMetadata` and the media URLs itself.
  */
 export interface PreviewModalProps {
   /** The current filtered + sorted grid list, for prev/next navigation. */

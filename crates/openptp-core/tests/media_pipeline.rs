@@ -499,6 +499,45 @@ async fn a_raw_file_that_says_nothing_is_searched_once_it_is_downloaded() {
 }
 
 #[tokio::test]
+async fn full_size_is_the_picture_itself() {
+    let f = fixture(MockOptions::default());
+    let file = f.cam.file(PORTRAIT);
+    f.media.preview(f.cam.as_ref(), &file).await.unwrap();
+    let full = f.media.full_size(f.cam.as_ref(), &file).await.unwrap();
+    assert_eq!(size(&full), (640, 480), "as stored");
+    assert_eq!(orientation_of(&full), Some(6), "and how to turn it");
+    assert_eq!(f.cam.calls.downloads(), 1, "the preview's original is used");
+
+    let png = f.cam.file(GRAPHIC);
+    let full = f.media.full_size(f.cam.as_ref(), &png).await.unwrap();
+    assert_eq!(&full[..2], &[0xFF, 0xD8]);
+    assert_eq!(size(&full), (300, 200));
+
+    let err = f
+        .media
+        .full_size(f.cam.as_ref(), &f.cam.file(MOVIE))
+        .await
+        .unwrap_err();
+    assert_eq!(err.kind, ErrorKind::Unsupported);
+}
+
+#[tokio::test]
+async fn full_size_of_a_raw_file_is_the_jpeg_inside_it() {
+    let f = fixture(MockOptions::default());
+    for (name, reads, downloads) in [(RAW, 2, 0), (BROKEN_RAW, 4, 1)] {
+        let full = f
+            .media
+            .full_size(f.cam.as_ref(), &f.cam.file(name))
+            .await
+            .unwrap();
+        assert_eq!(size(&full), RAW_PREVIEW, "{name}");
+        assert_eq!(orientation_of(&full), Some(8), "{name}: the DNG's");
+        assert_eq!(f.cam.calls.reads(), reads, "{name}");
+        assert_eq!(f.cam.calls.downloads(), downloads, "{name}");
+    }
+}
+
+#[tokio::test]
 async fn other_formats_have_no_preview() {
     let f = fixture(MockOptions::default());
     let err = f

@@ -16,6 +16,9 @@ export function createApiMock(): Backend {
     thumbnailUrl: vi.fn(
       (session: number, handle: number, v: string) => `openptp://localhost/${session}/thumb/${handle}?v=${encodeURIComponent(v)}`,
     ),
+    fullUrl: vi.fn(
+      (session: number, handle: number, v: string) => `openptp://localhost/${session}/full/${handle}?v=${encodeURIComponent(v)}`,
+    ),
     // The backend gives no reason unless a test says otherwise.
     mediaProblem: vi.fn(async () => null),
     // Pending unless a test says otherwise.

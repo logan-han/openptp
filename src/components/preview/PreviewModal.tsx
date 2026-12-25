@@ -46,6 +46,7 @@ import {
   isCroppable,
   isPreloaded,
   isPreviewable,
+  fullPictureSize,
   originalAction,
   preloadImage,
   previewSrc,
@@ -113,6 +114,7 @@ function Viewer({
   const [infoOpen, setInfoOpen] = usePersistentFlag(INFO_PANEL_KEY, false);
   const [mode, setMode] = useState<{ itemId: string; cropping: boolean }>({ itemId: item.id, cropping: false });
   const [zoom, setZoom] = useState<{ itemId: string; on: boolean }>({ itemId: item.id, on: false });
+  const [zoomIsActual, setZoomIsActual] = useState(true);
   const [preview, setPreview] = useState<{ itemId: string; status: PreviewStatus; size: Size | null }>({
     itemId: item.id,
     status: "loading",
@@ -134,7 +136,9 @@ function Viewer({
   const croppable = isCroppable(item) && previewStatus !== "error";
   const original = originalAction(item);
   const isOpening = opening === item.id;
-  const metadata = useItemMetadata(session, item.primary, infoOpen && !cropping, previewStatus === "loaded");
+  const previewLoaded = previewStatus === "loaded";
+  // The info panel shows them, and a zoom takes the picture's size from them.
+  const metadata = useItemMetadata(session, item.primary, (infoOpen || previewLoaded) && !cropping, previewLoaded);
   const capturedAt = formatCaptureDate(item.capturedAt);
   const position = formatPosition(index, total);
   const currentPreviewUrl = previewSrc(session, item);
@@ -491,11 +495,12 @@ function Viewer({
               <Info size={16} />
             </IconButton>
             <IconButton
-              label={zoomed ? "Fit to window" : "Zoom to 100%"}
+              label={zoomed ? "Fit to window" : zoomIsActual ? "Zoom to 100%" : "Zoom in"}
               shortcut="Z"
               pressed={zoomed}
-              disabled={previewStatus !== "loaded"}
+              disabled={!previewLoaded}
               disabledReason={previewable ? "Zoom is available once the preview has loaded" : "Nothing to zoom"}
+              data-testid="viewer-zoom"
               onClick={fromToolbar(toggleZoom)}
             >
               {zoomed ? <ZoomOut size={16} /> : <ZoomIn size={16} />}
@@ -578,9 +583,11 @@ function Viewer({
                 session={session}
                 previewable={previewable}
                 loadDelay={loadDelay}
+                fullSize={fullPictureSize(item, metadata.data, previewSize)}
                 placeholder={placeholder}
                 onStatus={onStatus}
                 onZoomChange={onZoomChange}
+                onZoomIsActual={setZoomIsActual}
               />
               {isSelected ? (
                 <div className="pv-selected-badge" data-testid="viewer-selected-badge">

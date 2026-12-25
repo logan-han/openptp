@@ -7,7 +7,8 @@
 
 use std::ops::Range;
 
-use super::tiff::{field, tag, Entry, Tiff};
+use super::tiff::{field, tag, ByteOrder, Entry, Tiff};
+use super::tiff_writer::{self, IfdBuilder};
 
 pub(crate) const SOI: u8 = 0xD8;
 pub(crate) const EOI: u8 = 0xD9;
@@ -18,6 +19,7 @@ pub(crate) const APP2: u8 = 0xE2;
 
 const EXIF_HEADER: &[u8] = b"Exif\0";
 const ICC_HEADER: &[u8] = b"ICC_PROFILE\0";
+const MPF_HEADER: &[u8] = b"MPF\0";
 /// Largest TIFF block that fits in one APP1 segment after the "Exif\0\0" header.
 pub(crate) const MAX_EXIF_TIFF_LEN: usize = 65535 - 2 - 6;
 
@@ -144,6 +146,30 @@ pub(crate) fn exif_tiff(data: &[u8]) -> Option<&[u8]> {
     segments(data)
         .find(|s| s.marker == APP1 && s.payload.len() >= 6 && s.payload.starts_with(EXIF_HEADER))
         .map(|s| &s.payload[6..])
+}
+
+/// Copy of a JPEG stream whose only EXIF is `orientation`; the picture data and what decoding it
+/// takes (tables, colour profile) stay as they are. The other APP1 segments go too, and so does
+/// an APP2 "MPF" index: they describe the file the stream was in, by offsets that no longer hold.
+pub(crate) fn with_only_orientation(stream: &[u8], orientation: u16) -> Vec<u8> {
+    let mut ifd0 = IfdBuilder::new();
+    ifd0.short(tag::ORIENTATION, orientation);
+    let block = tiff_writer::build(ByteOrder::Big, &ifd0);
+    let mut out = Vec::with_capacity(stream.len() + block.len() + 12);
+    out.extend_from_slice(&[0xFF, SOI, 0xFF, APP1]);
+    out.extend_from_slice(&(block.len() as u16 + 8).to_be_bytes());
+    out.extend_from_slice(b"Exif\0\0");
+    out.extend_from_slice(&block);
+    let mut kept_to = 2;
+    for s in segments(stream).filter(|s| s.complete) {
+        if s.marker == APP1 || (s.marker == APP2 && s.payload.starts_with(MPF_HEADER)) {
+            // The marker and the length take the four bytes before the payload.
+            out.extend_from_slice(&stream[kept_to..s.payload_start - 4]);
+            kept_to = s.payload_start + s.payload.len();
+        }
+    }
+    out.extend_from_slice(&stream[kept_to.min(stream.len())..]);
+    out
 }
 
 /// The ICC profile carried in APP2 "ICC_PROFILE" segments, reassembled in sequence order.

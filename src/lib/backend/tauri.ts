@@ -28,7 +28,7 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 const isWindows = typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent);
 const mediaBase = isWindows ? "http://openptp.localhost" : "openptp://localhost";
 
-function mediaUrl(kind: "thumb" | "preview", session: number, handle: number, v: string): string {
+function mediaUrl(kind: "thumb" | "preview" | "full", session: number, handle: number, v: string): string {
   return `${mediaBase}/${session}/${kind}/${handle}?v=${encodeURIComponent(v)}`;
 }
 
@@ -94,6 +94,7 @@ export const tauriBackend: Backend = {
 
   thumbnailUrl: (session, handle, v) => mediaUrl("thumb", session, handle, v),
   previewUrl: (session, handle, v) => mediaUrl("preview", session, handle, v),
+  fullUrl: (session, handle, v) => mediaUrl("full", session, handle, v),
   mediaProblem: async (url) => {
     try {
       // A failure carries a plain sentence as its body and is never cached.

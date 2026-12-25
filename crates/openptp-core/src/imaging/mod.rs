@@ -26,7 +26,7 @@ pub use crop::{crop_image, crop_source_size, CropParams, CroppedImage};
 pub use dng::PreviewLocation;
 pub use exif_summary::{exif_summary, orientation_of};
 pub use raw::{locate_previews, raw_preview, RawPreview};
-pub use thumb::{embedded_thumbnail, render_jpeg};
+pub use thumb::{embedded_thumbnail, full_size_jpeg, render_jpeg};
 
 /// Long edge (px) of grid thumbnails produced by the media pipeline.
 pub const THUMB_MAX_EDGE: u32 = 320;

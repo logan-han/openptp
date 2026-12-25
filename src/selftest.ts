@@ -11,7 +11,7 @@
  */
 import { invoke } from "@tauri-apps/api/core";
 
-import { primaryFile, previewSrc, thumbnailSrc } from "./components/preview/media";
+import { PREVIEW_MAX_EDGE, fullSrc, primaryFile, previewSrc, thumbnailSrc } from "./components/preview/media";
 import { api, isTauri } from "./lib/api";
 import { isApiError } from "./lib/errors";
 import { actions, appStore } from "./store";
@@ -37,9 +37,8 @@ const IMAGE_TIMEOUT_MS = 30_000;
 const TRANSFER_TIMEOUT_MS = 50_000;
 /** How long the UI may take to show what a step waits for. */
 const UI_TIMEOUT_MS = 20_000;
-/** Long edges of grid thumbnails and viewer previews (`THUMB_MAX_EDGE`, `PREVIEW_MAX_EDGE` in openptp-core). */
+/** Long edge of grid thumbnails (`THUMB_MAX_EDGE` in openptp-core). */
 const THUMB_MAX_EDGE = 320;
-const PREVIEW_MAX_EDGE = 3200;
 const PART_SUFFIX = ".openptp-part";
 /** Tauri delivers channel messages this big (JSON) with a fetch rather than a script. */
 const LARGE_CHANNEL_MESSAGE = 8192;
@@ -142,6 +141,10 @@ interface Context {
   jpeg?: PhotoItem;
   /** Its displayed size, from its metadata. */
   jpegSize?: Size;
+  /** A JPEG stored on its side that is upright as a portrait. */
+  portrait?: PhotoItem;
+  /** A shot with a RAW file and no JPEG. */
+  rawOnly?: PhotoItem;
 }
 
 interface Size {
@@ -389,6 +392,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
       }
     }
     check(portrait, "the demo camera has no portrait photo stored on its side (EXIF orientation 5 to 8)");
+    ctx.portrait = portrait;
     d.photo = portrait.baseName;
     const thumb = await loadImage(thumbnailSrc(camera.session, portrait));
     const preview = await loadImage(previewSrc(camera.session, portrait));
@@ -403,6 +407,7 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     const catalog = need(ctx.catalog, "load-catalog");
     const raw = catalog.items.find((i) => i.kind === "photo" && i.hasRaw && !i.hasJpeg);
     check(raw, "the demo camera has no RAW-only shot");
+    ctx.rawOnly = raw;
     d.file = primaryFile(raw)?.filename;
     const thumb = await loadImage(thumbnailSrc(camera.session, raw));
     const preview = await loadImage(previewSrc(camera.session, raw));
@@ -411,6 +416,23 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     check(Math.max(thumb.width, thumb.height) <= THUMB_MAX_EDGE, `the thumbnail is ${d.thumb}`);
     check(Math.max(preview.width, preview.height) >= 1000, `the DNG's preview is only ${d.preview}`);
     check(sameAspect(thumb, preview), `the thumbnail (${d.thumb}) and the preview (${d.preview}) have different shapes`);
+  });
+
+  await run.step("full-size-img", async (d) => {
+    const camera = need(ctx.camera, "connect-demo");
+    // What 100% zoom shows is the stored picture, which the webview itself has to turn upright.
+    for (const item of [
+      need(ctx.jpeg, "item-metadata"),
+      need(ctx.portrait, "preview-portrait-upright"),
+      need(ctx.rawOnly, "preview-raw-only"),
+    ]) {
+      const meta = await api.itemMetadata(item.primary);
+      const size = await loadImage(fullSrc(camera.session, item));
+      const shown = `${size.width}x${size.height}`;
+      const expected = `${meta.cropSourceWidth}x${meta.cropSourceHeight}`;
+      d[item.baseName] = shown;
+      check(shown === expected, `${item.baseName} is ${shown} at full size, expected ${expected}`);
+    }
   });
 
   await run.step("fetch-thumbnail", async (d) => {

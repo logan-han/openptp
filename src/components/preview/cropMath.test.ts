@@ -37,6 +37,7 @@ import {
   roundRect,
   toNorm,
   toPixels,
+  zoomedSize,
 } from "./cropMath";
 import type { Handle, Rect, Size } from "./cropMath";
 
@@ -105,6 +106,19 @@ describe("basics", () => {
     expect(fitSize({ width: 300, height: 200 }, { width: 900, height: 900 })).toEqual({ width: 900, height: 600 });
     expect(fitSize({ width: 2000, height: 3000 }, { width: 1000, height: 600 })).toEqual({ width: 400, height: 600 });
     expect(fitSize({ width: 0, height: 10 }, { width: 100, height: 100 })).toEqual({ width: 0, height: 0 });
+  });
+
+  it("zooms to one photo pixel per screen pixel", () => {
+    const fitted = { width: 1350, height: 900 };
+    expect(zoomedSize({ width: 6000, height: 4000 }, fitted, 1)).toEqual({ width: 6000, height: 4000, actual: true });
+    expect(zoomedSize({ width: 6000, height: 4000 }, fitted, 2)).toEqual({ width: 3000, height: 2000, actual: true });
+    expect(zoomedSize({ width: 6000, height: 4000 }, fitted, 0)).toEqual({ width: 6000, height: 4000, actual: true });
+  });
+
+  it("doubles a photo that 100% wouldn't bring closer", () => {
+    const fitted = { width: 1350, height: 900 };
+    expect(zoomedSize({ width: 1600, height: 1067 }, fitted, 1)).toEqual({ width: 2700, height: 1800, actual: false });
+    expect(zoomedSize({ width: 3200, height: 2133 }, fitted, 2)).toEqual({ width: 2700, height: 1800, actual: false });
     expect(fitSize({ width: 10, height: 10 }, { width: 0, height: 100 })).toEqual({ width: 0, height: 0 });
   });
 });

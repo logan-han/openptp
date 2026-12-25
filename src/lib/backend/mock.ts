@@ -122,6 +122,13 @@ const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
 /** Formats the backend crops: the picture itself, or the JPEG inside a RAW file. */
 const CROPPABLE: ReadonlySet<FileFormat> = new Set<FileFormat>(["jpeg", "dng", "raw", "png"]);
 
+/** Long and short side of the pictures, as the backend makes them for a photo of the mock's size. */
+const MEDIA_SIZES = {
+  thumb: [320, 213],
+  preview: [3200, 2133],
+  full: [SENSOR_LONG_SIDE, SENSOR_SHORT_SIDE],
+} as const;
+
 /** Switches from a query string: `?mock=a,b` or `?mock=a&mock=b`. Unknown names are ignored. */
 export function parseMockSwitches(search: string): Set<MockSwitch> {
   const out = new Set<MockSwitch>();
@@ -463,8 +470,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
   const revealed: string[] = [];
   const jobs = new Map<string, { cancelled: boolean }>();
   let jobCounter = 0;
-  const thumbCache = new Map<number, string>();
-  const previewCache = new Map<number, string>();
+  const mediaCaches = { thumb: new Map<number, string>(), preview: new Map<number, string>(), full: new Map<number, string>() };
+  const forgetPictures = () => Object.values(mediaCaches).forEach((cache) => cache.clear());
 
   const summaries = (): CameraSummary[] =>
     [...plugged].map((id) => (id === MAIN_ID ? mainSummary : OTHER_SUMMARY)).sort((a, b) => a.id.localeCompare(b.id));
@@ -778,8 +785,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
     };
   };
 
-  const mediaUrl = (handle: number, size: "thumb" | "preview"): string => {
-    const cache = size === "thumb" ? thumbCache : previewCache;
+  const mediaUrl = (handle: number, size: keyof typeof MEDIA_SIZES): string => {
+    const cache = mediaCaches[size];
     const cached = cache.get(handle);
     if (cached) return cached;
     const hit = findFile(handle);
@@ -788,7 +795,8 @@ export function createMockBackend(options: MockOptions): MockBackend {
     }
     const shot = shotFor(hit.file);
     const portrait = shot?.portrait ?? false;
-    const [w, h] = size === "thumb" ? (portrait ? [213, 320] : [320, 213]) : portrait ? [2000, 3000] : [3000, 2000];
+    const [long, short] = MEDIA_SIZES[size];
+    const [w, h] = portrait ? [short, long] : [long, short];
     const url = svgDataUrl(
       sceneSvg({
         label: shot?.baseName ?? hit.file.filename,
@@ -832,8 +840,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
       }));
       // The bigger photos take that much more room.
       card.summary = { ...card.summary, freeBytes: card.summary.freeBytes - 4096 * card.files.length };
-      thumbCache.clear();
-      previewCache.clear();
+      forgetPictures();
     },
     dropConnection(reason = "The camera stopped responding.") {
       if (!connected) return;
@@ -869,8 +876,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
       await sleep(350);
       if (id === DEMO_CAMERA_ID) {
         session += 1;
-        thumbCache.clear();
-        previewCache.clear();
+        forgetPictures();
         connected = { id, summary: DEMO_SUMMARY, dataset: datasetFor(id) };
         return details();
       }
@@ -899,8 +905,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         exclusiveArmed = false;
       }
       session += 1;
-      thumbCache.clear();
-      previewCache.clear();
+      forgetPictures();
       connected = { id, summary, dataset: datasetFor(id) };
       if (dropOffArmed && id === MAIN_ID) {
         dropOffArmed = false;
@@ -1196,6 +1201,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
     thumbnailUrl: (_session, handle) => mediaUrl(handle, "thumb"),
     previewUrl: (_session, handle) => mediaUrl(handle, "preview"),
+    fullUrl: (_session, handle) => mediaUrl(handle, "full"),
     async mediaProblem(url) {
       await sleep(20);
       // The only picture the mock fails to give is the broken one for files without a picture.

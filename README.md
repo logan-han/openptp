@@ -15,7 +15,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 ## Features
 
 - **Browse** all of the camera's storage, memory cards and internal memory alike, in one fast grid. Photos show up newest first as the camera is read, so you can start on a big card straight away.
-- **Preview** photos full screen with their exposure details, RAW files included.
+- **Preview** photos full screen with their exposure details, RAW files included, and zoom to 100% to check the focus.
 - **Move** photos to the computer: copy, verify, then delete from the camera. Or just **Copy**.
 - **Delete** bad shots on the camera without copying them first.
 - **Cull** as you go: flick through full screen, press S on each shot you don't want, then close the viewer and delete them together.
@@ -144,7 +144,7 @@ More help: [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
 Connect the camera, choose it in OpenPTP, and the grid fills with everything on it, newest first, as the camera is read. You don't have to wait for it to finish: the photos already shown can be opened, selected, copied, moved, deleted and cropped straight away. When you connect a camera again and nothing on it has changed, everything shows at once from what OpenPTP read last time.
 
-Select photos with the mouse or keyboard (the tick on a photo adds it to the selection), then **Move**, **Copy** or **Delete** them. To cull, press Space to open the viewer and flick through with the arrow keys: **S** (or **Select**) selects the photo shown. Select the bad shots, close the viewer, and the grid shows them selected, ready to delete together. Delete, Copy, Move and Crop in the viewer act on the photo shown. No camera to hand? Click **Try the demo camera** on the connect screen.
+Select photos with the mouse or keyboard (the tick on a photo adds it to the selection), then **Move**, **Copy** or **Delete** them. To cull, press Space to open the viewer and flick through with the arrow keys: **S** (or **Select**) selects the photo shown. Select the bad shots, close the viewer, and the grid shows them selected, ready to delete together. Delete, Copy, Move and Crop in the viewer act on the photo shown. Press **Z** or double-click to see it at 100%, one pixel of the photo to one pixel of the screen, and drag to look around. No camera to hand? Click **Try the demo camera** on the connect screen.
 
 Photos you've copied to this computer carry a small folder mark, now and whenever you connect the camera again. **New**, beside the kinds above the grid, shows only the ones without it, so on a camera you copy from but don't clear you can pick up where you left off: turn on **New**, select everything and press **Copy**. A RAW+JPEG pair counts as new until both of its files have been copied.
 

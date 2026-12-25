@@ -248,6 +248,16 @@ async fn demo_camera_end_to_end() {
         .await
         .unwrap();
     dimensions(&raw_preview);
+    for handle in [first, raw_only.primary] {
+        let full = state.image(MediaKind::Full, session, handle).await.unwrap();
+        let (width, height) = dimensions(&full);
+        let metadata = state.item_metadata(handle).await.unwrap();
+        let shown = metadata
+            .crop_source_width
+            .max(metadata.crop_source_height)
+            .unwrap();
+        assert_eq!(width.max(height), shown, "every pixel of the picture");
+    }
     let metadata = state.item_metadata(first).await.unwrap();
     assert_eq!(metadata.file.handle, first);
     assert!(metadata.exif.is_some());

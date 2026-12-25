@@ -440,7 +440,8 @@
 }
 
 .pv-thumb,
-.pv-preview {
+.pv-preview,
+.pv-full {
   position: absolute;
   top: 0;
   left: 0;
@@ -476,6 +477,36 @@
 
 .pv-preview[data-instant] {
   transition: none;
+}
+
+/* Over the preview while zoomed. Kept loaded, out of sight, for the next zoom. */
+.pv-full {
+  visibility: hidden;
+}
+
+.pv-full[data-shown] {
+  visibility: visible;
+}
+
+.pv-zoom-note {
+  position: absolute;
+  top: var(--space-4);
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: calc(100% - 2 * var(--space-6));
+  margin: 0;
+  padding: var(--space-1) var(--space-3);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-elev);
+  box-shadow: var(--shadow);
+  color: var(--text);
+  font-size: var(--text-sm);
+  transform: translateX(-50%);
+  pointer-events: none;
 }
 
 .pv-stage-spinner {

@@ -111,9 +111,11 @@ export interface Backend {
    */
   thumbnailUrl(session: number, handle: number, cacheBuster: string): string;
   previewUrl(session: number, handle: number, cacheBuster: string): string;
+  /** Every pixel of the picture the preview shows, for 100% zoom. Can be tens of MB. */
+  fullUrl(session: number, handle: number, cacheBuster: string): string;
   /**
-   * Why a thumbnail or preview URL gave no picture, asking the backend again. Null when it
-   * answers with a picture this time, or can't say.
+   * Why a media URL gave no picture, asking the backend again. Null when it answers with a
+   * picture this time, or can't say.
    */
   mediaProblem(url: string): Promise<MediaProblem | null>;
 

@@ -3,6 +3,8 @@
 //! URLs (macOS/Linux form; Windows would be `http://openptp.localhost/...`):
 //! - `openptp://localhost/<session>/thumb/<handle>?v=<cache-buster>`   oriented JPEG thumbnail
 //! - `openptp://localhost/<session>/preview/<handle>?v=<cache-buster>` oriented JPEG preview
+//! - `openptp://localhost/<session>/full/<handle>?v=<cache-buster>`    the JPEG at full size,
+//!   turned by its EXIF orientation
 //!
 //! The cache-buster `v` is opaque: it is never parsed or validated, so the UI can append to it
 //! (the viewer adds "~retryN" to force a fresh request).
@@ -125,7 +127,7 @@ where
     }
 }
 
-/// `/<session>/<thumb|preview>/<handle>`. The host and the query don't matter: both URL forms
+/// `/<session>/<thumb|preview|full>/<handle>`. The host and the query don't matter: both URL forms
 /// share the path, and `v` only keeps the webview from reusing a picture of another file.
 pub fn parse_path(path: &str) -> Option<MediaRequest> {
     let mut segments = path.strip_prefix('/')?.split('/');
@@ -133,6 +135,7 @@ pub fn parse_path(path: &str) -> Option<MediaRequest> {
     let kind = match decode(segments.next()?)?.as_str() {
         "thumb" => MediaKind::Thumb,
         "preview" => MediaKind::Preview,
+        "full" => MediaKind::Full,
         _ => return None,
     };
     let handle = number(segments.next()?)?;
@@ -255,6 +258,10 @@ mod tests {
         assert_eq!(
             parse("openptp://localhost/7/preview/4294967295?v=a%20b"),
             request(7, MediaKind::Preview, u32::MAX)
+        );
+        assert_eq!(
+            parse("openptp://localhost/7/full/42?v=1-R.JPG"),
+            request(7, MediaKind::Full, 42)
         );
         assert_eq!(
             parse("openptp://localhost/7/thumb/0"),

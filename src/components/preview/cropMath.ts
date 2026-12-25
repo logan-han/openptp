@@ -88,6 +88,27 @@ export function fitSize(content: Size, box: Size): Size {
   return { width: content.width * scale, height: content.height * scale };
 }
 
+/** How much bigger than the fitted photo 100% has to be for zooming to be worth it. */
+const MIN_ZOOM_IN = 1.25;
+
+export interface ZoomedSize extends Size {
+  /** One pixel of the photo for each pixel of the screen. */
+  actual: boolean;
+}
+
+/**
+ * The size to show a zoomed `photo` at, in CSS pixels, on a screen with `pixelRatio` pixels to
+ * each of those. That is 100%, unless the photo is about that big when it is `fitted` to the
+ * window (a small photo or a big screen): then it is twice the fitted size, so that zooming
+ * always gets clearly closer.
+ */
+export function zoomedSize(photo: Size, fitted: Size, pixelRatio: number): ZoomedSize {
+  const ratio = pixelRatio > 0 ? pixelRatio : 1;
+  const width = photo.width / ratio;
+  if (width >= fitted.width * MIN_ZOOM_IN) return { width, height: photo.height / ratio, actual: true };
+  return { width: fitted.width * 2, height: fitted.height * 2, actual: false };
+}
+
 // ---------------------------------------------------------------------------------------------
 // Conversions
 // ---------------------------------------------------------------------------------------------

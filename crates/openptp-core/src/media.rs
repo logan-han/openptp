@@ -14,6 +14,8 @@
 //! transfers and crops) rendered oriented at `PREVIEW_MAX_EDGE`; RAW = largest embedded
 //! preview with the RAW file's orientation. Other formats: `Err(Unsupported)`.
 //!
+//! Full size (100% zoom): the same picture, not re-encoded, with its orientation.
+//!
 //! Details:
 //! - The head is only read for formats that can carry EXIF (JPEG, RAW and TIFF), and for PNG
 //!   metadata (its size). When the original is already cached, its head is read from disk
@@ -53,8 +55,8 @@ use crate::model::{CameraFile, ExifSummary, FileFormat, ItemMetadata};
 /// Bytes read from the start of a JPEG for its EXIF, orientation and embedded thumbnail, which
 /// live in its first segments.
 const JPEG_HEAD_LEN: u32 = 128 * 1024;
-/// The same for RAW files, whose IFD0 thumbnail can be large: the
-/// Ricoh GR's DNGs keep a 256x171 RGB one of about 131 KB after their IFDs.
+/// The same for RAW files, whose thumbnail can be large: the Ricoh GR's DNGs keep a 256x171 RGB
+/// one of about 131 KB after their IFDs.
 const RAW_HEAD_LEN: u32 = 256 * 1024;
 /// A PNG's size is in its IHDR chunk, straight after the signature.
 const PNG_HEAD_LEN: u32 = 64;
@@ -63,6 +65,7 @@ const PNG_HEAD_LEN: u32 = 64;
 const PREVIEW_HEAD_LENS: [u32; 2] = [256 * 1024, 1024 * 1024];
 const THUMB_QUALITY: u8 = 82;
 const PREVIEW_QUALITY: u8 = 88;
+const FULL_SIZE_QUALITY: u8 = 95;
 /// An embedded preview larger than this is implausible: the tags are wrong, so the whole
 /// file is read instead.
 const MAX_PREVIEW_SPAN: u64 = 64 * 1024 * 1024;
@@ -181,6 +184,27 @@ impl MediaService {
             .get_or_make(CacheKind::Preview, &key, file, || {
                 self.make_preview(cam, &key, file)
             })
+            .await
+    }
+
+    /// The picture for showing at 100%, every pixel as the camera saved it: a JPEG file's own, or
+    /// the largest JPEG inside a RAW file, with an EXIF orientation that says how to turn it. A
+    /// PNG comes as a JPEG of the same size. It isn't cached: a JPEG's original already is, since
+    /// its preview came from there, and the one in a RAW file is a few MB to read again.
+    pub async fn full_size(&self, cam: &dyn Camera, file: &CameraFile) -> CoreResult<Vec<u8>> {
+        if !file.format.is_previewable() {
+            return Err(CoreError::unsupported(PREVIEW_UNSUPPORTED)
+                .with_detail(format!("{} is {:?}", file.filename, file.format)));
+        }
+        let key = cam.cache_key();
+        if file.format == FileFormat::Png {
+            return self
+                .with_picture(cam, &key, file, |bytes, orientation| {
+                    imaging::render_jpeg(bytes, orientation, u32::MAX, FULL_SIZE_QUALITY)
+                })
+                .await;
+        }
+        self.with_picture(cam, &key, file, imaging::full_size_jpeg)
             .await
     }
 
@@ -448,52 +472,57 @@ impl MediaService {
         key: &str,
         file: &CameraFile,
     ) -> CoreResult<Vec<u8>> {
+        self.with_picture(cam, key, file, |bytes, orientation| {
+            imaging::render_jpeg(bytes, orientation, PREVIEW_MAX_EDGE, PREVIEW_QUALITY)
+        })
+        .await
+    }
+
+    /// What `make` makes of the picture OpenPTP shows for a file, given how to turn it: the
+    /// file itself, or the largest preview inside a RAW file.
+    async fn with_picture<F>(
+        &self,
+        cam: &dyn Camera,
+        key: &str,
+        file: &CameraFile,
+        make: F,
+    ) -> CoreResult<Vec<u8>>
+    where
+        F: Fn(&[u8], u16) -> CoreResult<Vec<u8>> + Copy + Send + 'static,
+    {
         if file.format.is_raw() {
-            return self.make_raw_preview(cam, key, file).await;
+            if let Some(found) = self.raw_preview_by_range(cam, key, file).await? {
+                match blocking(move || make(&found.jpeg, found.orientation)).await? {
+                    Ok(jpeg) => return Ok(jpeg),
+                    Err(err) => debug!(
+                        file = %file.filename,
+                        error = %err,
+                        detail = ?err.detail,
+                        "the located preview is no use; reading the whole file"
+                    ),
+                }
+            }
         }
         let path = self.original(cam, file, &CancelToken::new()).await?;
         let format = file.format;
         blocking(move || {
             let bytes = std::fs::read(&path)
                 .map_err(|err| fsutil::local_error(LocalOp::Read, &path, &err))?;
+            if format.is_raw() {
+                let found = imaging::raw_preview(&bytes).ok_or_else(|| {
+                    CoreError::unsupported("This RAW file has no preview OpenPTP can show.")
+                        .with_detail("no decodable JPEG preview in the RAW file")
+                })?;
+                return make(&found.jpeg, found.orientation);
+            }
             let orientation = if format == FileFormat::Jpeg {
                 imaging::orientation_of(&bytes).unwrap_or(1)
             } else {
                 1
             };
-            imaging::render_jpeg(&bytes, orientation, PREVIEW_MAX_EDGE, PREVIEW_QUALITY)
+            make(&bytes, orientation)
         })
         .await?
-    }
-
-    async fn make_raw_preview(
-        &self,
-        cam: &dyn Camera,
-        key: &str,
-        file: &CameraFile,
-    ) -> CoreResult<Vec<u8>> {
-        let render = |found: StoredPreview| {
-            blocking(move || {
-                imaging::render_jpeg(
-                    &found.jpeg,
-                    found.orientation,
-                    PREVIEW_MAX_EDGE,
-                    PREVIEW_QUALITY,
-                )
-            })
-        };
-        if let Some(found) = self.raw_preview_by_range(cam, key, file).await? {
-            match render(found).await? {
-                Ok(jpeg) => return Ok(jpeg),
-                Err(err) => debug!(
-                    file = %file.filename,
-                    error = %err,
-                    detail = ?err.detail,
-                    "the located preview didn't decode; reading the whole file"
-                ),
-            }
-        }
-        render(self.raw_preview_from_original(cam, file).await?).await?
     }
 
     /// The largest preview inside a RAW file, located from the head of the file and fetched on
@@ -555,28 +584,6 @@ impl MediaService {
             return Ok(Some(head[location.offset as usize..end as usize].to_vec()));
         }
         read_span(cam, file, location.offset, location.length).await
-    }
-
-    /// The largest preview inside a RAW file, from the whole file.
-    async fn raw_preview_from_original(
-        &self,
-        cam: &dyn Camera,
-        file: &CameraFile,
-    ) -> CoreResult<StoredPreview> {
-        let path = self.original(cam, file, &CancelToken::new()).await?;
-        blocking(move || {
-            let bytes = std::fs::read(&path)
-                .map_err(|err| fsutil::local_error(LocalOp::Read, &path, &err))?;
-            let found = imaging::raw_preview(&bytes).ok_or_else(|| {
-                CoreError::unsupported("This RAW file has no preview OpenPTP can show.")
-                    .with_detail("no decodable JPEG preview in the RAW file")
-            })?;
-            Ok(StoredPreview {
-                jpeg: found.jpeg,
-                orientation: found.orientation,
-            })
-        })
-        .await?
     }
 
     /// The first `len` bytes of the file: from the cached original when there is one, else a

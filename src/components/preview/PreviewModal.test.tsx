@@ -57,6 +57,32 @@ function press(key: string, init: Partial<KeyboardEventInit> = {}) {
   fireEvent.keyDown(target, { key, ...init });
 }
 
+/** Runs `body` in a 1000 x 700 stage on a screen with `pixelRatio` pixels to a CSS pixel. */
+async function inStage(body: () => void | Promise<void>, pixelRatio = 1, stage = { width: 1000, height: 700 }) {
+  const restore = fakeLayout({ ".pv-stage": stage });
+  const before = window.devicePixelRatio;
+  Object.defineProperty(window, "devicePixelRatio", { value: pixelRatio, configurable: true });
+  try {
+    await body();
+  } finally {
+    Object.defineProperty(window, "devicePixelRatio", { value: before, configurable: true });
+    restore();
+  }
+}
+
+function fullImg(): HTMLImageElement | null {
+  return screen.queryByTestId<HTMLImageElement>("viewer-full");
+}
+
+function loadFull(width: number, height: number) {
+  const img = fullImg();
+  if (!img) throw new Error("the full size wasn't asked for");
+  setNaturalSize(img, width, height);
+  fireEvent.load(img);
+}
+
+const canvasOf = (container: HTMLElement) => container.querySelector<HTMLElement>(".pv-canvas")!;
+
 function previewImg(container: HTMLElement): HTMLImageElement | null {
   return container.querySelector<HTMLImageElement>("img.pv-preview");
 }
@@ -598,9 +624,8 @@ describe("PreviewModal", () => {
     expect(screen.getByText("Crop works with JPEG, PNG and RAW photos.").closest("[role='status']")).toBeTruthy();
   });
 
-  it("toggles 100% zoom with Z once the preview has loaded", () => {
-    const restore = fakeLayout({ ".pv-stage": { width: 1000, height: 700 } });
-    try {
+  it("toggles 100% zoom with Z once the preview has loaded", () =>
+    inStage(() => {
       const { container } = renderViewer();
       const zoom = screen.getByRole("button", { name: "Zoom to 100%" }) as HTMLButtonElement;
       expect(zoom.disabled).toBe(true);
@@ -608,38 +633,143 @@ describe("PreviewModal", () => {
       expect(container.querySelector(".pv-stage")?.hasAttribute("data-zoomed")).toBe(false);
 
       loadPreview(container);
-      const canvas = container.querySelector<HTMLElement>(".pv-canvas")!;
+      const canvas = canvasOf(container);
       // Fitted into 968 x 668 (16 px breathing room).
       expect(parseFloat(canvas.style.width)).toBeCloseTo(968, 0);
       press("z");
       expect(container.querySelector(".pv-stage")?.getAttribute("data-zoomed")).toBe("true");
-      expect(canvas.style.width).toBe("3200px");
+      // The photo is 6000 x 4000; its preview is scaled up until the full size is there.
+      expect(canvas.style.width).toBe("6000px");
       expect(screen.getByRole("button", { name: "Fit to window" }).getAttribute("aria-pressed")).toBe("true");
       press("Z");
       expect(container.querySelector(".pv-stage")?.hasAttribute("data-zoomed")).toBe(false);
-    } finally {
-      restore();
-    }
-  });
+    }));
 
-  it("pans a zoomed photo by dragging, staying inside its edges", () => {
-    const restore = fakeLayout({ ".pv-stage": { width: 1000, height: 700 } });
-    try {
+  it("loads the full size on the first zoom only, and keeps it", () =>
+    inStage(() => {
+      const { container } = renderViewer();
+      loadPreview(container);
+      expect(fullImg()).toBeNull();
+      press("z");
+      const url = `openptp://localhost/7/full/104?v=${encodeURIComponent("12345678-IMG_1235.JPG")}`;
+      expect(fullImg()?.getAttribute("src")).toBe(url);
+      expect(fullImg()?.hasAttribute("data-shown")).toBe(false);
+      loadFull(6000, 4000);
+      expect(fullImg()?.getAttribute("data-shown")).toBe("true");
+
+      // Fitted, the preview is the better one to look at; the next zoom shows the full size at once.
+      press("z");
+      expect(fullImg()?.hasAttribute("data-shown")).toBe(false);
+      press("z");
+      expect(fullImg()?.getAttribute("data-shown")).toBe("true");
+      expect(fullImg()?.getAttribute("src")).toBe(url);
+    }));
+
+  it("shows one pixel of the photo for each pixel of a high-density screen", () =>
+    inStage(() => {
+      const { container } = renderViewer();
+      loadPreview(container);
+      press("z");
+      expect(canvasOf(container).style.width).toBe("3000px");
+      expect(canvasOf(container).style.height).toBe("2000px");
+    }, 2));
+
+  it("keeps the spot in the middle when the full size turns out different", () =>
+    inStage(() => {
+      // Nothing says how big the JPEG inside this RAW file is.
+      const items = [makeItem(1, { format: "raw", filename: "IMG_1234.NEF", width: null, height: null })];
+      const { container } = renderViewer({ items, index: 0 });
+      loadPreview(container);
+      // Zoomed in on a spot 1/4 of the way across the 968 x 645 fitted photo.
+      fireEvent.doubleClick(container.querySelector(".pv-stage")!, { clientX: 16 + 242, clientY: 350 });
+      const canvas = canvasOf(container);
+      expect(canvas.style.width).toBe("3200px");
+      const middle = () => (500 - parseFloat(/translate3d\(([-\d.]+)px/.exec(canvas.style.transform)![1])) / parseFloat(canvas.style.width);
+      const before = middle();
+      loadFull(5568, 3712);
+      expect(canvas.style.width).toBe("5568px");
+      expect(middle()).toBeCloseTo(before, 3);
+    }));
+
+  it("says when the full size can't be loaded, and tries again on the next zoom", () =>
+    inStage(async () => {
+      const tooLarge = "This photo is too large to show at full size.";
+      mockApi.mediaProblem.mockResolvedValueOnce(null).mockResolvedValueOnce({ status: 404, message: tooLarge });
+      const { container } = renderViewer();
+      loadPreview(container);
+      press("z");
+      fireEvent.error(fullImg()!);
+      const note = await screen.findByTestId("viewer-zoom-note");
+      expect(note.textContent).toBe("Couldn't load the full size. This is a smaller preview.");
+      expect(container.querySelector(".pv-stage")?.getAttribute("data-zoomed")).toBe("true");
+      expect(previewImg(container)?.getAttribute("data-loaded")).toBe("true");
+
+      press("z");
+      expect(screen.queryByTestId("viewer-zoom-note")).toBeNull();
+      press("z");
+      expect(fullImg()?.getAttribute("src")).toContain(encodeURIComponent("~retry1"));
+      fireEvent.error(fullImg()!);
+      await waitFor(() =>
+        expect(screen.getByTestId("viewer-zoom-note").textContent).toBe(`${tooLarge} This is a smaller preview.`),
+      );
+    }));
+
+  it("keeps to the preview when the full size is some other picture", () =>
+    inStage(async () => {
+      const { container } = renderViewer();
+      loadPreview(container);
+      press("z");
+      loadFull(4000, 6000);
+      expect(await screen.findByTestId("viewer-zoom-note")).toBeTruthy();
+      expect(fullImg()?.hasAttribute("data-shown")).toBe(false);
+      expect(canvasOf(container).style.width).toBe("6000px");
+    }));
+
+  it("says so while a slow full size loads", () =>
+    inStage(() => {
+      vi.useFakeTimers();
+      const { container } = renderViewer();
+      loadPreview(container);
+      press("z");
+      expect(screen.queryByTestId("viewer-zoom-note")).toBeNull();
+      act(() => {
+        vi.advanceTimersByTime(350);
+      });
+      expect(screen.getByTestId("viewer-zoom-note").textContent).toBe("Loading full size…");
+      loadFull(6000, 4000);
+      expect(screen.queryByTestId("viewer-zoom-note")).toBeNull();
+    }));
+
+  it("just gets closer when the photo is about as big as the window at 100%", () =>
+    inStage(
+      () => {
+        const { container } = renderViewer({ items: [makeRawOnlyItem(1)], index: 0 });
+        // The whole picture: the backend only scales down what is bigger than 3200 px.
+        loadPreview(container, 1616, 1080);
+        const canvas = canvasOf(container);
+        const fitted = parseFloat(canvas.style.width);
+        fireEvent.click(screen.getByRole("button", { name: "Zoom in" }));
+        expect(parseFloat(canvas.style.width)).toBeCloseTo(fitted * 2, 3);
+        expect(fullImg()).toBeNull();
+      },
+      1,
+      { width: 2000, height: 1400 },
+    ));
+
+  it("pans a zoomed photo by dragging, staying inside its edges", () =>
+    inStage(() => {
       const { container } = renderViewer();
       loadPreview(container, 3000, 2000);
       const stage = container.querySelector<HTMLElement>(".pv-stage")!;
       fireEvent.doubleClick(stage, { clientX: 500, clientY: 350 });
-      const canvas = container.querySelector<HTMLElement>(".pv-canvas")!;
+      const canvas = canvasOf(container);
       // Zoomed around the middle: (1000 - 3000) / 2 and (700 - 2000) / 2.
       expect(canvas.style.transform).toBe("translate3d(-1000px, -650px, 0)");
       fireEvent.pointerDown(stage, { pointerId: 1, button: 0, clientX: 500, clientY: 350 });
       fireEvent.pointerMove(stage, { pointerId: 1, clientX: 5000, clientY: 340 });
       fireEvent.pointerUp(stage, { pointerId: 1, clientX: 5000, clientY: 340 });
       expect(canvas.style.transform).toBe("translate3d(0px, -660px, 0)");
-    } finally {
-      restore();
-    }
-  });
+    }));
 
   it("keeps Tab inside the viewer", () => {
     renderViewer();

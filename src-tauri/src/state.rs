@@ -86,6 +86,8 @@ impl AppPaths {
 pub enum MediaKind {
     Thumb,
     Preview,
+    /// Every pixel of the picture, for 100% zoom.
+    Full,
 }
 
 /// Why a media request produced no picture.
@@ -283,6 +285,11 @@ impl AppState {
             MediaKind::Preview => self
                 .media
                 .preview(camera.as_ref(), &file)
+                .await
+                .map_err(MediaError::Failed),
+            MediaKind::Full => self
+                .media
+                .full_size(camera.as_ref(), &file)
                 .await
                 .map_err(MediaError::Failed),
         }

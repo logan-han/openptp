@@ -28,6 +28,12 @@ export function previewSrc(session: number, item: PhotoItem, attempt = 0): strin
   return api.previewUrl(session, item.primary, attempt > 0 ? `${v}~retry${attempt}` : v);
 }
 
+/** Every pixel of the picture the preview shows. `attempt` works as in {@link previewSrc}. */
+export function fullSrc(session: number, item: PhotoItem, attempt = 0): string {
+  const v = cacheBuster(item);
+  return api.fullUrl(session, item.primary, attempt > 0 ? `${v}~retry${attempt}` : v);
+}
+
 /** The backend can render a preview: not a video, and the primary file is JPEG, PNG or RAW. */
 export function isPreviewable(item: PhotoItem): boolean {
   const file = primaryFile(item);
@@ -134,7 +140,8 @@ function matchShape(size: Size, shown: Size | null | undefined): Size {
   return shownLandscape === sizeLandscape ? size : { width: size.height, height: size.width };
 }
 
-function sameProportions(a: Size, b: Size): boolean {
+/** Whether two sizes can be the same picture at different scales. */
+export function sameProportions(a: Size, b: Size): boolean {
   const want = b.width / b.height;
   return Math.abs(a.width / a.height - want) <= SAME_PROPORTIONS * want;
 }
@@ -164,6 +171,29 @@ export function cropSource(
   }
   const full = fullResolutionSize(item, metadata, shown);
   return full ? { size: full, exact: false, approximate: false } : null;
+}
+
+/**
+ * Long edge the backend scales previews down to (`PREVIEW_MAX_EDGE` in
+ * crates/openptp-core/src/imaging/mod.rs). It never scales one up.
+ */
+export const PREVIEW_MAX_EDGE = 3200;
+
+/**
+ * Size of the picture {@link fullSrc} gives, as displayed, before it has loaded: the preview's own
+ * when that wasn't scaled down, else the size a crop is cut from, which is the same picture. Null
+ * when nothing known fits the preview.
+ */
+export function fullPictureSize(
+  item: PhotoItem,
+  metadata: ItemMetadata | null | undefined,
+  preview: Size | null | undefined,
+): Size | null {
+  if (!hasSize(preview)) return null;
+  if (Math.max(preview.width, preview.height) < PREVIEW_MAX_EDGE) return preview;
+  const source = cropSource(item, metadata, preview);
+  if (!source || !sameProportions(source.size, preview)) return null;
+  return !source.approximate && source.size.width >= preview.width ? source.size : null;
 }
 
 /** The size of {@link cropSource}. */
