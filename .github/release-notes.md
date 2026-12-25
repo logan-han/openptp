@@ -4,7 +4,7 @@
 
 **SteamOS** (Steam Machine, Steam Deck): download `openptp_VERSION_amd64.AppImage` and add it with Gear Lever from Discover; see [SteamOS](REPO_URL#steamos-steam-machine-steam-deck).
 
-**Other Linux** (x86_64 and aarch64):
+**Other Linux** (x86_64 and aarch64, on Ubuntu 24.04, Debian 13, Fedora 40 or newer):
 
 - Debian, Ubuntu and derivatives: `sudo apt install ./openptp_VERSION_amd64.deb` (or `_arm64.deb`)
 - Fedora, openSUSE and other RPM distros: `sudo dnf install ./openptp-VERSION-1.x86_64.rpm` (or `.aarch64.rpm`)

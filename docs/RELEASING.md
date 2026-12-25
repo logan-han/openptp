@@ -124,4 +124,4 @@ If the private key leaks, make a new pair, put the new public key in `tauri.conf
 
 ## Runner images
 
-Both Linux release builds run on Ubuntu 24.04 (`ubuntu-24.04` and `ubuntu-24.04-arm`), so the bundles need its glibc, 2.39, or newer, and the AppImages carry its WebKitGTK. Building on a newer Ubuntu raises that minimum: change it in the [README](../README.md#other-linux) too.
+Both Linux release builds run on Ubuntu 24.04 (`ubuntu-24.04` and `ubuntu-24.04-arm`), so the bundles need its glibc, 2.39, or newer, and the AppImages carry its WebKitGTK. Building on a newer Ubuntu raises that minimum: change it in the [README](../README.md#other-linux) and the [release notes](../.github/release-notes.md) too, and say so first thing in that version's notes. An AppImage updates itself on a system that is too old for the new one, and then doesn't open.

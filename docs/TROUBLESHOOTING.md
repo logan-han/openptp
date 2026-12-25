@@ -1,5 +1,6 @@
 # Troubleshooting
 
+- [The AppImage doesn't open (Linux)](#the-appimage-doesnt-open-linux)
 - [Camera not detected](#camera-not-detected)
 - ["Image Capture is using the camera" (macOS)](#image-capture-is-using-the-camera-macos)
 - [Permission denied (Linux)](#permission-denied-linux)
@@ -15,6 +16,10 @@
 - [Slow transfers](#slow-transfers)
 - [Logs and the read-only probe](#logs-and-the-read-only-probe)
 - [Reporting a bug](#reporting-a-bug)
+
+## The AppImage doesn't open (Linux)
+
+Run it from a terminal to see why. A message that ends in `GLIBC_2.38' not found` (or a higher number) means the system is too old for this version of OpenPTP, which needs Ubuntu 24.04, Debian 13, Fedora 40 or newer. Update the system, or go back to [OpenPTP 0.1.1](https://github.com/logan-han/openptp/releases/tag/v0.1.1), whose x86_64 AppImage also runs on Ubuntu 22.04, and choose **Later** when it offers a newer version.
 
 ## Camera not detected
 
