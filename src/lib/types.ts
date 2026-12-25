@@ -155,6 +155,8 @@ export interface CatalogProgress {
    * shots just read.
    */
   fromCache: boolean;
+  /** Handles of the files in `newItems` that OpenPTP copied to this computer before. */
+  copied: number[];
 }
 
 export interface Catalog {
@@ -164,6 +166,8 @@ export interface Catalog {
   fileCount: number;
   /** Every storage on the camera with fresh free space, not only the ones listed. */
   storages: StorageSummary[];
+  /** Handles of the files in `items` that OpenPTP copied to this computer before. */
+  copied: number[];
 }
 
 export interface ExifSummary {
@@ -262,6 +266,8 @@ export type TransferEvent =
       status: FileStatus;
       path: string | null;
       message: string | null;
+      /** The computer has a complete copy of the file now. False for one that couldn't be checked. */
+      onComputer: boolean;
     }
   | { type: "finished"; jobId: string; outcome: TransferOutcome };
 

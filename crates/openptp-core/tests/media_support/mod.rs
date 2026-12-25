@@ -364,6 +364,17 @@ impl Run {
         self.done().into_iter().map(|d| d.1).collect()
     }
 
+    /// Whether each `FileDone` said the computer has the file, in order.
+    pub fn on_computer(&self) -> Vec<bool> {
+        self.events
+            .iter()
+            .filter_map(|e| match e {
+                TransferEvent::FileDone { on_computer, .. } => Some(*on_computer),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn progress_count(&self) -> usize {
         self.events
             .iter()

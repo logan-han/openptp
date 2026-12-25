@@ -951,6 +951,53 @@ async fn a_reconnect_streams_the_saved_listing_at_once() {
 }
 
 #[tokio::test]
+async fn files_copied_before_are_named_as_their_items_stream() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = Arc::new(Cache::new(dir.path().join("cache")).unwrap());
+    let root = dir.path().join("camera");
+    let camera = mock(&root);
+    let one = handle(&camera, "Internal memory/DCIM/100MEDIA/IMG_0001.JPG");
+    let three = handle(&camera, "SD card/DCIM/101MEDIA/IMG_0003.JPG");
+    {
+        let earlier = CopyHistory::new(dir.path().join("copied"));
+        for handle in [one, three] {
+            earlier.add(&camera.cache_key(), &camera.file(handle).unwrap());
+        }
+    }
+    let (events, _) = recorder();
+    let history = Arc::new(CopyHistory::new(dir.path().join("copied")));
+    let link = CameraLink::remembering(events, cache, history);
+    let scope = CatalogOptions {
+        pair_raw_jpeg: true,
+    };
+    // Read from the camera the first time, from the saved listing the second.
+    for from_cache in [false, true] {
+        let camera = Arc::new(MockCamera::open(&root, MockOptions::default()).unwrap());
+        connect(&link, camera).await;
+        let streamed = Streamed::default();
+        let record = Arc::clone(&streamed);
+        let catalog = link
+            .load_catalog(&[], scope, &move |p: CatalogProgress| {
+                record.lock().unwrap().push(p)
+            })
+            .await
+            .unwrap();
+        let mut copied = catalog.copied;
+        copied.sort_unstable();
+        assert_eq!(copied, [one, three]);
+        for message in streamed.lock().unwrap().iter() {
+            let sent: Vec<u32> = message
+                .new_items
+                .iter()
+                .flat_map(|item| item.files.iter().map(|f| f.handle))
+                .filter(|handle| [one, three].contains(handle))
+                .collect();
+            assert_eq!(message.copied, sent, "from the cache: {from_cache}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_refresh_reads_the_camera_even_when_a_saved_listing_matches() {
     let dir = tempfile::tempdir().unwrap();
     let (events, _) = recorder();

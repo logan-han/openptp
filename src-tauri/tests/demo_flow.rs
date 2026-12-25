@@ -277,6 +277,16 @@ async fn demo_camera_end_to_end() {
     .await;
     assert_eq!((copy.copied, copy.failed), (2, 0), "{:?}", copy.failures);
     assert_eq!(copy.saved_paths.len(), 2);
+    assert!(catalog.copied.is_empty(), "nothing was copied before");
+    let mut copied = state
+        .load_catalog(&[], &no_progress())
+        .await
+        .unwrap()
+        .copied;
+    copied.sort_unstable();
+    let mut expected = [jpegs[0].primary, jpegs[1].primary];
+    expected.sort_unstable();
+    assert_eq!(copied, expected);
     assert!(copy
         .saved_paths
         .iter()
@@ -461,6 +471,39 @@ async fn the_demo_camera_streams_its_items_and_reuses_its_listing() {
         .iter()
         .filter(|m| m.storage_id == internal)
         .all(|m| !m.from_cache));
+    state.shutdown().await;
+}
+
+#[tokio::test]
+async fn copied_photos_are_still_known_after_a_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let start = || {
+        let (events, _) = recorder();
+        AppState::new(AppPaths::under(tmp.path()), Settings::default(), events).unwrap()
+    };
+    let state = start();
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    let (messages, items) = load_streamed(&state).await;
+    assert!(messages.iter().all(|m| m.copied.is_empty()));
+    let photo = deletable_jpegs(&items)[0].files[0].clone();
+    let request = |name: &str| TransferRequest {
+        handles: vec![photo.handle],
+        mode: TransferMode::Copy,
+        destination_dir: tmp.path().join(name).to_string_lossy().into_owned(),
+        layout: FolderLayout::Flat,
+        conflict: ConflictPolicy::SkipIdentical,
+        ignore_free_space: false,
+    };
+    assert_eq!(transfer(&state, request("Pictures")).await.copied, 1);
+    state.shutdown().await;
+    // Where the copy went since doesn't matter.
+    std::fs::remove_dir_all(tmp.path().join("Pictures")).unwrap();
+
+    let state = start();
+    state.connect(DEMO_CAMERA_ID, false).await.unwrap();
+    let (messages, _) = load_streamed(&state).await;
+    let copied: Vec<u32> = messages.iter().flat_map(|m| m.copied.clone()).collect();
+    assert_eq!(copied, [photo.handle]);
     state.shutdown().await;
 }
 

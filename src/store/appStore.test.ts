@@ -8,6 +8,7 @@ import { DEMO_CAMERA_ID, type Catalog, type CatalogProgress, type FileFailure } 
 import { memoryStorage } from "../test/fixtures";
 import { EARLY_DROP_MS, createAppStore, disconnectReason, failureSummary, type StoreOptions } from "./appStore";
 import { COPY_ONLY_DISMISSED_KEY } from "./logic/copyOnly";
+import { isCopied } from "./logic/items";
 import { summariseTransfer } from "./logic/transfer";
 import type { AppState } from "./types";
 import { selectView } from "./view";
@@ -642,6 +643,92 @@ describe("transfers", () => {
     expect(second.notes).toEqual([{ filename: file.filename, renamedTo: saved, message: null }]);
     const summary = summariseTransfer(second.outcome!, "~/Pictures/OpenPTP", second);
     expect(summary.details).toEqual([`1 file had the same name as another already in the folder, so it was saved as ${saved}`]);
+  });
+});
+
+describe("copied photos", () => {
+  const isMarked = (s: AppState, id: string) => isCopied(view(s).byId.get(id)!, s.catalog.copied);
+  const copy = async (state: () => AppState, ids: string[]) => {
+    await state().actions.startTransfer("copy", ids);
+    await vi.waitFor(() => expect(state().transfer?.status).toBe("finished"));
+    state().actions.dismissTransfer();
+  };
+
+  it("are marked once copied, and still are on the next connection", async () => {
+    const { state, a } = await connected();
+    const [first, second, third] = view(state()).order;
+    expect(state().catalog.copied.size).toBe(0);
+    await copy(state, [first, second]);
+    expect([first, second, third].map((id) => isMarked(state(), id))).toEqual([true, true, false]);
+    // A second copy skips them, and they stay marked.
+    await copy(state, [first]);
+    expect(isMarked(state(), first)).toBe(true);
+
+    const id = state().camera!.summary.id;
+    await a().disconnect();
+    expect(state().catalog.copied.size).toBe(0);
+    await a().connect(id);
+    expect([first, second, third].map((i) => isMarked(state(), i))).toEqual([true, true, false]);
+  });
+
+  it("leave the New filter, which takes the focus along", async () => {
+    const { state, a } = await connected(["copied"]);
+    const all = view(state()).scoped.length;
+    const fresh = view(state()).newCount;
+    expect(fresh).toBeGreaterThan(0);
+    expect(fresh).toBeLessThan(all);
+    a().setNewOnly(true);
+    expect(view(state()).visible).toHaveLength(fresh);
+    expect(view(state()).kindCounts.all).toBe(fresh);
+
+    const [first, second] = view(state()).order;
+    a().clickItem(first, { toggle: false, range: false });
+    await copy(state, [first]);
+    expect(view(state()).indexById.has(first)).toBe(false);
+    expect(state().selection).toMatchObject({ focusId: second, selected: new Set([second]) });
+    // With a kind chosen as well, both apply.
+    a().setKindFilter("raw");
+    expect(view(state()).visible.every((i) => i.hasRaw && !i.hasJpeg && !isMarked(state(), i.id))).toBe(true);
+    a().clearFilters();
+    expect(view(state()).visible).toHaveLength(all);
+  });
+
+  it("stay in the viewer until it closes", async () => {
+    const { state, a } = await connected(["copied"]);
+    a().setNewOnly(true);
+    const [first, second] = view(state()).order;
+    a().openViewer(first);
+    await copy(state, [first]);
+    // Marked at once, but the photo on screen doesn't go because its copy finished.
+    expect(isMarked(state(), first)).toBe(true);
+    expect(view(state()).order[0]).toBe(first);
+    a().closeViewer();
+    expect(view(state()).order[0]).toBe(second);
+    expect(state().selection.focusId).toBe(second);
+    expect(state().catalog.stillNew.size).toBe(0);
+  });
+
+  it("start on a new connection with every photo showing", async () => {
+    const { state, a } = await connected(["copied"]);
+    a().setNewOnly(true);
+    const id = state().camera!.summary.id;
+    await a().disconnect();
+    await a().connect(id);
+    expect(state().newOnly).toBe(false);
+  });
+
+  it("are known as soon as they stream in", async () => {
+    const { backend, holdAnswers, finish } = heldBackend(["copied"]);
+    const { state, a } = withBackend(backend);
+    holdAnswers();
+    void a().init();
+    await vi.waitFor(() => expect(state().catalog.items).toHaveLength(150));
+    expect(state().catalog.status).toBe("loading");
+    const streamed = state().catalog.copied;
+    expect(streamed.size).toBeGreaterThan(0);
+    finish();
+    await vi.waitFor(() => expect(state().catalog.status).toBe("ready"));
+    expect(state().catalog.copied).toEqual(streamed);
   });
 });
 

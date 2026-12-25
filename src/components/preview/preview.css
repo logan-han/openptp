@@ -113,11 +113,15 @@
   font-variant-numeric: tabular-nums;
 }
 
-.pv-title-protected {
+.pv-title-protected,
+.pv-title-copied {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   align-self: center;
+}
+
+.pv-title-protected {
   color: var(--warning);
 }
 

@@ -1,4 +1,4 @@
-import { AlertTriangle, ImageOff, Loader2, RotateCw, SearchX } from "lucide-react";
+import { AlertTriangle, FolderCheck, ImageOff, Loader2, RotateCw, SearchX } from "lucide-react";
 import { useMemo, useRef } from "react";
 
 import { plural } from "../../lib/format";
@@ -12,12 +12,13 @@ import { useElementSize } from "../../hooks/useElementSize";
 /** The middle of the main screen: the grid, or why there's no grid yet. */
 export function CatalogContent() {
   const view = useView();
-  const { status, error, loadedOnce, storageScope, filtered } = useAppShallow((s) => ({
+  const { status, error, loadedOnce, storageScope, filtered, allCopied } = useAppShallow((s) => ({
     status: s.catalog.status,
     error: s.catalog.error,
     loadedOnce: s.catalog.loadedOnce,
     storageScope: s.storageScope,
-    filtered: s.kindFilter !== "all",
+    filtered: s.kindFilter !== "all" || s.newOnly,
+    allCopied: s.kindFilter === "all" && s.newOnly,
   }));
   const loading = status === "loading";
 
@@ -60,6 +61,17 @@ export function CatalogContent() {
       ) : null}
       {view.visible.length > 0 ? (
         <PhotoGrid />
+      ) : view.scoped.length > 0 && allCopied && !loading ? (
+        <div className="catalog-state" data-testid="nothing-new">
+          <FolderCheck size={28} className="catalog-state-icon" aria-hidden />
+          <h2>Nothing new to copy</h2>
+          <p>Everything here has been copied to this computer.</p>
+          <div className="actions">
+            <button type="button" className="btn" data-testid="show-everything" onClick={actions.clearFilters}>
+              Show everything
+            </button>
+          </div>
+        </div>
       ) : view.scoped.length > 0 && filtered ? (
         <div className="catalog-state" data-testid="no-matches">
           <SearchX size={28} className="catalog-state-icon" aria-hidden />
@@ -68,7 +80,7 @@ export function CatalogContent() {
             {plural(view.scoped.length, "item")} {view.scoped.length === 1 ? "is" : "are"} hidden by the filters above.
           </p>
           <div className="actions">
-            <button type="button" className="btn" onClick={() => actions.setKindFilter("all")}>
+            <button type="button" className="btn" data-testid="show-everything" onClick={actions.clearFilters}>
               Show everything
             </button>
           </div>

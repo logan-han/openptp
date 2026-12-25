@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type CSSPrope
 
 import { PRIORITY_NEARBY, PRIORITY_VISIBLE } from "../../lib/thumbQueue";
 import { actions, useAppShallow, useView } from "../../store";
-import type { ItemGroup } from "../../store/logic/items";
+import { isCopied, type ItemGroup } from "../../store/logic/items";
 import { buildRows, rowOfItem } from "../../store/logic/layout";
 import { readPxToken, useElementSize } from "../../hooks/useElementSize";
 import { gridMetrics, type GridSpacing } from "./metrics";
@@ -47,13 +47,15 @@ function activeHeaderFor(headers: readonly number[], index: number): number {
 /** The virtualised photo grid, grouped by day with sticky headers. */
 export function PhotoGrid() {
   const view = useView();
-  const { tileSize, session, selected, focusId, focusRequest, kindFilter, scope, sortOrder } = useAppShallow((s) => ({
+  const { tileSize, session, copied, selected, focusId, focusRequest, kindFilter, newOnly, scope, sortOrder } = useAppShallow((s) => ({
     tileSize: s.settings.thumbnailSize,
     session: s.camera?.session ?? 0,
+    copied: s.catalog.copied,
     selected: s.selection.selected,
     focusId: s.selection.focusId,
     focusRequest: s.focusRequest,
     kindFilter: s.kindFilter,
+    newOnly: s.newOnly,
     scope: s.storageScope,
     sortOrder: s.settings.sortOrder,
   }));
@@ -99,7 +101,7 @@ export function PhotoGrid() {
   // A different set of photos starts at the top.
   useLayoutEffect(() => {
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-  }, [kindFilter, scope, sortOrder]);
+  }, [kindFilter, newOnly, scope, sortOrder]);
 
   // Keyboard moves: bring the tile into view, then give it DOM focus.
   useEffect(() => {
@@ -205,6 +207,7 @@ export function PhotoGrid() {
                   key={item.id}
                   item={item}
                   session={session}
+                  copied={isCopied(item, copied)}
                   selected={selected.has(item.id)}
                   tabbable={item.id === tabStopId}
                   wellSize={metrics.wellSize}

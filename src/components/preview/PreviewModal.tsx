@@ -12,6 +12,7 @@ import {
   Crop,
   ExternalLink,
   Film,
+  FolderCheck,
   FolderInput,
   FolderOpen,
   ImageOff,
@@ -29,6 +30,7 @@ import { api } from "../../lib/api";
 import { formatNumber } from "../../lib/format";
 import { isMac, revealLabel } from "../../lib/platform";
 import type { CropResult, PhotoItem } from "../../lib/types";
+import { isCopied } from "../../store/logic/items";
 import { COPY_ONLY_DELETE_HINT } from "../common/copyOnly";
 import { isDestructiveTarget } from "../common/destructive";
 import { CropEditor } from "./CropEditor";
@@ -91,6 +93,7 @@ function Viewer({
   item,
   session,
   canDelete,
+  copied,
   selected,
   settings,
   onNavigate,
@@ -448,6 +451,12 @@ function Viewer({
             <span className="pv-title-meta pv-title-protected">
               <Lock size={12} aria-hidden="true" />
               Protected
+            </span>
+          ) : null}
+          {isCopied(item, copied) ? (
+            <span className="pv-title-meta pv-title-copied" title="Copied to this computer" data-testid="viewer-copied">
+              <FolderCheck size={13} aria-hidden="true" />
+              Copied
             </span>
           ) : null}
           {selected.size > 0 ? (

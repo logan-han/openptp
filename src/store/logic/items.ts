@@ -33,6 +33,11 @@ export function matchesKind(item: PhotoItem, filter: KindFilter): boolean {
   return filter === "all" || classifyItem(item) === filter;
 }
 
+/** Whether every file of the shot has been copied to this computer: a RAW without its JPEG hasn't. */
+export function isCopied(item: PhotoItem, copied: ReadonlySet<number>): boolean {
+  return copied.size > 0 && item.files.every((f) => copied.has(f.handle));
+}
+
 function primaryFile(item: PhotoItem): CameraFile | undefined {
   return item.files.find((f) => f.handle === item.primary) ?? item.files[0];
 }

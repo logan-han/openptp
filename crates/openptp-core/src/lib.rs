@@ -13,6 +13,7 @@ pub mod catalog;
 pub mod demo;
 pub mod editing;
 pub mod error;
+pub mod history;
 pub mod imaging;
 pub mod media;
 pub mod model;

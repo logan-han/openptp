@@ -9,6 +9,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use openptp_core::camera::Camera;
+use openptp_core::history::CopyHistory;
 use openptp_core::media::MediaService;
 use openptp_core::model::{
     CameraFile, FileFailure, FileStatus, TransferEvent, TransferMode, TransferOutcome,
@@ -27,6 +28,31 @@ const NOT_TRANSFERRED: &str =
 const FAILED: &str = "This file couldn't be copied.";
 /// Given to a file copied but left on the camera whose `FileDone` event carried no message.
 const NOT_DELETED: &str = "Copied, but the camera didn't delete it.";
+
+/// An emitter that adds each of `files` to the history of the camera `camera_key` once the
+/// computer has it, before passing the event on. Every file is remembered as it is done, so a job
+/// that never ends still leaves the ones it copied marked.
+pub(super) fn remembering(
+    history: Arc<CopyHistory>,
+    camera_key: String,
+    files: &[CameraFile],
+    emit: EmitFn,
+) -> EmitFn {
+    let files: HashMap<u32, CameraFile> = files.iter().map(|f| (f.handle, f.clone())).collect();
+    Arc::new(move |event: TransferEvent| {
+        if let TransferEvent::FileDone {
+            handle,
+            on_computer: true,
+            ..
+        } = &event
+        {
+            if let Some(file) = files.get(handle) {
+                history.add(&camera_key, file);
+            }
+        }
+        emit(event);
+    })
+}
 
 /// Run the transfer and return its outcome. `emit` sees every event, ending with exactly one
 /// `Finished`.
@@ -278,6 +304,7 @@ mod tests {
             status,
             path: saved.then(|| format!("/out/IMG_{handle:04}.JPG")),
             message: message.map(str::to_string),
+            on_computer: saved,
         }
     }
 
@@ -309,6 +336,27 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn remembers_each_file_the_computer_has_as_it_is_done() {
+        let tmp = tempfile::tempdir().unwrap();
+        let history = Arc::new(CopyHistory::new(tmp.path().into()));
+        let files: Vec<CameraFile> = (1..=3)
+            .map(|handle| CameraFile {
+                captured_at: Some("2026-11-04T10:15:30".into()),
+                ..file(handle)
+            })
+            .collect();
+        let (emit, events) = collector();
+        let emit = remembering(Arc::clone(&history), "camera".into(), &files, emit);
+        emit(progress(500));
+        emit(file_done(1, FileStatus::Copied, true, None));
+        emit(file_done(2, FileStatus::Failed, false, None));
+        assert_eq!(history.copied("camera", &files), [1]);
+        emit(file_done(3, FileStatus::Skipped, true, None));
+        assert_eq!(history.copied("camera", &files), [1, 3]);
+        assert_eq!(events.lock().unwrap().len(), 4, "every event goes on");
     }
 
     #[test]

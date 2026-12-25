@@ -1,4 +1,4 @@
-import { Check, Lock } from "lucide-react";
+import { Check, FolderCheck, Lock } from "lucide-react";
 import { memo, type CSSProperties } from "react";
 
 import { formatCameraDateTime } from "../../lib/format";
@@ -20,6 +20,8 @@ function formatKind(item: PhotoItem): FormatKind {
 interface TileProps {
   item: PhotoItem;
   session: number;
+  /** All of it has been copied to this computer. */
+  copied: boolean;
   selected: boolean;
   /** The roving tab stop. */
   tabbable: boolean;
@@ -30,10 +32,16 @@ interface TileProps {
   priority: number;
 }
 
-export const Tile = memo(function Tile({ item, session, selected, tabbable, wellSize, height, compact, priority }: TileProps) {
+export const Tile = memo(function Tile({ item, session, copied, selected, tabbable, wellSize, height, compact, priority }: TileProps) {
   const url = thumbnailSrc(session, item);
   const badge = itemBadge(item);
-  const label = [item.baseName, badge, formatCameraDateTime(itemDate(item), "no date"), item.protected ? "protected" : null]
+  const label = [
+    item.baseName,
+    badge,
+    formatCameraDateTime(itemDate(item), "no date"),
+    copied ? "copied" : null,
+    item.protected ? "protected" : null,
+  ]
     .filter(Boolean)
     .join(", ");
   const wellStyle: CSSProperties = { width: wellSize, height: wellSize };
@@ -69,6 +77,11 @@ export const Tile = memo(function Tile({ item, session, selected, tabbable, well
         {item.protected ? (
           <span className="tile-lock" title="Protected on the camera">
             <Lock size={11} aria-hidden />
+          </span>
+        ) : null}
+        {copied ? (
+          <span className="tile-copied" title="Copied to this computer" data-testid="tile-copied">
+            <FolderCheck size={12} aria-hidden />
           </span>
         ) : null}
       </div>

@@ -57,6 +57,8 @@ const EMPTY_CATALOG: CatalogState = {
   error: null,
   loadedHidden: [],
   loadedOnce: false,
+  copied: new Set(),
+  stillNew: new Set(),
 };
 
 const EMPTY_UPDATE: UpdateState = {
@@ -123,8 +125,13 @@ function countFiles(items: readonly PhotoItem[]): number {
  * a saved listing (`fromCache`) are as good as items just read: the backend only uses one the
  * camera still matches exactly.
  */
-function streamed(p: CatalogProgress): { total: number | null; newItems: PhotoItem[] } {
-  return { total: p.total ?? null, newItems: p.newItems ?? [] };
+function streamed(p: CatalogProgress): { total: number | null; newItems: PhotoItem[]; copied: number[] } {
+  return { total: p.total ?? null, newItems: p.newItems ?? [], copied: p.copied ?? [] };
+}
+
+/** `known` and `handles`; the same set when there is nothing to add, so what depends on it stays put. */
+function withHandles(known: ReadonlySet<number>, handles: readonly number[]): ReadonlySet<number> {
+  return handles.some((h) => !known.has(h)) ? new Set([...known, ...handles]) : known;
 }
 
 export function isTransferRunning(t: TransferState | null): boolean {
@@ -260,21 +267,16 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
     };
 
     /**
-     * Drop handles that left the camera from the grid and the selection. When the focused
-     * photo went, the focus (and a single selection) moves to the photo that took its place,
-     * so culling can carry on from the keyboard.
+     * Change which photos the grid shows with `change`, which returns the ids that became others,
+     * if any. When the focused photo goes, the focus (and a single selection) moves to the photo
+     * that took its place, so culling can carry on from the keyboard.
      */
-    const applyRemoval = (handles: readonly number[]) => {
-      if (handles.length === 0) return { removed: [] as PhotoItem[] };
-      for (const removedHere of loads.values()) for (const handle of handles) removedHere.add(handle);
+    const keepPlace = (change: () => ReadonlyMap<string, string> | undefined) => {
       const state = get();
-      const result = removeHandles(state.catalog.items, handles);
-      if (!result.changed) return { removed: result.removed };
       const beforeView = selectView(state);
       const focusIndex = state.selection.focusId ? beforeView.indexById.get(state.selection.focusId) : undefined;
       const singleSelection = state.selection.selected.size === 1 && state.selection.focusId !== null && state.selection.selected.has(state.selection.focusId);
-      set({ catalog: { ...state.catalog, items: result.items, fileCount: countFiles(result.items) } });
-      syncSelection(result.renamed);
+      syncSelection(change());
       const after = get();
       const afterView = selectView(after);
       if (focusIndex !== undefined && after.selection.focusId === null && afterView.order.length > 0) {
@@ -287,7 +289,45 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const quiet = after.viewer !== null || after.dialog !== null;
         set({ selection, focusRequest: quiet ? after.focusRequest : { id: nextId, seq: ++focusSeq } });
       }
+    };
+
+    /** Drop handles that left the camera from the grid and the selection. */
+    const applyRemoval = (handles: readonly number[]) => {
+      if (handles.length === 0) return { removed: [] as PhotoItem[] };
+      for (const removedHere of loads.values()) for (const handle of handles) removedHere.add(handle);
+      const state = get();
+      const result = removeHandles(state.catalog.items, handles);
+      if (result.changed) {
+        keepPlace(() => {
+          set({ catalog: { ...state.catalog, items: result.items, fileCount: countFiles(result.items) } });
+          return result.renamed;
+        });
+      }
       return { removed: result.removed };
+    };
+
+    /** Mark files the computer has copies of now. Behind the viewer, the New filter waits for it to close. */
+    const markCopied = (handles: readonly number[]) => {
+      keepPlace(() => {
+        const { catalog, viewer } = get();
+        set({
+          catalog: {
+            ...catalog,
+            copied: withHandles(catalog.copied, handles),
+            stillNew: viewer ? withHandles(catalog.stillNew, handles) : catalog.stillNew,
+          },
+        });
+        return undefined;
+      });
+    };
+
+    /** The viewer has closed: photos copied from it leave the New filter. */
+    const settleCopied = () => {
+      if (get().catalog.stillNew.size === 0) return;
+      keepPlace(() => {
+        set({ catalog: { ...get().catalog, stillNew: EMPTY_CATALOG.stillNew } });
+        return undefined;
+      });
     };
 
     /** Free space and battery change after transfers and deletes. */
@@ -357,6 +397,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
               ...t,
               done: { ...t.done, [e.status]: t.done[e.status] + 1 },
               notes: note ? [...t.notes, note] : t.notes,
+              onComputer: e.onComputer ? [...t.onComputer, e.handle] : t.onComputer,
             },
           });
           break;
@@ -372,6 +413,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             },
           });
           applyRemoval(e.outcome.removedHandles);
+          markCopied(t.onComputer);
           void refreshDetailsQuietly();
           break;
         }
@@ -539,6 +581,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             catalog: { ...EMPTY_CATALOG, status: "loading", progress: NO_PROGRESS },
             storageScope: defaultScope(details.storages),
             kindFilter: "all",
+            newOnly: false,
             selection: EMPTY_SELECTION,
             viewer: null,
             pendingDelete: null,
@@ -668,6 +711,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         // Shots stream in faster than the grid needs to redraw: gather them and show them at
         // most every STREAM_FLUSH_MS, the first ones straight away.
         const batches: PhotoItem[][] = [];
+        const copiedBefore: number[] = [];
         let flushTimer: ReturnType<typeof setTimeout> | null = null;
         let lastFlush = Number.NEGATIVE_INFINITY;
         const flush = () => {
@@ -677,8 +721,10 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           const state = get();
           if (!loads.has(token) || !state.camera || state.camera.session !== session) {
             batches.length = 0;
+            copiedBefore.length = 0;
             return;
           }
+          const copied = withHandles(state.catalog.copied, copiedBefore.splice(0));
           let items = state.catalog.items;
           for (const batch of batches.splice(0)) {
             // Photos deleted or moved since the camera listed them stay gone.
@@ -691,6 +737,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             catalog: {
               ...state.catalog,
               items,
+              copied,
               fileCount: changed ? countFiles(items) : state.catalog.fileCount,
               progress: summariseProgress(storageProgress.values()),
             },
@@ -700,7 +747,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
 
         const onProgress = (p: CatalogProgress) => {
           if (!loads.has(token) || !owns(p.storageId)) return;
-          const { total, newItems } = streamed(p);
+          const { total, newItems, copied } = streamed(p);
+          copiedBefore.push(...copied);
           storageProgress.set(p.storageId, { scanned: p.scanned, total, currentFolder: p.currentFolder });
           if (newItems.length > 0) batches.push(newItems);
           const wait = STREAM_FLUSH_MS - (now() - lastFlush);
@@ -760,6 +808,8 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
                   ? state.catalog.loadedHidden
                   : [...new Set([...state.catalog.loadedHidden, hidden])],
               loadedOnce: true,
+              copied: withHandles(state.catalog.copied, result.copied ?? []),
+              stillNew: state.catalog.stillNew,
             },
           });
           syncSelection();
@@ -812,6 +862,17 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       setKindFilter(filter) {
         if (get().kindFilter === filter) return;
         set({ kindFilter: filter });
+        syncSelection();
+      },
+
+      setNewOnly(on) {
+        if (get().newOnly === on) return;
+        set({ newOnly: on });
+        syncSelection();
+      },
+
+      clearFilters() {
+        set({ kindFilter: "all", newOnly: false });
         syncSelection();
       },
 
@@ -931,6 +992,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
           done: { copied: 0, moved: 0, skipped: 0, copiedNotDeleted: 0, failed: 0 },
           conflict: s.settings.conflictPolicy,
           notes: [],
+          onComputer: [],
           cancelRequested: false,
           outcome: null,
           error: null,
@@ -1077,6 +1139,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
         const view = selectView(state);
         if (!view.indexById.has(v.itemId)) {
           set({ viewer: null });
+          settleCopied();
           return;
         }
         const selection =
@@ -1084,12 +1147,14 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
             ? moveTo(state.selection, v.itemId, false, view.order, view.indexById)
             : { ...state.selection, focusId: v.itemId };
         set({ viewer: null, selection, focusRequest: { id: v.itemId, seq: ++focusSeq } });
+        settleCopied();
       },
 
       setViewerIndex(index) {
         const view = selectView(get());
         if (view.order.length === 0) {
           set({ viewer: null });
+          settleCopied();
           return;
         }
         const i = Math.min(view.order.length - 1, Math.max(0, index));
@@ -1283,6 +1348,7 @@ export function createAppStore(backend: Backend, options: StoreOptions = {}): St
       catalog: EMPTY_CATALOG,
       storageScope: "all",
       kindFilter: "all",
+      newOnly: false,
       selection: EMPTY_SELECTION,
       gridColumns: 1,
       gridPageRows: 5,

@@ -71,6 +71,7 @@ async fn protected_files_are_copied_but_stay_on_the_camera() {
         done[1].3.as_deref(),
         Some("Copied, and kept on the camera because it's protected there.")
     );
+    assert_eq!(run.on_computer(), [true; 3], "protected or not");
     assert_eq!(
         cam.calls.deletes(),
         2,
@@ -321,6 +322,7 @@ async fn a_move_discards_a_copy_the_disk_got_wrong_and_keeps_the_original() {
         run.statuses(),
         [FileStatus::Moved, FileStatus::Moved, FileStatus::Failed]
     );
+    assert_eq!(run.on_computer(), [true, true, false]);
     let failure = &run.outcome.failures[0];
     assert_eq!(failure.kind, ErrorKind::Io);
     assert!(

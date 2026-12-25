@@ -15,6 +15,7 @@ use std::time::Duration;
 use openptp_core::cache::Cache;
 use openptp_core::camera::discovery::{self, HotplugHandle};
 use openptp_core::camera::{OpenOptions, ProgressFn};
+use openptp_core::history::CopyHistory;
 use openptp_core::media::MediaService;
 use openptp_core::model::{
     CameraDetails, CameraFile, CameraSummary, Catalog, CatalogOptions, CropRequest, CropResult,
@@ -69,6 +70,11 @@ impl AppPaths {
         self.cache_dir.join("media")
     }
 
+    /// Which files were copied from each camera.
+    pub fn copied_dir(&self) -> PathBuf {
+        self.data_dir.join("copied")
+    }
+
     /// Where the demo camera's generated photos live.
     pub fn demo_dir(&self) -> PathBuf {
         self.data_dir.join("demo-camera")
@@ -105,6 +111,7 @@ pub struct AppState {
     settings_writes: tokio::sync::Mutex<()>,
     cache: Arc<Cache>,
     media: Arc<MediaService>,
+    copied: Arc<CopyHistory>,
     link: CameraLink,
     hotplug: Mutex<Option<HotplugHandle>>,
     os: tokio::sync::OnceCell<String>,
@@ -117,13 +124,15 @@ impl AppState {
     pub fn new(paths: AppPaths, settings: Settings, events: EventSink) -> CoreResult<AppState> {
         let cache = Arc::new(Cache::new(paths.media_cache_dir())?);
         let media = Arc::new(MediaService::new(Arc::clone(&cache)));
-        let link = CameraLink::saving_listings(events, Arc::clone(&cache));
+        let copied = Arc::new(CopyHistory::new(paths.copied_dir()));
+        let link = CameraLink::remembering(events, Arc::clone(&cache), Arc::clone(&copied));
         Ok(AppState {
             paths,
             settings: RwLock::new(settings),
             settings_writes: tokio::sync::Mutex::new(()),
             cache,
             media,
+            copied,
             link,
             hotplug: Mutex::new(None),
             os: tokio::sync::OnceCell::new(),
@@ -312,6 +321,7 @@ impl AppState {
             transfer::check_room(&files, &request).await?;
         }
         let media = Arc::clone(&self.media);
+        let copied = Arc::clone(&self.copied);
         let link = self.link.clone();
         let session = conn.session;
         let camera = conn.camera;
@@ -319,6 +329,7 @@ impl AppState {
             .link
             .spawn_job(session, move |job_id, cancel| async move {
                 let _awake = KeepAwake::start("Copying photos from the camera").await;
+                let emit = job::remembering(copied, camera.cache_key(), &files, emit);
                 let outcome = job::run(camera, media, files, request, job_id, cancel, emit).await;
                 link.forget_files(session, &outcome.removed_handles).await;
             });

@@ -15,6 +15,7 @@ export function ViewerHost() {
   const viewer = useApp((s) => s.viewer);
   const camera = useApp((s) => s.camera);
   const settings = useApp((s) => s.settings);
+  const copied = useApp((s) => s.catalog.copied);
   const selected = useApp((s) => s.selection.selected);
   const view = useView();
 
@@ -43,6 +44,7 @@ export function ViewerHost() {
       index={index}
       session={camera.session}
       canDelete={camera.capabilities.canDelete}
+      copied={copied}
       selected={selected}
       settings={settings}
       onNavigate={actions.setViewerIndex}

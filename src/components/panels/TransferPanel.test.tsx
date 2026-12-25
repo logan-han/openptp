@@ -25,6 +25,7 @@ function finished(overrides: Partial<TransferState> = {}): TransferState {
     done: { copied: 3, moved: 0, skipped: 0, copiedNotDeleted: 0, failed: 0 },
     conflict: "skipIdentical",
     notes: [],
+    onComputer: [],
     cancelRequested: false,
     outcome: {
       jobId: "job-1",

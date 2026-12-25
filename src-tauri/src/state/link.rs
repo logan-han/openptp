@@ -5,7 +5,8 @@
 //! A catalogue streams: the files the camera reports join the file index as soon as their
 //! items go to the UI, so a photo can be viewed, copied, moved, deleted or cropped before the
 //! rest of the camera has been read. With a cache for listings, each storage's listing is
-//! saved and reused on the next connection when the camera shows nothing changed.
+//! saved and reused on the next connection when the camera shows nothing changed. With a copy
+//! history, the messages and the catalogue say which files were copied to this computer before.
 //!
 //! Hotplug: a camera that has just appeared on USB is reported once it has stayed for
 //! [`CAMERA_SETTLE`], since some re-enumerate straight after they are plugged in.
@@ -25,6 +26,7 @@ use futures::future::BoxFuture;
 use openptp_core::cache::Cache;
 use openptp_core::camera::{Camera, ChunkSink, ListRequest, ListSink, ProgressFn};
 use openptp_core::catalog::{self, CatalogStream};
+use openptp_core::history::CopyHistory;
 use openptp_core::model::{
     CameraDetails, CameraFile, CameraSummary, Catalog, CatalogOptions, CatalogProgress, PhotoItem,
     StorageSummary,
@@ -133,22 +135,37 @@ struct Inner {
     arrivals: Mutex<Arrivals>,
     /// Where listings are saved for the next connection; `None` reads every camera in full.
     listings: Option<Arc<Cache>>,
+    /// Which files were copied before; `None` takes every file for new.
+    copied: Option<Arc<CopyHistory>>,
     events: EventSink,
 }
 
 impl CameraLink {
     /// A link that reads every camera in full each time it is catalogued.
     pub fn new(events: EventSink) -> CameraLink {
-        CameraLink::build(events, None)
+        CameraLink::build(events, None, None)
     }
 
     /// A link that saves each storage's listing in `cache` and uses it on the next connection
     /// while the camera lists exactly the same objects with the same free space.
     pub fn saving_listings(events: EventSink, cache: Arc<Cache>) -> CameraLink {
-        CameraLink::build(events, Some(cache))
+        CameraLink::build(events, Some(cache), None)
     }
 
-    fn build(events: EventSink, listings: Option<Arc<Cache>>) -> CameraLink {
+    /// [`Self::saving_listings`] that also says which files `copied` has seen copied before.
+    pub fn remembering(
+        events: EventSink,
+        cache: Arc<Cache>,
+        copied: Arc<CopyHistory>,
+    ) -> CameraLink {
+        CameraLink::build(events, Some(cache), Some(copied))
+    }
+
+    fn build(
+        events: EventSink,
+        listings: Option<Arc<Cache>>,
+        copied: Option<Arc<CopyHistory>>,
+    ) -> CameraLink {
         CameraLink {
             inner: Arc::new(Inner {
                 connection: RwLock::new(None),
@@ -160,6 +177,7 @@ impl CameraLink {
                 hotplug: tokio::sync::Mutex::new(()),
                 arrivals: Mutex::new(Arrivals::default()),
                 listings,
+                copied,
                 events,
             }),
         }
@@ -398,9 +416,14 @@ impl CameraLink {
         let mut details = conn.camera.details().await?;
         details.session = conn.session;
         let storages = select_storages(&details.storages, storage_ids)?;
+        let camera_key = conn.camera.cache_key();
+        if let Some(copied) = &self.inner.copied {
+            copied.open(&camera_key).await;
+        }
         let streamer = Streamer {
             link: self,
             session: conn.session,
+            camera_key: &camera_key,
             opts,
             stream: Mutex::new(CatalogStream::new(opts, Instant::now())),
             sending: tokio::sync::Mutex::new(()),
@@ -456,7 +479,20 @@ impl CameraLink {
             items,
             file_count,
             storages: details.storages,
+            copied: self.copied_before(&camera_key, &files),
         })
+    }
+
+    /// The handles of those of `files` that were copied to this computer before.
+    fn copied_before<'a>(
+        &self,
+        camera_key: &str,
+        files: impl IntoIterator<Item = &'a CameraFile>,
+    ) -> Vec<u32> {
+        self.inner
+            .copied
+            .as_ref()
+            .map_or_else(Vec::new, |copied| copied.copied(camera_key, files))
     }
 
     /// Put streamed items' files in the index of `session` and return the items to send:
@@ -883,6 +919,7 @@ impl Arrivals {
 struct Streamer<'a> {
     link: &'a CameraLink,
     session: u64,
+    camera_key: &'a str,
     opts: CatalogOptions,
     stream: Mutex<CatalogStream>,
     /// Held while messages are made and sent, so they reach the UI in order.
@@ -944,6 +981,10 @@ impl Streamer<'_> {
                     .link
                     .index_streamed(self.session, items, self.opts)
                     .await;
+                message.copied = self.link.copied_before(
+                    self.camera_key,
+                    message.new_items.iter().flat_map(|item| &item.files),
+                );
             }
             (self.progress)(message);
         }

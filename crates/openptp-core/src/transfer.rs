@@ -328,6 +328,8 @@ struct Done {
     written: u64,
     /// The file is no longer on the camera.
     removed: bool,
+    /// The computer has a complete copy of the file, as far as the job can tell.
+    on_computer: bool,
 }
 
 impl Done {
@@ -339,6 +341,7 @@ impl Done {
             problem: None,
             written: 0,
             removed: false,
+            on_computer: true,
         }
     }
 
@@ -351,6 +354,15 @@ impl Done {
             problem: Some(problem),
             written,
             removed: false,
+            on_computer: true,
+        }
+    }
+
+    /// The copy on the computer can't be vouched for.
+    fn unsure(self) -> Done {
+        Done {
+            on_computer: false,
+            ..self
         }
     }
 }
@@ -587,7 +599,7 @@ impl Job {
                         if let Some(problem) =
                             self.existing_differs(file, &existing, checksum).await?
                         {
-                            return Ok(Done::not_deleted(existing, problem, 0));
+                            return Ok(Done::not_deleted(existing, problem, 0).unsure());
                         }
                         Ok(self.delete_after_copy(file, existing, 0, &end).await)
                     }
@@ -615,6 +627,7 @@ impl Job {
                         problem: None,
                         written: len,
                         removed: false,
+                        on_computer: !matches!(end, EndCheck::Unconfirmed(_)),
                     });
                 }
                 if passed_differing {
@@ -932,8 +945,15 @@ impl Job {
                 problem: None,
                 written,
                 removed: true,
+                on_computer: true,
             },
-            Deletion::Kept(problem) => Done::not_deleted(path, problem, written),
+            Deletion::Kept(problem) => {
+                let kept = Done::not_deleted(path, problem, written);
+                match end {
+                    EndCheck::Unconfirmed(_) => kept.unsure(),
+                    EndCheck::Sized | EndCheck::Confirmed => kept,
+                }
+            }
         }
     }
 
@@ -1006,6 +1026,7 @@ impl Job {
             status: done.status,
             path,
             message: done.message,
+            on_computer: done.on_computer,
         });
     }
 
@@ -1020,6 +1041,7 @@ impl Job {
                 problem: Some(err.clone()),
                 written: 0,
                 removed: false,
+                on_computer: false,
             },
         );
     }

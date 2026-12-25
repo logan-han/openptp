@@ -15,8 +15,9 @@ const SORT_OPTIONS: { value: SortOrder; label: string }[] = [
 
 export function FilterBar() {
   const view = useView();
-  const { kindFilter, sortOrder, thumbnailSize, loading, loadedOnce } = useAppShallow((s) => ({
+  const { kindFilter, newOnly, sortOrder, thumbnailSize, loading, loadedOnce } = useAppShallow((s) => ({
     kindFilter: s.kindFilter,
+    newOnly: s.newOnly,
     sortOrder: s.settings.sortOrder,
     thumbnailSize: s.settings.thumbnailSize,
     loading: s.catalog.status === "loading",
@@ -38,11 +39,26 @@ export function FilterBar() {
   const total = view.scoped.length;
   const shown = view.visible.length;
   const countText =
-    kindFilter !== "all" ? `${formatNumber(shown)} of ${formatNumber(total)}` : `${formatNumber(total)} ${total === 1 ? "item" : "items"}`;
+    kindFilter !== "all" || newOnly ? `${formatNumber(shown)} of ${formatNumber(total)}` : `${formatNumber(total)} ${total === 1 ? "item" : "items"}`;
 
   return (
     <div className="filterbar" role="group" aria-label="Filters and view">
       <Segmented label="Show kinds" options={kindOptions} value={kindFilter} onChange={actions.setKindFilter} />
+      <div className="segmented">
+        <button
+          type="button"
+          className="segment"
+          aria-pressed={newOnly}
+          aria-label={`New, ${formatNumber(view.newCount)}`}
+          title="Show only what hasn't been copied to this computer yet"
+          disabled={loadedOnce && !newOnly && view.newCount === 0}
+          data-testid="new-only"
+          onClick={() => actions.setNewOnly(!newOnly)}
+        >
+          New
+          {counting ? <span className="count">{formatNumber(view.newCount)}</span> : null}
+        </button>
+      </div>
       <div className="filterbar-spacer" />
       {/* While the camera is read, the line above the grid says how far it has got. */}
       {loadedOnce && !loading ? (

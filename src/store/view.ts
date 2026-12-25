@@ -2,7 +2,7 @@
 // so React selectors get stable references.
 
 import type { PhotoItem, StorageSummary } from "../lib/types";
-import { groupItems, kindCounts, matchesKind, sortItems, storageRanks, type ItemGroup, type KindCounts } from "./logic/items";
+import { groupItems, isCopied, kindCounts, matchesKind, sortItems, storageRanks, type ItemGroup, type KindCounts } from "./logic/items";
 import type { AppState } from "./types";
 
 export interface CatalogView {
@@ -15,7 +15,10 @@ export interface CatalogView {
   order: readonly string[];
   indexById: ReadonlyMap<string, number>;
   groups: readonly ItemGroup[];
+  /** What each kind would show, with the New filter as it is. */
   kindCounts: KindCounts;
+  /** What the New filter would show of the chosen kind. */
+  newCount: number;
 }
 
 const EMPTY_VIEW: CatalogView = {
@@ -26,12 +29,16 @@ const EMPTY_VIEW: CatalogView = {
   indexById: new Map(),
   groups: [],
   kindCounts: { all: 0, pair: 0, jpeg: 0, raw: 0, video: 0 },
+  newCount: 0,
 };
 
 interface Inputs {
   items: AppState["catalog"]["items"];
+  copied: AppState["catalog"]["copied"];
+  stillNew: AppState["catalog"]["stillNew"];
   scope: AppState["storageScope"];
   kind: AppState["kindFilter"];
+  newOnly: AppState["newOnly"];
   sort: AppState["settings"]["sortOrder"];
   camera: AppState["camera"];
 }
@@ -40,7 +47,7 @@ let lastInputs: Inputs | null = null;
 let lastView: CatalogView = EMPTY_VIEW;
 
 function sameInputs(a: Inputs, b: Inputs): boolean {
-  return a.items === b.items && a.scope === b.scope && a.kind === b.kind && a.sort === b.sort && a.camera === b.camera;
+  return (Object.keys(a) as (keyof Inputs)[]).every((key) => a[key] === b[key]);
 }
 
 /** Storages that "All" covers: the media ones. */
@@ -49,7 +56,7 @@ export function mediaStorageIds(storages: readonly StorageSummary[]): Set<number
 }
 
 export function computeView(inputs: Inputs): CatalogView {
-  const { items, scope, kind, sort, camera } = inputs;
+  const { items, copied, stillNew, scope, kind, newOnly, sort, camera } = inputs;
   if (!camera) return EMPTY_VIEW;
   const storages = camera.storages;
   const media = mediaStorageIds(storages);
@@ -58,7 +65,10 @@ export function computeView(inputs: Inputs): CatalogView {
   for (const item of items) byId.set(item.id, item);
 
   const scoped = items.filter((i) => (scope === "all" ? media.has(i.storageId) || media.size === 0 : i.storageId === scope));
-  const filtered = scoped.filter((i) => matchesKind(i, kind));
+  const isNew = (i: PhotoItem) => !isCopied(i, copied) || i.files.some((f) => stillNew.has(f.handle));
+  const fresh = scoped.filter(isNew);
+  const freshOfKind = fresh.filter((i) => matchesKind(i, kind));
+  const filtered = newOnly ? freshOfKind : scoped.filter((i) => matchesKind(i, kind));
   const visible = sortItems(filtered, sort, storageRanks(storages));
   const order = visible.map((i) => i.id);
   const indexById = new Map(order.map((id, i) => [id, i]));
@@ -66,15 +76,27 @@ export function computeView(inputs: Inputs): CatalogView {
   const labelFor = (id: number) =>
     scopedStorages.size > 1 ? (storages.find((s) => s.id === id)?.label ?? `Storage ${id}`) : null;
   const groups = groupItems(visible, sort, labelFor);
-  return { byId, scoped, visible, order, indexById, groups, kindCounts: kindCounts(scoped) };
+  return {
+    byId,
+    scoped,
+    visible,
+    order,
+    indexById,
+    groups,
+    kindCounts: kindCounts(newOnly ? fresh : scoped),
+    newCount: freshOfKind.length,
+  };
 }
 
 /** Memoised view of the current state (one cache: the app has one store). */
 export function selectView(state: AppState): CatalogView {
   const inputs: Inputs = {
     items: state.catalog.items,
+    copied: state.catalog.copied,
+    stillNew: state.catalog.stillNew,
     scope: state.storageScope,
     kind: state.kindFilter,
+    newOnly: state.newOnly,
     sort: state.settings.sortOrder,
     camera: state.camera,
   };

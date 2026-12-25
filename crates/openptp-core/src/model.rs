@@ -263,6 +263,10 @@ pub struct CatalogProgress {
     /// exactly the same objects with the same free space, so they weren't read again.
     #[serde(default)]
     pub from_cache: bool,
+    /// Handles of the files in `new_items` that OpenPTP copied to this computer before (see
+    /// `history`).
+    #[serde(default)]
+    pub copied: Vec<u32>,
 }
 
 impl CatalogProgress {
@@ -282,6 +286,7 @@ impl CatalogProgress {
             total,
             new_items: Vec::new(),
             from_cache: false,
+            copied: Vec::new(),
         }
     }
 }
@@ -296,6 +301,8 @@ pub struct Catalog {
     /// Every storage on the camera with fresh free space, not only the ones listed. The UI
     /// replaces `CameraDetails::storages` with it after each load.
     pub storages: Vec<StorageSummary>,
+    /// Handles of the files in `items` that OpenPTP copied to this computer before.
+    pub copied: Vec<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -491,6 +498,9 @@ pub enum TransferEvent {
         /// file with its name and size was already there, or that the camera gave no size to
         /// check it against.
         message: Option<String>,
+        /// The computer has a complete copy of the file now: one this job saved, or the same file
+        /// it already had. False for a copy that couldn't be checked.
+        on_computer: bool,
     },
     Finished {
         job_id: String,
@@ -615,7 +625,7 @@ mod tests {
         let progress = CatalogProgress::scanning(1, 2, 1, Some("DCIM".into()), Some(9));
         assert_eq!(
             serde_json::to_string(&progress).unwrap(),
-            r#"{"storageId":1,"scanned":2,"foldersScanned":1,"currentFolder":"DCIM","total":9,"newItems":[],"fromCache":false}"#
+            r#"{"storageId":1,"scanned":2,"foldersScanned":1,"currentFolder":"DCIM","total":9,"newItems":[],"fromCache":false,"copied":[]}"#
         );
     }
 

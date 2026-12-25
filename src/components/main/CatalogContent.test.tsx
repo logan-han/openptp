@@ -72,6 +72,35 @@ describe("catalogue progress", () => {
   });
 });
 
+describe("the New filter", () => {
+  it("counts what hasn't been copied, and can't be turned on when that is nothing", () => {
+    const [a, b] = [shot("IMG_0001", "jpeg"), shot("IMG_0002", "pair")];
+    const ready = (copied: number[]) =>
+      appStore.setState({
+        camera: cameraDetails(),
+        catalog: { ...initial.catalog, status: "ready", items: [a, b], fileCount: 3, loadedOnce: true, copied: new Set(copied) },
+      });
+    ready([a.primary, b.primary]);
+    const { rerender } = render(<FilterBar />);
+    const button = screen.getByTestId("new-only") as HTMLButtonElement;
+    // The pair's RAW hasn't been copied yet.
+    expect(button.textContent).toBe("New1");
+    button.click();
+    rerender(<FilterBar />);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByTestId("kind-pair").textContent).toBe("RAW+JPEG1");
+    expect(screen.getByTestId("kind-jpeg").textContent).toBe("JPEG0");
+    expect(screen.getByTestId("item-count").textContent).toBe("1 of 2");
+    // Once the rest is copied the filter stays on until it is turned off.
+    ready([a, b].flatMap((i) => i.files.map((f) => f.handle)));
+    rerender(<FilterBar />);
+    expect(button.disabled).toBe(false);
+    button.click();
+    rerender(<FilterBar />);
+    expect(button.disabled).toBe(true);
+  });
+});
+
 describe("no matches", () => {
   it("says how many items the filters hide", () => {
     appStore.setState({
@@ -90,5 +119,27 @@ describe("no matches", () => {
     });
     rerender(<CatalogContent />);
     expect(screen.getByTestId("no-matches").textContent).toContain("2 items are hidden by the filters above.");
+  });
+
+  it("says when there is nothing new, and shows everything again on request", () => {
+    const copied = shot("IMG_0001", "jpeg");
+    appStore.setState({
+      camera: cameraDetails(),
+      catalog: {
+        ...initial.catalog,
+        status: "ready",
+        items: [copied],
+        fileCount: 1,
+        loadedOnce: true,
+        copied: new Set(copied.files.map((f) => f.handle)),
+      },
+      newOnly: true,
+    });
+    const { rerender } = render(<CatalogContent />);
+    expect(screen.getByTestId("nothing-new").textContent).toContain("Everything here has been copied to this computer.");
+    screen.getByTestId("show-everything").click();
+    rerender(<CatalogContent />);
+    expect(screen.queryByTestId("nothing-new")).toBeNull();
+    expect(appStore.getState().newOnly).toBe(false);
   });
 });

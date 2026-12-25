@@ -295,7 +295,11 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     );
     check(progress.length > 0, "no progress arrived on the channel");
     const malformed = progress.find(
-      (p) => !(p.total === null || typeof p.total === "number") || !Array.isArray(p.newItems) || typeof p.fromCache !== "boolean",
+      (p) =>
+        !(p.total === null || typeof p.total === "number") ||
+        !Array.isArray(p.newItems) ||
+        !Array.isArray(p.copied) ||
+        typeof p.fromCache !== "boolean",
     );
     check(malformed === undefined, `a progress message lacks the streaming fields: ${JSON.stringify(malformed ?? null).slice(0, 200)}`);
     // Every shot streamed in before the answer, as the answer has it (the demo camera's pairs
@@ -467,6 +471,14 @@ export async function runSelftest(destination: string, problems: Problems): Prom
     const listed = await listFiles(dir);
     d.listed = listed.map((f) => f.path);
     expectCopies(listed, files);
+    // They are marked from now on, and nothing else is.
+    check(catalog.copied.length === 0, "a new demo camera already has copied photos");
+    const reloaded = await api.loadCatalog([], () => undefined);
+    d.copied = reloaded.copied.length;
+    check(
+      sameSet(reloaded.copied, files.map((f) => f.handle)),
+      `the catalogue says ${JSON.stringify(reloaded.copied)} were copied, expected ${JSON.stringify(files.map((f) => f.handle))}`,
+    );
   });
 
   await run.step("large-finished-event", async (d) => {

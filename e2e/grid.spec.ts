@@ -130,6 +130,30 @@ test("deleting a protected photo explains why it stayed", async ({ page }) => {
   await expect(tile(page, "IMG_0083")).toBeVisible();
 });
 
+test("copied photos are marked, and New shows only the others", async ({ page }, testInfo) => {
+  await open(page, "copied");
+  await waitForGrid(page);
+  const newOnly = page.getByTestId("new-only");
+  const [first, second] = await tileNames(page);
+  await expect(tile(page, first).getByTestId("tile-copied")).toHaveCount(0);
+  await newOnly.click();
+  await expect(page.getByTestId("item-count")).toHaveText("30 of 150");
+  await expect(page.getByTestId("tile-copied")).toHaveCount(0);
+
+  await tile(page, first).click();
+  await page.getByTestId("copy-button").click();
+  await expect(page.getByTestId("transfer-summary")).toHaveText(/^Copied \d+ files? to/);
+  await expect(tile(page, first)).toHaveCount(0);
+  await expect(page.getByTestId("item-count")).toHaveText("29 of 150");
+  await expect(tile(page, second)).toHaveAttribute("aria-selected", "true");
+
+  await newOnly.click();
+  await expect(tile(page, first).getByTestId("tile-copied")).toBeVisible();
+  await expect(tile(page, first)).toHaveAttribute("aria-label", /, copied$/);
+  await expect(tile(page, second).getByTestId("tile-copied")).toHaveCount(0);
+  await snap(page, testInfo, "copied-marks");
+});
+
 test("sorting and thumbnail size", async ({ page }) => {
   await page.getByRole("combobox", { name: "Sort order" }).selectOption("oldestFirst");
   await expect(page.getByTestId("group-header").first()).toContainText("Saturday 24 October 2026");

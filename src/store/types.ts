@@ -56,6 +56,13 @@ export interface CatalogState {
   loadedHidden: number[];
   /** At least one load finished, so the grid has something real to show. */
   loadedOnce: boolean;
+  /** Handles of the files OpenPTP has copied to this computer, now or before. */
+  copied: ReadonlySet<number>;
+  /**
+   * Those copied while the viewer is open. The New filter keeps showing them until it closes, so
+   * the photo being looked at (or cropped) never leaves just because its copy finished.
+   */
+  stillNew: ReadonlySet<number>;
 }
 
 export type TransferStatus = "starting" | "running" | "cancelling" | "finished" | "failed";
@@ -83,6 +90,8 @@ export interface TransferState {
   conflict: ConflictPolicy;
   /** What fileDone events said beyond the counts: numbered names and notes, for the summary. */
   notes: TransferNote[];
+  /** Handles the computer has complete copies of so far. */
+  onComputer: number[];
   cancelRequested: boolean;
   outcome: TransferOutcome | null;
   /** The job couldn't start at all. */
@@ -165,6 +174,8 @@ export interface AppState {
   catalog: CatalogState;
   storageScope: StorageScope;
   kindFilter: KindFilter;
+  /** Show only photos that haven't been copied to this computer. */
+  newOnly: boolean;
 
   selection: SelectionState;
   /** Set by the grid so keyboard navigation knows the layout. */
@@ -213,6 +224,9 @@ export interface AppActions {
   refresh(): Promise<void>;
   setStorageScope(scope: StorageScope): void;
   setKindFilter(filter: KindFilter): void;
+  setNewOnly(on: boolean): void;
+  /** Show everything in the storage again. */
+  clearFilters(): void;
   setSortOrder(order: SortOrder): void;
   setThumbnailSize(px: number): void;
 

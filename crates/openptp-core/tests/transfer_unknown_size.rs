@@ -65,6 +65,7 @@ async fn copy_keeps_what_the_camera_sent() {
     let cam = camera(tmp.path(), MockOptions::default());
     let run = run(&cam, tmp.path(), without_size(&cam), TransferMode::Copy).await;
     assert_eq!(run.statuses(), [FileStatus::Copied], "{:?}", run.done());
+    assert_eq!(run.on_computer(), [true], "its end was confirmed");
     let saved = tmp.path().join("Pictures").join("MVI_0001.MOV");
     assert_eq!(fs::read(&saved).unwrap(), bytes(LEN, 4));
     assert_eq!(run.outcome.bytes_transferred, LEN as u64);
@@ -85,6 +86,7 @@ async fn a_copy_whose_end_cant_be_checked_says_so() {
     let copied = run(&cam, tmp.path(), without_size(&cam), TransferMode::Copy).await;
     let done = copied.done();
     assert_eq!(copied.statuses(), [FileStatus::Copied], "{done:?}");
+    assert_eq!(copied.on_computer(), [false], "it might be cut short");
     let note = done[0].3.as_deref().expect("a note");
     assert!(note.contains("didn't report the file's size"), "{note}");
     assert!(note.contains("couldn't check"), "{note}");
@@ -128,6 +130,7 @@ async fn move_keeps_the_camera_copy_when_the_end_cant_be_checked() {
     );
     let run = run(&cam, tmp.path(), without_size(&cam), TransferMode::Move).await;
     assert_eq!(run.statuses(), [FileStatus::CopiedNotDeleted]);
+    assert_eq!(run.on_computer(), [false]);
     assert!(
         cam.has(MOVIE),
         "nothing confirmed the copy, so the camera keeps it"

@@ -174,10 +174,10 @@
   color: var(--bg);
 }
 
-.tile-lock {
+.tile-lock,
+.tile-copied {
   position: absolute;
   bottom: var(--space-1);
-  left: var(--space-1);
   display: grid;
   place-items: center;
   width: 18px;
@@ -185,6 +185,14 @@
   border-radius: var(--radius-sm);
   background: var(--photo-scrim);
   color: var(--on-photo);
+}
+
+.tile-lock {
+  left: var(--space-1);
+}
+
+.tile-copied {
+  right: var(--space-1);
 }
 
 .tile-caption {

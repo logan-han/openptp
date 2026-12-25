@@ -19,6 +19,8 @@ export interface PreviewModalProps {
    * where to delete instead.
    */
   canDelete: boolean;
+  /** Handles of the files that have been copied to this computer. */
+  copied: ReadonlySet<number>;
   /** Ids of the selected photos: the grid's selection, which the viewer adds to and takes from. */
   selected: ReadonlySet<string>;
   settings: Settings;

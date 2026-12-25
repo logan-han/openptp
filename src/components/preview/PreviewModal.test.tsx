@@ -35,6 +35,7 @@ function renderViewer(overrides: Partial<PreviewModalProps> = {}) {
     index: 1,
     session: 7,
     canDelete: true,
+    copied: new Set(),
     selected: new Set(),
     settings: SETTINGS,
     onNavigate: vi.fn(),
@@ -79,6 +80,15 @@ afterEach(() => {
 });
 
 describe("PreviewModal", () => {
+  it("says when every file of the shot has been copied to the computer", () => {
+    const items = threeItems();
+    const [jpeg, raw] = items[1].files.map((f) => f.handle);
+    const { rerender, props } = renderViewer({ items, copied: new Set([jpeg]) });
+    expect(screen.queryByTestId("viewer-copied")).toBeNull();
+    rerender(<PreviewModal {...props} copied={new Set([jpeg, raw])} />);
+    expect(screen.getByTestId("viewer-copied").textContent).toBe("Copied");
+  });
+
   it("shows the photo's name, position and capture time, and takes focus", () => {
     const { container } = renderViewer();
     const dialog = screen.getByRole("dialog");

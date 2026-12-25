@@ -8,6 +8,7 @@
 - [Camera disconnects straight after connecting](#camera-disconnects-straight-after-connecting)
 - [Copy only cameras](#copy-only-cameras)
 - [A photo isn't deleted](#a-photo-isnt-deleted)
+- [Copied photos show as new](#copied-photos-show-as-new)
 - [Reading the camera takes a while](#reading-the-camera-takes-a-while)
 - [Not enough room on the disk](#not-enough-room-on-the-disk)
 - [A copy didn't match](#a-copy-didnt-match)
@@ -122,6 +123,16 @@ On a camera that allows deleting, a delete can still fail for single photos:
 - **A locked SD card** (the write-protect switch on the card) can't be changed. Slide the switch to unlock it.
 - **A photo that changed on the camera** since OpenPTP listed it isn't deleted: right before each delete, OpenPTP checks with the camera that the file is still the one it listed. Press Refresh and try again.
 - **A camera that turns down a delete** even though it said it could: OpenPTP keeps the photo, says the camera doesn't allow deleting files over USB, and doesn't ask it to delete the rest either. Delete them in the camera itself.
+
+## Copied photos show as new
+
+OpenPTP marks the photos it has copied to this computer itself, going by the camera, the file's name, its size and when it was taken. Photos copied with another app, on another computer or with OpenPTP 0.1 have no mark yet. Select them and press **Copy**: the ones already in the folder are recognised, skipped and marked, without being copied again.
+
+- A file you changed in the camera since, by rotating or rating it, can be a different size, so it counts as new.
+- A camera without a serial number is only recognised on the USB port it was last connected to.
+- A photo stays marked after you move its copy somewhere else or delete it. You can still select it and copy it again.
+
+The mark says that OpenPTP copied a photo, not that the copy is still there. Check your copies before you format a card.
 
 ## Reading the camera takes a while
 

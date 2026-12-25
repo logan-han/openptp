@@ -73,7 +73,8 @@ import type { Backend, OpenedOriginal, Unlisten } from "./types";
  * `big` (about 3,000 items), `slowlink` (USB 1.1 link), `cached` (OpenPTP saved the camera's
  * listings on an earlier connection and nothing has changed since, so the first look comes from
  * them), `dropoff` (the camera drops off the bus 150 ms after its first connect and comes
- * back 2 s later) and `diskfull` (the computer's disk has 60 MB left). In-app updates
+ * back 2 s later), `diskfull` (the computer's disk has 60 MB left) and `copied` (OpenPTP copied
+ * all but the newest day's photos on an earlier connection). In-app updates
  * (src/lib/backend/mockUpdater.ts) find nothing newer unless `update` (a newer version),
  * `updateerror` (checking fails), `installerror` (a newer version that fails to install) or
  * `flatpak` (no in-app updates). In dev builds `window.__openptpMock` (see {@link MockControls})
@@ -92,6 +93,7 @@ export type MockSwitch =
   | "cached"
   | "dropoff"
   | "diskfull"
+  | "copied"
   | "update"
   | "updateerror"
   | "installerror"
@@ -109,6 +111,7 @@ const SWITCHES: ReadonlySet<string> = new Set<MockSwitch>([
   "cached",
   "dropoff",
   "diskfull",
+  "copied",
   "update",
   "updateerror",
   "installerror",
@@ -366,6 +369,9 @@ function fingerprint(storage: MockStorage): string {
   return JSON.stringify([handles, folders, storage.summary.freeBytes]);
 }
 
+/** What the app's copy history tells a camera's file by (crates/openptp-core/src/history.rs). */
+const copiedKey = (f: CameraFile) => `${f.filename}/${f.size}/${(f.capturedAt ?? f.modifiedAt ?? "").slice(0, 19)}`;
+
 /** A storage's listing as saved for the next look: what the camera listed then, and its files. */
 interface SavedListing {
   fingerprint: string;
@@ -433,6 +439,19 @@ export function createMockBackend(options: MockOptions): MockBackend {
     }
   }
   let dropOffArmed = switches.has("dropoff");
+
+  /** Files copied from each camera, by {@link copiedKey}: the app keeps these for good. */
+  const copyHistory = new Map<string, Set<string>>();
+  const historyOf = (cameraId: string): Set<string> => {
+    let known = copyHistory.get(cameraId);
+    if (!known) copyHistory.set(cameraId, (known = new Set()));
+    return known;
+  };
+  if (switches.has("copied")) {
+    const files = datasetFor(MAIN_ID).storages.flatMap((s) => s.files);
+    const newestDay = files.map((f) => f.capturedAt?.slice(0, 10) ?? "").sort().at(-1);
+    for (const f of files) if (f.capturedAt?.slice(0, 10) !== newestDay) historyOf(MAIN_ID).add(copiedKey(f));
+  }
 
   const disk = new Map<string, number>();
   let diskFree = switches.has("diskfull") ? LITTLE_ROOM : Number.POSITIVE_INFINITY;
@@ -581,6 +600,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
 
   const runTransfer = async (jobId: string, files: CameraFile[], req: TransferRequest, emit: (e: TransferEvent) => void) => {
     const job = jobs.get(jobId)!;
+    const history = historyOf(connected?.id ?? MAIN_ID);
     const bytesTotal = files.reduce((n, f) => n + f.size, 0);
     const fileCount = files.length;
     const outcome: TransferOutcome = {
@@ -602,7 +622,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
     emit({ type: "started", jobId, fileCount, bytesTotal });
     let bytesDone = 0;
     const done = (file: CameraFile, status: FileStatus, path: string | null, message: string | null) => {
-      emit({ type: "fileDone", jobId, handle: file.handle, filename: file.filename, status, path, message });
+      const onComputer = status !== "failed";
+      if (onComputer) history.add(copiedKey(file));
+      emit({ type: "fileDone", jobId, handle: file.handle, filename: file.filename, status, path, message, onComputer });
     };
     /** A failed or copiedNotDeleted file: counted in the outcome's failures, as in Rust. */
     const problem = (file: CameraFile, status: "failed" | "copiedNotDeleted", path: string | null, e: ApiError) => {
@@ -919,6 +941,9 @@ export function createMockBackend(options: MockOptions): MockBackend {
         scale > 0 ? Math.max(1, Math.round(STREAM_BATCH_MS / (perObjectMs * scale))) : Math.max(1, Math.ceil(totalObjects / 12)),
       );
 
+      const history = historyOf(c.id);
+      const copiedBefore = (files: readonly CameraFile[]) => files.filter((f) => history.has(copiedKey(f))).map((f) => f.handle);
+
       const progress = (storageId: number, p: Partial<CatalogProgress>): CatalogProgress => ({
         storageId,
         scanned: 0,
@@ -928,6 +953,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         newItems: [],
         fromCache: false,
         ...p,
+        copied: copiedBefore(p.newItems?.flatMap((i) => i.files) ?? []),
       });
 
       /** Shots whose files are all still there: one deleted or moved meanwhile can't be sent. */
@@ -975,7 +1001,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
           const done = progress(id, { scanned: total, foldersScanned: folders, total });
           onProgress(done);
           const items = present(id, buildItems(saved.files, pairing));
-          if (items.length > 0) onProgress({ ...done, newItems: items, fromCache: true });
+          if (items.length > 0) onProgress(progress(id, { ...done, newItems: items, fromCache: true }));
           continue;
         }
         onProgress(progress(id, { total }));
@@ -997,6 +1023,7 @@ export function createMockBackend(options: MockOptions): MockBackend {
         items: buildItems(files, pairing),
         fileCount: files.length,
         storages: c.dataset.storages.map((s) => ({ ...s.summary })),
+        copied: copiedBefore(files),
       };
     },
 

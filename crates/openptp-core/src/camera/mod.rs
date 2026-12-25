@@ -237,7 +237,7 @@ pub(crate) fn changed_since_listed(listed: &CameraFile, now: &CameraFile) -> Opt
 }
 
 /// "YYYY-MM-DDTHH:MM:SS" of a catalogue date, without any offset after it.
-fn to_the_second(date: &str) -> &str {
+pub(crate) fn to_the_second(date: &str) -> &str {
     date.get(..19).unwrap_or(date)
 }
 

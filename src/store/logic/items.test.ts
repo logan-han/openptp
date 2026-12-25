@@ -9,6 +9,7 @@ import {
   groupItems,
   itemBadge,
   joinList,
+  isCopied,
   kindCounts,
   mergeStorageItems,
   mergeStreamedItems,
@@ -134,6 +135,15 @@ describe("kind counts", () => {
     const items = [shot("A", "pair"), shot("B", "jpeg"), shot("C", "jpeg"), shot("D", "raw"), shot("E", "video"), item([file("F.TXT")])];
     expect(kindCounts(items)).toEqual({ all: 6, pair: 1, jpeg: 2, raw: 1, video: 1 });
     expect(kindCounts([])).toEqual({ all: 0, pair: 0, jpeg: 0, raw: 0, video: 0 });
+  });
+});
+
+describe("copied shots", () => {
+  it("counts a shot as copied once all of its files are", () => {
+    const pair = item([file("IMG_0001.JPG", { handle: 1 }), file("IMG_0001.DNG", { handle: 2 })]);
+    expect(isCopied(pair, new Set())).toBe(false);
+    expect(isCopied(pair, new Set([1, 3]))).toBe(false);
+    expect(isCopied(pair, new Set([1, 2, 3]))).toBe(true);
   });
 });
 

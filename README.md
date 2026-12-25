@@ -21,6 +21,7 @@ Many cameras have no USB mass-storage mode, so they never show up as a drive. Ov
 - **Cull** as you go: flick through full screen, press S on each shot you don't want, then close the viewer and delete them together.
 - **Crop** before saving: freely, to a fixed shape such as 1:1 or 16:9, or to frame like a longer lens (35, 50, 85 or 135 mm, full-frame equivalent), worked out from the focal length each photo records.
 - **RAW+JPEG pairs** show as one shot and move together.
+- **New photos** at a glance: what you've already copied carries a mark, and **New** shows only the rest.
 - **Organise** copies into folders by date, by year then date, in the camera's own folders, or all in one folder.
 - **Demo camera**: "OpenPTP Demo Camera" holds sample photos, so you can try everything without a camera.
 - **Private**: no accounts, no telemetry. The only thing it asks the internet is whether there's a new version.
@@ -145,6 +146,8 @@ Connect the camera, choose it in OpenPTP, and the grid fills with everything on 
 
 Select photos with the mouse or keyboard (the tick on a photo adds it to the selection), then **Move**, **Copy** or **Delete** them. To cull, press Space to open the viewer and flick through with the arrow keys: **S** (or **Select**) selects the photo shown. Select the bad shots, close the viewer, and the grid shows them selected, ready to delete together. Delete, Copy, Move and Crop in the viewer act on the photo shown. No camera to hand? Click **Try the demo camera** on the connect screen.
 
+Photos you've copied to this computer carry a small folder mark, now and whenever you connect the camera again. **New**, beside the kinds above the grid, shows only the ones without it, so on a camera you copy from but don't clear you can pick up where you left off: turn on **New**, select everything and press **Copy**. A RAW+JPEG pair counts as new until both of its files have been copied.
+
 Some cameras only allow copying over USB. For those, the title bar shows **Copy only** and OpenPTP offers **Copy** without Move or Delete. A short note explains this the first time the camera connects, and clicking **Copy only** shows it again. Copy what you want to keep, then delete or format in the camera itself.
 
 ### Keyboard shortcuts
@@ -203,11 +206,11 @@ Before a transfer starts, OpenPTP checks that the disk has room for it. While on
 
 ## Privacy
 
-OpenPTP has no accounts, telemetry or analytics. Its only network requests are about updates: once a day, and whenever you ask in Settings, it downloads a small file from GitHub Releases that names the newest version (GitHub sees your IP address, as with any download), and it downloads an update only when you choose **Update**. Your photos go only where you send them, and logs stay on your computer.
+OpenPTP has no accounts, telemetry or analytics. Its only network requests are about updates: once a day, and whenever you ask in Settings, it downloads a small file from GitHub Releases that names the newest version (GitHub sees your IP address, as with any download), and it downloads an update only when you choose **Update**. Your photos go only where you send them, and logs stay on your computer. So does the list OpenPTP keeps of what it has copied from each camera (names, sizes and the time each photo was taken), which is how it knows what's new.
 
 ## Troubleshooting and development
 
-- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, Copy only cameras, full disks, slow transfers, logs and bug reports.
+- [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md): camera not detected, "Image Capture is using the camera", Linux permissions, Copy only cameras, copied photos that show as new, full disks, slow transfers, logs and bug reports.
 - [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md): building, testing and the demo camera.
 - [docs/RELEASING.md](docs/RELEASING.md): making a release, the in-app updates and the Homebrew tap.
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): how OpenPTP works, how it talks to cameras, and device notes for the cameras it was developed against.

@@ -307,7 +307,8 @@ async fn store(path: &Path, bytes: Vec<u8>, durable: bool) -> CoreResult<()> {
         })
 }
 
-fn camera_dir(camera_key: &str) -> String {
+/// The name of a camera's folder, or file, in what OpenPTP keeps on disk.
+pub(crate) fn camera_dir(camera_key: &str) -> String {
     let name = safe_name(camera_key);
     if name.is_empty() {
         "camera".to_owned()
